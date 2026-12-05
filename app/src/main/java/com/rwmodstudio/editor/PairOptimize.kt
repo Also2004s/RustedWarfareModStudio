@@ -1,15 +1,12 @@
 package com.rwmodstudio.editor
 
-import android.graphics.Canvas
-import android.graphics.Paint
 import io.github.rosemoe.sora.text.Content
 import io.github.rosemoe.sora.widget.CodeEditor
-import io.github.rosemoe.sora.widget.schemes.EditorColorScheme
 
 /**
  * 括号配对优化：配对表、待填充区域状态与绘制。
  *
- * 只服务编辑体验（输入法整对提交时光标居中、配对区域内高亮、区域内换行跳到右括号后），
+ * 只服务编辑体验（输入法整对提交时光标居中、配对区域内换行跳到右括号后），
  * 不参与 INI 解析、值切分、参数边界、翻译保护等任何语义逻辑——中文标点在这里只作为
  * 「配对符号」被识别，不会被当作英文符号的等价物。
  */
@@ -162,35 +159,3 @@ internal class PairHighlightState {
     }
 }
 
-/** 在编辑器 View 坐标里画配对区域背景（取主题选区色，压暗透明度） */
-internal fun drawPairHighlight(editor: CodeEditor, canvas: Canvas, state: PairHighlightState) {
-    if (!state.isActive) return
-    val content = editor.text
-    if (state.rightLine >= content.lineCount) return
-    val lineLength = content.getColumnCount(state.rightLine)
-    val rightEndColumn = (state.rightColumn + 1).coerceAtMost(lineLength)
-    val x1 = editor.getCharOffsetX(state.leftLine, state.leftColumn)
-    val y1 = editor.getCharOffsetY(state.leftLine, state.leftColumn)
-    val x2 = editor.getCharOffsetX(state.rightLine, rightEndColumn)
-    val y2 = editor.getCharOffsetY(state.rightLine, rightEndColumn)
-    val rowHeight = editor.rowHeight.toFloat()
-    if (rowHeight <= 0f) return
-
-    val schemeColor = editor.colorScheme.getColor(EditorColorScheme.SELECTED_TEXT_BACKGROUND)
-    val rgb = (schemeColor and 0x00FFFFFF).let { if (it == 0) 0x569CD6 else it }
-    val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        // 保留主题选区色 RGB，只把透明度压到约 16%，避免盖住文字
-        color = rgb or (0x29 shl 24)
-    }
-    val radius = editor.dpUnit * 3f
-    if (kotlin.math.abs(y1 - y2) < rowHeight * 0.5f) {
-        canvas.drawRoundRect(x1, y1, x2, y1 + rowHeight, radius, radius, paint)
-    } else {
-        // 跨软换行：首行画到文本区右侧，末行从文本区左侧画到右括号
-        val regionLeft = editor.measureTextRegionOffset()
-        val regionRight = editor.width.toFloat() - editor.paddingRight
-        canvas.drawRect(x1, y1, regionRight, y1 + rowHeight, paint)
-        canvas.drawRect(regionLeft, y2, x2, y2 + rowHeight, paint)
-    }
-}

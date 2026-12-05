@@ -84,6 +84,7 @@ fun DeveloperModeScreen(
             var valueCompletionExpanded by rememberSaveable { mutableStateOf(false) }
             var nonValueLimited by remember { mutableStateOf(SettingsManager.nonValueCompletionLimited) }
             var pairOptimize by remember { mutableStateOf(SettingsManager.devPairOptimize) }
+            var closerMerge by remember { mutableStateOf(SettingsManager.devCompletionCloserMerge) }
 
             DevSwitchCompact(
                 icon = Icons.Default.Extension,
@@ -166,7 +167,14 @@ fun DeveloperModeScreen(
                 icon = Icons.Default.Code,
                 title = "括号配对优化",
                 checked = pairOptimize,
-                onCheckedChange = { pairOptimize = it; SettingsManager.devPairOptimize = it },
+                onCheckedChange = { pairOptimize = it; SettingsManager.devPairOptimize = it }
+            )
+            DevDivider()
+            DevSwitchCompact(
+                icon = Icons.Default.ContentPaste,
+                title = "补全闭合符去重",
+                checked = closerMerge,
+                onCheckedChange = { closerMerge = it; SettingsManager.devCompletionCloserMerge = it },
                 isLast = true
             )
         }

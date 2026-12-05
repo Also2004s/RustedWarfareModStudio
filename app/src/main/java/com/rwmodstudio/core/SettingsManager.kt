@@ -1015,6 +1015,14 @@ object SettingsManager {
     var devPairOptimize: Boolean
         get() = settings.getBoolean("dev_pair_optimize", true)
         set(value) = settings.edit().putBoolean("dev_pair_optimize", value).apply()
+    /**
+     * 补全闭合符去重（默认开启）：补全插入的文本末尾是引号/右括号等收尾符，
+     * 且光标后正好紧跟同一个字符时，把它一并替换掉，避免出现 `'标签2''` 这种重复收尾。
+     * 关闭后与旧行为完全一致（只替换光标前的内容）。
+     */
+    var devCompletionCloserMerge: Boolean
+        get() = settings.getBoolean("dev_completion_closer_merge", true)
+        set(value) = settings.edit().putBoolean("dev_completion_closer_merge", value).apply()
     /** 继承链查看（编辑器更多菜单，默认开启）。仅控制「查看」入口；继承链缓存预热不受此开关影响，始终执行。 */
     var devInheritanceView: Boolean
         get() = settings.getBoolean("dev_inheritance_view", true)

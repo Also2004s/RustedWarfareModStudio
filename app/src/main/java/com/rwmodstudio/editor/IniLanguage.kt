@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
+import com.rwmodstudio.core.SettingsManager
 import com.rwmodstudio.feature.completion.CompletionProvider
 import io.github.rosemoe.sora.lang.EmptyLanguage
 import io.github.rosemoe.sora.lang.analysis.AnalyzeManager
@@ -413,6 +414,44 @@ class BracketDiagnosticManager(
 }
 
 /**
+ * 普通补全项：插入文本末尾是收尾符（引号/右括号等），且光标后正好紧跟同一个字符时，
+ * 把它一并替换掉，避免 `'标签2''` 这种重复收尾。
+ * 开关（开发者模式·补全闭合符去重）关闭时完全按 [SimpleCompletionItem] 原逻辑执行。
+ */
+private class MergeCloserCompletionItem(
+    label: CharSequence,
+    desc: CharSequence?,
+    prefixLength: Int,
+    private val insertText: String
+) : SimpleCompletionItem(label, desc, prefixLength, insertText) {
+
+    override fun performCompletion(editor: io.github.rosemoe.sora.widget.CodeEditor, text: Content, line: Int, column: Int) {
+        var endColumn = column
+        val last = insertText.lastOrNull()
+        if (SettingsManager.devCompletionCloserMerge && last != null && last in CLOSER_CHARS &&
+            column < text.getColumnCount(line) && text.charAt(line, column) == last
+        ) {
+            endColumn = column + 1
+        }
+        if (this.prefixLength == 0) {
+            if (endColumn == column) {
+                text.insert(line, column, insertText)
+            } else {
+                text.replace(line, column, line, endColumn, insertText)
+            }
+            return
+        }
+        text.replace(line, column - this.prefixLength, line, endColumn, insertText)
+    }
+}
+
+/** 补全收尾符：插入文本以这些字符结尾时，若光标后同字符则一并替换 */
+private val CLOSER_CHARS = setOf(
+    '\'', '"', ')', ']', '}',
+    '）', '］', '｝', '】', '」', '』', '》', '〉', '〕', '〗', '”', '’'
+)
+
+/**
  * 节补全项，会同时删除光标后面已存在的 `]`，避免符号对自动补全导致多出一个 `]`。
  */
 private class SectionCompletionItem(
@@ -568,7 +607,7 @@ class IniLanguage(private val delegate: TextMateLanguage) : EmptyLanguage() {
                 item.cursorOffset >= 0 ->
                     KeyTemplateCompletionItem(label, item.detail, itemPrefixLength, commit, item.cursorOffset)
                 else ->
-                    SimpleCompletionItem(label, item.detail, itemPrefixLength, commit)
+                    MergeCloserCompletionItem(label, item.detail, itemPrefixLength, commit)
             }
             baseItem.apply {
                 kind = when (item.type) {

@@ -1,7 +1,6 @@
 package com.rwmodstudio.editor
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Matrix
 import android.util.Log
 import android.view.KeyEvent
@@ -1040,15 +1039,6 @@ fun SoraCodeEditor(
                     return super.onKeyDown(keyCode, event)
                 }
 
-                override fun onDraw(canvas: Canvas) {
-                    super.onDraw(canvas)
-                    if (!SettingsManager.devPairOptimize) {
-                        if (pairHighlight.isActive) pairHighlight.clear()
-                        return
-                    }
-                    drawPairHighlight(this, canvas, pairHighlight)
-                }
-
                 override fun onCreateInputConnection(outAttrs: EditorInfo): InputConnection? {
                     val self = this  // CodeEditor 自身引用，供内层匿名类使用
                     val ic = super.onCreateInputConnection(outAttrs)
@@ -1537,20 +1527,36 @@ fun SoraCodeEditor(
                 ed.requestFocus()
             }
 
-            // 拖动方向 → 扇形中心角（0=右、90=下、180=左、270=上）
-            fun sectorAngleOf(dx: Double, dy: Double): Float {
-                val angle = Math.toDegrees(kotlin.math.atan2(dy, dx))
-                return when {
-                    angle >= -45 && angle < 45 -> 0f
-                    angle >= 45 && angle < 135 -> 90f
-                    angle >= 135 || angle < -135 -> 180f
-                    else -> 270f
+            // 轮盘显示期间旁听 Activity 的触摸：点在轮盘外任意位置就关闭轮盘，
+            // 事件仍原样交给原 callback，不拦截外部操作。
+            var originalWindowCallback: android.view.Window.Callback? = null
+            var hostActivityRef: android.app.Activity? = null
+            fun installOutsideDismissListener() {
+                if (originalWindowCallback != null) return
+                val activity = findHostActivity(ctx) ?: return
+                val original = activity.window.callback ?: return
+                originalWindowCallback = original
+                hostActivityRef = activity
+                activity.window.callback = object : android.view.Window.Callback by original {
+                    override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                        if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN) {
+                            cursorPadRef.value?.let { if (it.isShowing) it.dismiss() }
+                        }
+                        return original.dispatchTouchEvent(event)
+                    }
                 }
             }
+            fun restoreOutsideDismissListener() {
+                val activity = hostActivityRef ?: return
+                val original = originalWindowCallback ?: return
+                if (activity.window.callback !== original) {
+                    activity.window.callback = original
+                }
+                originalWindowCallback = null
+                hostActivityRef = null
+            }
 
-            // 轮盘扇形高亮（拖动时指示松手会触发的方向）
-            var padSector: CursorPadSectorView? = null
-
+            // 轮盘：长按弹出后常驻；点内部方向触发一次移动，点外部任意位置时关闭（不拦截外部操作）
             fun showCursorPad(anchor: android.view.View) {
                 cursorPadRef.value?.let { if (it.isShowing) it.dismiss() }
                 // 轮盘直径 / 箭头格大小 / 距边缘间距：箭头图形铺满格子，贴近圆边
@@ -1566,8 +1572,15 @@ fun SoraCodeEditor(
                     }
                     elevation = 10 * density
                 }
-                // 扇形蓝色高光（先加，位于箭头下方）
-                val sector = CursorPadSectorView(ctx)
+                // 扇形区域：点击（抬起）时按所在方向触发一次光标移动，轮盘不关闭
+                val sector = CursorPadSectorView(ctx) { angle ->
+                    when (angle) {
+                        0f -> moveCursorBy(1, 0)
+                        90f -> moveCursorBy(0, 1)
+                        180f -> moveCursorBy(-1, 0)
+                        else -> moveCursorBy(0, -1)
+                    }
+                }
                 container.addView(
                     sector,
                     android.widget.FrameLayout.LayoutParams(
@@ -1575,14 +1588,15 @@ fun SoraCodeEditor(
                         android.widget.FrameLayout.LayoutParams.MATCH_PARENT
                     )
                 )
-                padSector = sector
-                fun addArrow(drawableId: Int, dx: Int, dy: Int, gravity: Int, l: Int, t: Int, r: Int, b: Int) {
-                    // 箭头只做方向指示：不可点击，只能靠长按后滑动触发
+                fun addArrow(drawableId: Int, gravity: Int, l: Int, t: Int, r: Int, b: Int) {
+                    // 箭头只做方向指示：不消费触摸，点击穿透给下层扇形区域
                     val icon = android.widget.ImageView(ctx).apply {
                         setImageDrawable(ContextCompat.getDrawable(ctx, drawableId))
                         setColorFilter(barFg)
                         scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
                         setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                        isClickable = false
+                        isFocusable = false
                     }
                     container.addView(
                         icon,
@@ -1593,15 +1607,19 @@ fun SoraCodeEditor(
                 }
                 val centerH = android.view.Gravity.CENTER_HORIZONTAL
                 val centerV = android.view.Gravity.CENTER_VERTICAL
-                addArrow(R.drawable.ic_arrow_up, 0, -1, android.view.Gravity.TOP or centerH, 0, edge, 0, 0)
-                addArrow(R.drawable.ic_arrow_down, 0, 1, android.view.Gravity.BOTTOM or centerH, 0, 0, 0, edge)
-                addArrow(R.drawable.ic_arrow_left, -1, 0, android.view.Gravity.START or centerV, edge, 0, 0, 0)
-                addArrow(R.drawable.ic_arrow_right, 1, 0, android.view.Gravity.END or centerV, 0, 0, edge, 0)
+                addArrow(R.drawable.ic_arrow_up, android.view.Gravity.TOP or centerH, 0, edge, 0, 0)
+                addArrow(R.drawable.ic_arrow_down, android.view.Gravity.BOTTOM or centerH, 0, 0, 0, edge)
+                addArrow(R.drawable.ic_arrow_left, android.view.Gravity.START or centerV, edge, 0, 0, 0)
+                addArrow(R.drawable.ic_arrow_right, android.view.Gravity.END or centerV, 0, 0, edge, 0)
                 val popup = android.widget.PopupWindow(container, padSize, padSize, false).apply {
-                    isOutsideTouchable = true
+                    // 内部可点；外部触摸完全穿透给下面的编辑器/按钮，轮盘由 Activity 触摸旁听关闭
+                    isTouchable = true
+                    isFocusable = false
+                    isOutsideTouchable = false
                     setBackgroundDrawable(android.graphics.drawable.ColorDrawable(0))
                     elevation = 10 * density
                 }
+                popup.setOnDismissListener { restoreOutsideDismissListener() }
                 // 轮盘中心对准符号栏上的光标按钮
                 val loc = IntArray(2)
                 anchor.getLocationInWindow(loc)
@@ -1612,82 +1630,33 @@ fun SoraCodeEditor(
                     loc[1] + anchor.height / 2 - padSize / 2
                 )
                 cursorPadRef.value = popup
+                installOutsideDismissListener()
             }
 
-            // 长按弹出轮盘后，拖动方向在松手时按扇形判定并触发
-            var padHoldActive = false
-            var padDownX = 0f
-            var padDownY = 0f
-
+            // 长按只负责弹出轮盘；单击左移由 setOnClickListener 处理
             val cursorPadButton = android.widget.ImageButton(ctx).apply {
                 tag = "cursor_pad"
                 setImageDrawable(ContextCompat.getDrawable(ctx, R.drawable.ic_cursor))
                 setColorFilter(barFg)
                 resolveRipple(ctx)?.let { background = it }
                 scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-                setPadding((4 * density).toInt(), 0, (4 * density).toInt(), 0)
+                setPadding((2 * density).toInt(), 0, (2 * density).toInt(), 0)
                 // 单击左移
                 setOnClickListener { moveCursorBy(-1, 0) }
                 setOnLongClickListener {
-                    padHoldActive = true
                     showCursorPad(this)
                     true
                 }
+                // 按下时禁止父级横向滚动拦截，避免长按被滚动判定打断
                 setOnTouchListener { v, ev ->
                     when (ev.actionMasked) {
-                        android.view.MotionEvent.ACTION_DOWN -> {
-                            // 符号栏外层是 HorizontalScrollView：不禁用父级拦截的话，
-                            // 横向拖动会被它当滚动抢走，导致轮盘左右方向收不到 MOVE（只有上下生效）
+                        android.view.MotionEvent.ACTION_DOWN ->
                             v.parent?.requestDisallowInterceptTouchEvent(true)
-                            padDownX = ev.rawX
-                            padDownY = ev.rawY
-                            padHoldActive = false
-                            false
-                        }
-                        android.view.MotionEvent.ACTION_MOVE -> {
-                            if (padHoldActive) {
-                                val dx = (ev.rawX - padDownX).toDouble()
-                                val dy = (ev.rawY - padDownY).toDouble()
-                                if (kotlin.math.hypot(dx, dy) >= 12 * density) {
-                                    padSector?.highlight(sectorAngleOf(dx, dy))
-                                } else {
-                                    padSector?.highlight(null)
-                                }
-                            }
-                            false
-                        }
-                        android.view.MotionEvent.ACTION_UP -> {
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL ->
                             v.parent?.requestDisallowInterceptTouchEvent(false)
-                            // 松手才判定：按手指最终所在的扇形方向触发，然后轮盘消失
-                            if (padHoldActive) {
-                                val dx = (ev.rawX - padDownX).toDouble()
-                                val dy = (ev.rawY - padDownY).toDouble()
-                                val distance = kotlin.math.hypot(dx, dy)
-                                if (distance >= 12 * density) {
-                                    when (sectorAngleOf(dx, dy)) {
-                                        0f -> moveCursorBy(1, 0)    // 右扇形
-                                        90f -> moveCursorBy(0, 1)   // 下扇形
-                                        180f -> moveCursorBy(-1, 0) // 左扇形
-                                        else -> moveCursorBy(0, -1) // 上扇形
-                                    }
-                                }
-                                padSector?.highlight(null)
-                                cursorPadRef.value?.dismiss()
-                            }
-                            padHoldActive = false
-                            false
-                        }
-                        android.view.MotionEvent.ACTION_CANCEL -> {
-                            v.parent?.requestDisallowInterceptTouchEvent(false)
-                            if (padHoldActive) {
-                                padSector?.highlight(null)
-                                cursorPadRef.value?.dismiss()
-                            }
-                            padHoldActive = false
-                            false
-                        }
-                        else -> false
                     }
+                    false
                 }
             }
 
@@ -2107,8 +2076,32 @@ private class NoEnterCommitAutoCompletion(editor: CodeEditor) : EditorAutoComple
 }
 
 
-/** 光标轮盘的扇形高亮：按中心角绘制 90° 扇形（蓝色半透明），null 表示不显示 */
-private class CursorPadSectorView(context: android.content.Context) : android.view.View(context) {
+/** 方向 → 扇形中心角（0=右、90=下、180=左、270=上） */
+private fun sectorAngleOf(dx: Double, dy: Double): Float {
+    val angle = Math.toDegrees(kotlin.math.atan2(dy, dx))
+    return when {
+        angle >= -45 && angle < 45 -> 0f
+        angle >= 45 && angle < 135 -> 90f
+        angle >= 135 || angle < -135 -> 180f
+        else -> 270f
+    }
+}
+
+/** 从 Context 链里找宿主 Activity（用于旁听窗口触摸，轮盘点外部关闭） */
+private fun findHostActivity(context: android.content.Context): android.app.Activity? {
+    var c: android.content.Context? = context
+    while (c is android.content.ContextWrapper) {
+        if (c is android.app.Activity) return c
+        c = c.baseContext
+    }
+    return null
+}
+
+/** 光标轮盘的扇形区域：按下高亮所在方向，抬起时触发一次方向回调（不关闭轮盘） */
+private class CursorPadSectorView(
+    context: android.content.Context,
+    private val onDirection: (Float) -> Unit
+) : android.view.View(context) {
 
     private val paint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         color = 0x663D8BFF
@@ -2123,6 +2116,59 @@ private class CursorPadSectorView(context: android.content.Context) : android.vi
         if (centerAngleDeg == centerAngle) return
         centerAngleDeg = centerAngle
         invalidate()
+    }
+
+    private var downInsideHole = false
+    private var downAngleDeg: Float? = null
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        val cx = width / 2f
+        val cy = height / 2f
+        val radius = minOf(width, height) / 2f
+        when (event.actionMasked) {
+            android.view.MotionEvent.ACTION_DOWN -> {
+                val dx = (event.x - cx).toDouble()
+                val dy = (event.y - cy).toDouble()
+                // 中心挖空区不响应
+                downInsideHole = kotlin.math.hypot(dx, dy) < radius * 0.3f
+                if (downInsideHole) {
+                    downAngleDeg = null
+                    highlight(null)
+                } else {
+                    val angle = sectorAngleOf(dx, dy)
+                    downAngleDeg = angle
+                    highlight(angle)
+                }
+                return true
+            }
+            android.view.MotionEvent.ACTION_MOVE -> {
+                if (!downInsideHole) {
+                    val dx = (event.x - cx).toDouble()
+                    val dy = (event.y - cy).toDouble()
+                    val angle = sectorAngleOf(dx, dy)
+                    if (angle != downAngleDeg) {
+                        downAngleDeg = angle
+                        highlight(angle)
+                    }
+                }
+                return true
+            }
+            android.view.MotionEvent.ACTION_UP -> {
+                val angle = downAngleDeg
+                if (!downInsideHole && angle != null) onDirection(angle)
+                downAngleDeg = null
+                downInsideHole = false
+                highlight(null)
+                return true
+            }
+            android.view.MotionEvent.ACTION_CANCEL -> {
+                downAngleDeg = null
+                downInsideHole = false
+                highlight(null)
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
     }
 
     override fun onDraw(canvas: android.graphics.Canvas) {

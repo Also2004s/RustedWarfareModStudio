@@ -526,6 +526,9 @@ fun MainApp() {
     var smartWrap by remember { mutableStateOf(SettingsManager.smartWrap) }
     var defaultPath by remember { mutableStateOf(SettingsManager.defaultModPath()) }
     var browserStartPath by rememberSaveable { mutableStateOf("") }
+    // 本次启动是否已从侧边栏进过文件浏览：首次进入时若没有有效起始路径，
+    // 落到设置里的默认目录，避免冷启动时被上次残留路径/系统根目录带走。
+    var browserVisitedOnce by rememberSaveable { mutableStateOf(false) }
     // 文件浏览器的「自由浏览」开关：仅侧边栏「文件浏览」入口置 true（上限放开到外部存储根，
     // 可一路返回直到 RWmod 的上级目录）；首页打开项目、查重后打开等入口置回 false，行为保持原样。
     var browserRootUnbounded by remember { mutableStateOf(false) }
@@ -862,6 +865,13 @@ fun MainApp() {
                     // 于是可以一路返回直到 RWmod 的上级目录；其他入口不受影响。
                     projectRoot = ""
                     browserRootUnbounded = true
+                    // 冷启动后首次进入且没有有效起始路径：用设置里的默认目录，避免落到上次残留目录/系统根
+                    if (!browserVisitedOnce) {
+                        browserVisitedOnce = true
+                        if (browserStartPath.isBlank() || !File(browserStartPath).exists()) {
+                            browserStartPath = SettingsManager.defaultModPath()
+                        }
+                    }
                     currentScreen = Screen.BROWSER
                     scope.launch { drawerState.close() }
                 }
