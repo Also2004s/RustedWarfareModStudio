@@ -172,7 +172,10 @@ object ProjectTagScanner {
      * 扫描继承链合并后的行，提取资源/全局资源/内存三类符号。
      * 供 InheritanceResolver.resolveSymbols 使用；纯函数，不依赖项目扫描缓存。
      */
-    fun scanChainLines(lines: List<String>): ProjectTagInfo {
+    fun scanChainLines(
+        lines: List<String>,
+        sectionToEnglish: (String) -> String = { it }
+    ): ProjectTagInfo {
         val resources = linkedSetOf<String>()
         val globalResources = linkedSetOf<String>()
         val memories = linkedSetOf<String>()
@@ -183,12 +186,14 @@ object ProjectTagScanner {
         val sectionDefines = linkedMapOf<String, MutableSet<String>>()
 
         var currentSection = ""
+        var inCoreSection = false
         for (rawLine in lines) {
             val line = rawLine.trim()
             if (line.isEmpty() || line.startsWith("#") || line.startsWith("//")) continue
 
             genericSectionRegex.find(line)?.let { m ->
                 currentSection = m.groupValues[1].trim().lowercase()
+                inCoreSection = sectionToEnglish(currentSection).equals("core", ignoreCase = true)
             }
             parseSection(line)?.let { (type, name) ->
                 when (type) {
@@ -214,7 +219,8 @@ object ProjectTagScanner {
                 val name = m.groupValues[2].trim()
                 if (name.isNotBlank()) {
                     if (m.groupValues[1].equals("global", ignoreCase = true)) {
-                        globalVariables.add(name)
+                        // 全局变量与内存同口径：只认 [核心] 节内的 @global 声明
+                        if (inCoreSection) globalVariables.add(name)
                     } else {
                         sectionDefines.getOrPut(currentSection) { linkedSetOf() }.add(name)
                     }

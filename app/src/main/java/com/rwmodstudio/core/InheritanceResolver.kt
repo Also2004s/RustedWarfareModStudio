@@ -121,6 +121,11 @@ object InheritanceResolver {
 
         val chain = buildChain(file, rootDir) { readFileContent(it) }
         val allSourceFiles = chain.map { it.file } + file
+        // 合并文本可能是中文节名，@global 只认核心节，需要归一化回英文再判断
+        val sectionToEnglish: (String) -> String = {
+            com.rwmodstudio.core.translation.TranslationEngine.getInstance()
+                .getTranslationDict().getSectionTranslationBack(it)
+        }
 
         val absPath = file.absolutePath
         val targetMtime = file.lastModified()
@@ -134,7 +139,7 @@ object InheritanceResolver {
         // 磁盘继承链缓存命中：直接扫描缓存文本
         if (InheritanceCache.isFresh(file, allSourceFiles)) {
             InheritanceCache.readCache(file)?.let { cachedText ->
-                val info = ProjectTagScanner.scanChainLines(cachedText.lines())
+                val info = ProjectTagScanner.scanChainLines(cachedText.lines(), sectionToEnglish)
                 symbolMemo[absPath] = SymbolMemo(targetMtime, sourceSig, info)
                 return info
             }
@@ -143,7 +148,7 @@ object InheritanceResolver {
         // 未命中或过期：重新计算合并并写缓存（awaitReady 已保证引擎就绪，writeCache 自身仍带闸门兜底）
         val result = resolveInternal(file, rootDir, chain) { readFileContent(it) }
         InheritanceCache.writeCache(file, allSourceFiles, formatForDisplay(result))
-        val info = ProjectTagScanner.scanChainLines(result.mergedLines.map { it.content })
+        val info = ProjectTagScanner.scanChainLines(result.mergedLines.map { it.content }, sectionToEnglish)
         symbolMemo[absPath] = SymbolMemo(targetMtime, sourceSig, info)
         return info
     }

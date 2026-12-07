@@ -606,9 +606,20 @@ class CompletionProvider(
                 // 同 label 去重：self.readUnitMemory() 与 readUnitMemory 翻译后同为 读取单位内存，
                 // 避免同一补全重复出现两行（同 label 即同插入文本）
                 valueResults.addAll(valueCandidates.distinctBy { it.label })
-                // @global/@define 值阶段：只显示值补全结果，不混入通用 KEY/翻译库兜底
+                // @global/@define 值阶段：只显示值补全结果，不混入通用 KEY/翻译库兜底。
+                // 原有 if 域（逻辑表达式/布尔）在前；单位名（项目 + 原版）作为额外域追加在后。
                 if (forceBooleanValueLine) {
-                    return sortCompletions(valueResults).withDetail()
+                    val original = sortCompletions(valueResults)
+                    val unitExtras = buildVariableUnitNameItems(
+                        context = context,
+                        valuePrefix = valuePrefix,
+                        prefixLength = replaceablePrefix.length,
+                        unitNames = unitNames,
+                        unitData = fallbackSymbols.unitData
+                    )
+                    val seen = original.mapTo(mutableSetOf()) { it.insertText.ifEmpty { it.label } }
+                    val extras = unitExtras.filter { seen.add(it.insertText.ifEmpty { it.label }) }
+                    return (original + extras).withDetail()
                 }
                 // ${ 变量引用：值片段含 ${（不管 $ 前面是什么，如 攻击范围=${攻）只显示变量补全，
                 // 不做通用 KEY/翻译库兜底，避免混入无关项；候选为空则空
@@ -1113,7 +1124,8 @@ fun extractCurrentFileSymbols(
             val name = m.groupValues[2].trim()
             if (name.isNotBlank()) {
                 if (m.groupValues[1].equals("global", ignoreCase = true)) {
-                    fileGlobalVariables.add(name)
+                    // 全局变量和内存同口径：只在 [核心] 节里声明，继承链由 mergeCompletionSymbols 叠加
+                    if (inCoreSection) fileGlobalVariables.add(name)
                 } else {
                     fileSectionDefines.getOrPut(currentSection) { linkedSetOf() }.add(name)
                 }
@@ -1249,9 +1261,44 @@ fun extractFileSymbols(
         messageTags = (cached?.messageTags ?: emptySet()) + current.messageTags,
         unitNames = (cached?.unitNames ?: emptySet()) + current.unitNames,
         memoryTypes = current.memoryTypes + (cached?.memoryTypes ?: emptyMap()),
-        globalVariables = (cached?.globalVariables ?: emptySet()) + current.globalVariables,
         unitData = current.unitData + (cached?.unitData ?: emptyMap())
     )
+}
+
+/**
+ * @global/@define 变量值的额外补全域：单位名（项目单位 + 原版单位）。
+ * 只在变量行冒号后的值位置追加，并且由调用方拼接在原有 if 域之后，保证排序低于原有补全域。
+ */
+private fun buildVariableUnitNameItems(
+    context: android.content.Context,
+    valuePrefix: String,
+    prefixLength: Int,
+    unitNames: Set<String>,
+    unitData: Map<String, ProjectTagScanner.UnitBuildInfo>
+): List<CompletionProvider.CompletionItem> {
+    val vanilla = com.rwmodstudio.feature.completion.value.VanillaUnitsRepository.get(context)
+    val ordered = (unitNames + vanilla)
+        .map { it to completionMatchLevel(valuePrefix, it) }
+        .filter { it.second > 0 }
+        .sortedWith(compareByDescending<Pair<String, Int>> { it.second }.thenBy { it.first })
+        .map { it.first }
+        .distinct()
+    return ordered.map { name ->
+        val detail = if (name in vanilla && name !in unitNames) {
+            com.rwmodstudio.feature.completion.value.ValueDescriptionRepository
+                .lookup(context, "data.value.vanillaunit.$name") ?: "原版单位"
+        } else {
+            com.rwmodstudio.feature.completion.value.unitBuildDetail(unitData[name], "单位名")
+        }
+        CompletionProvider.CompletionItem(
+            label = name,
+            type = CompletionProvider.CompletionType.VALUE,
+            detail = detail,
+            insertText = name,
+            valuePrefixLength = prefixLength,
+            valueType = "unitref"
+        )
+    }
 }
 
 /** 合并两组命名节名：同基名取并集 */
