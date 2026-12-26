@@ -106,7 +106,7 @@ fun SettingsScreen(
     var blockQuotedDictWords by remember { mutableStateOf(false) }
     var forcePercentVariables by remember { mutableStateOf(true) }
     var textFieldOptimize by remember { mutableStateOf(true) }
-    var propertyMisplacementBlock by remember { mutableStateOf(true) }
+    var propertyMisplacementBlock by remember { mutableStateOf(false) }
     var localTextFieldKeys by remember { mutableStateOf(BlocklistCategories.TEXT_FIELD_KEYS) }
     var localPropertyKeys by remember { mutableStateOf(BlocklistCategories.PROPERTY_KEYS) }
     var showBlockDialog by remember { mutableStateOf(false) }

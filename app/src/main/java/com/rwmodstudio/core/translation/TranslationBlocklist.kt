@@ -24,7 +24,7 @@ data class TranslationBlocklist(
     val blockQuotedDictWords: Boolean = false,
     val forcePercentVariables: Boolean = true,
     val textFieldOptimize: Boolean = true,
-    val propertyMisplacementBlock: Boolean = true,
+    val propertyMisplacementBlock: Boolean = false,
     val textFieldKeys: List<String> = BlocklistCategories.TEXT_FIELD_KEYS,
     val propertyKeys: List<String> = BlocklistCategories.PROPERTY_KEYS,
     val categoryVersion: Int = BlocklistCategories.VERSION,
@@ -34,6 +34,8 @@ data class TranslationBlocklist(
         private const val TAG = "TranslationBlocklist"
         private const val FILENAME = "translation_blocklist.json"
         private const val DEFAULT_ENABLED = true
+        /** 从该名单版本起属性错位屏蔽默认关闭；升级旧配置时一次性重置为关闭 */
+        private const val PROPERTY_MISPLACEMENT_DEFAULT_OFF_VERSION = 10
         private val DEFAULT_VERIFY_CODE = SettingsManager.BLOCKLIST_VERIFY_CODE
 
         /**
@@ -135,11 +137,15 @@ data class TranslationBlocklist(
                 var textFieldKeys = rawTextFieldKeys ?: BlocklistCategories.TEXT_FIELD_KEYS
                 var propertyKeys = rawPropertyKeys ?: BlocklistCategories.PROPERTY_KEYS
                 var categoryVersion = json.optInt("categoryVersion", 0)
+                val oldCategoryVersion = categoryVersion
                 var categoriesChanged = false
                 if (categoryVersion < BlocklistCategories.VERSION) {
-                    // 老配置升级：补入内置名单新增词，保留用户原有增删改内容
+                    // 老配置升级：补入内置名单新增词、剔除会出现在值域代码里的词，保留用户其余增删改内容
                     textFieldKeys = mergeMissing(textFieldKeys, BlocklistCategories.TEXT_FIELD_KEYS)
-                    propertyKeys = mergeMissing(propertyKeys, BlocklistCategories.PROPERTY_KEYS)
+                    val cleanedPropertyKeys = propertyKeys.filterNot {
+                        it in BlocklistCategories.REMOVED_PROPERTY_KEYS
+                    }
+                    propertyKeys = mergeMissing(cleanedPropertyKeys, BlocklistCategories.PROPERTY_KEYS)
                     categoryVersion = BlocklistCategories.VERSION
                     categoriesChanged = true
                 }
@@ -152,7 +158,11 @@ data class TranslationBlocklist(
                     blockQuotedDictWords = json.optBoolean("blockQuotedDictWords", false),
                     forcePercentVariables = json.optBoolean("forcePercentVariables", true),
                     textFieldOptimize = json.optBoolean("textFieldOptimize", true),
-                    propertyMisplacementBlock = json.optBoolean("propertyMisplacementBlock", true),
+                    propertyMisplacementBlock = if (oldCategoryVersion < PROPERTY_MISPLACEMENT_DEFAULT_OFF_VERSION) {
+                        false
+                    } else {
+                        json.optBoolean("propertyMisplacementBlock", false)
+                    },
                     textFieldKeys = textFieldKeys,
                     propertyKeys = propertyKeys,
                     categoryVersion = categoryVersion,

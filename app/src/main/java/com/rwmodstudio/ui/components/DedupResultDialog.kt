@@ -20,7 +20,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.RwmodPaths
+import com.rwmodstudio.core.translation.BlocklistCategories
+import com.rwmodstudio.core.translation.TranslationCacheRefresher
 import com.rwmodstudio.core.translation.TranslationDedupChecker
+import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.ui.theme.AppCodeFontFamily
 import com.rwmodstudio.ui.theme.RustedError
 import com.rwmodstudio.ui.theme.RustedOnBackground
@@ -56,6 +59,12 @@ fun DedupResultDialog(
     var expandedGroups by remember { mutableStateOf(setOf<String>()) }
     val grouped = remember(dups) { dups.groupBy { it.key } }
     var showConfirmAll by remember { mutableStateOf(false) }
+    val engine = remember { TranslationEngine.getInstance() }
+    var propertyMisplacementOn by remember { mutableStateOf(engine.getBlocklist().propertyMisplacementBlock) }
+    val propertyMisplacementHits = remember(grouped) {
+        BlocklistCategories.findPropertyMisplacementHits(grouped.keys, engine.getBlocklist().propertyKeys)
+    }
+    var enablingPropertyMisplacement by remember { mutableStateOf(false) }
     // 未禁用过的查重词数量（「全部禁用」只统计这些）
     val disableAllCount = remember(grouped, disabledWords) {
         grouped.keys.count { it !in disabledWords }
@@ -70,6 +79,56 @@ fun DedupResultDialog(
                     Text(it, fontSize = 13.sp, color = RustedSecondary, modifier = Modifier.padding(bottom = 8.dp))
                 }
                 Text("共 ${dups.size} 处，${grouped.size} 个查重词", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
+                if (propertyMisplacementHits.isNotEmpty() && !propertyMisplacementOn) {
+                    Spacer(Modifier.height(6.dp))
+                    Card(
+                        Modifier.fillMaxWidth(),
+                        colors = CardDefaults.cardColors(containerColor = RustedError.copy(alpha = 0.12f))
+                    ) {
+                        Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
+                            val shown = propertyMisplacementHits.take(6).joinToString("、") +
+                                if (propertyMisplacementHits.size > 6) " 等 ${propertyMisplacementHits.size} 个" else ""
+                            Text(
+                                "查重词命中属性错位屏蔽名单：$shown",
+                                fontSize = 11.sp,
+                                color = RustedError,
+                                fontFamily = AppCodeFontFamily
+                            )
+                            Row(
+                                Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    "属性错位屏蔽翻译默认关闭，建议开启该开关。",
+                                    fontSize = 10.sp,
+                                    color = RustedOnBackground.copy(alpha = 0.65f),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                TextButton(
+                                    enabled = !enablingPropertyMisplacement,
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    onClick = {
+                                        if (enablingPropertyMisplacement) return@TextButton
+                                        enablingPropertyMisplacement = true
+                                        scope.launch {
+                                            val ok = withContext(Dispatchers.IO) {
+                                                engine.setPropertyMisplacementBlock(context, true)
+                                            }
+                                            if (ok) {
+                                                propertyMisplacementOn = true
+                                                TranslationCacheRefresher.onSettingsChanged(context)
+                                                Toast.makeText(context, "已开启属性错位屏蔽翻译", Toast.LENGTH_SHORT).show()
+                                            } else {
+                                                Toast.makeText(context, "开启失败", Toast.LENGTH_SHORT).show()
+                                            }
+                                            enablingPropertyMisplacement = false
+                                        }
+                                    }
+                                ) { Text("开启", fontSize = 11.sp) }
+                            }
+                        }
+                    }
+                }
                 Spacer(Modifier.height(6.dp))
                 SelectionContainer(Modifier.weight(1f)) {
                     LazyColumn {

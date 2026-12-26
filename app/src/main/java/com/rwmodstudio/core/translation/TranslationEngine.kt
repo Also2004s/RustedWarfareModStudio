@@ -231,6 +231,14 @@ class TranslationEngine private constructor() {
         return ok
     }
 
+    /** 单独开关属性错位屏蔽（查重提示里一键开启用） */
+    fun setPropertyMisplacementBlock(context: Context, enabled: Boolean): Boolean {
+        val updated = blocklist.copy(propertyMisplacementBlock = enabled)
+        val ok = TranslationBlocklist.save(context, updated)
+        if (ok) blocklist = updated
+        return ok
+    }
+
     fun isEnglishIni(text: String): Boolean {
         val lines = text.lines().filter { val t = it.trim(); t.isNotEmpty() && !t.startsWith("#") }
         if (lines.isEmpty()) return false
