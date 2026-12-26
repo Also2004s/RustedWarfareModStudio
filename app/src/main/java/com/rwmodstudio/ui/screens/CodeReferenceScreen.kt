@@ -15,6 +15,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -135,6 +136,16 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
         }
     }
 
+    // ===== 搜索态：按分类折叠展示 =====
+    // searchGroups：仅含匹配到的代码；分类顺序 = 组内最佳名次（排第一的代码所在分类排最前），组内保持 filteredItems 的搜索排序
+    val searchGroups: Map<String, List<CustomCompletion>> = remember(filteredItems, q) {
+        if (q.isEmpty()) emptyMap() else groupSearchResults(filteredItems)
+    }
+    // 搜索专用展开状态（与浏览模式的 expandedCategory 互不影响）：换搜索词时重置为默认展开「匹配度最高的代码」所在分类
+    var searchExpandedCategory by remember(q) { mutableStateOf(searchGroups.keys.firstOrNull()) }
+    // 换搜索词回到顶部，保证自动展开的分类立刻可见
+    val searchListState = remember(q) { LazyListState() }
+
     // ===== 平板横屏：左列表 + 右详情（详情不再弹窗）=====
     // 分栏只看「平板模式」开关，跟横竖屏无关：开着就左栏+右内容，关掉就是原来的单列
     val isSplit = com.rwmodstudio.core.SettingsManager.devTabletMode
@@ -150,16 +161,46 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
 
         when {
             q.isNotEmpty() -> {
-                LazyColumn(Modifier.weight(1f), contentPadding = PaddingValues(vertical = 4.dp)) {
-                    if (filteredItems.isEmpty()) {
-                        item { Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) { Text("无匹配", fontSize = 14.sp, color = RustedOnBackground.copy(alpha = 0.4f)) } }
-                    } else {
-                        items(filteredItems, key = { it.name }) { item ->
-                            Column {
-                                CompletionItemRow(item = item, isUser = item.name in userNames, onClick = { detailItem = item })
-                                HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
+                Box(Modifier.weight(1f)) {
+                    LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        state = searchListState,
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        if (filteredItems.isEmpty()) {
+                            item { Box(Modifier.fillParentMaxSize(), contentAlignment = Alignment.Center) { Text("无匹配", fontSize = 14.sp, color = RustedOnBackground.copy(alpha = 0.4f)) } }
+                        } else {
+                            // 只列有匹配项的分类，默认只展开排名第一的代码所在分类，点分类才展开其中的匹配代码
+                            searchGroups.forEach { (category, items) ->
+                                item(key = "search_cat_$category") {
+                                    Column {
+                                        CategoryDisclosureRow(
+                                            category = category,
+                                            count = items.size,
+                                            expanded = searchExpandedCategory == category,
+                                            onClick = { searchExpandedCategory = if (searchExpandedCategory == category) null else category }
+                                        )
+                                        HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
+                                    }
+                                }
+                                if (searchExpandedCategory == category) {
+                                    items(items, key = { "search_item_${category}_${it.name}" }) { item ->
+                                        Column {
+                                            CompletionItemRow(item = item, isUser = item.name in userNames, onClick = { detailItem = item })
+                                            HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
+                                        }
+                                    }
+                                }
                             }
                         }
+                    }
+                    // 展开分类时底部悬浮「收起」胶囊（与浏览模式一致）
+                    searchExpandedCategory?.let { cat ->
+                        FloatingCollapsePill(
+                            category = cat,
+                            onCollapse = { searchExpandedCategory = null },
+                            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
+                        )
                     }
                 }
             }
@@ -440,4 +481,23 @@ private fun FloatingCollapsePill(category: String, onCollapse: () -> Unit, modif
         Spacer(Modifier.width(5.dp))
         Text("收起「$category」", fontSize = 12.sp, fontWeight = FontWeight.Medium, color = RustedOnBackground)
     }
+}
+
+/**
+ * 搜索结果按分类分组（仅搜索态使用，入参为已按名次排好序的 filteredItems）：
+ * - 分类顺序 = 分类首次出现的先后，即「组内排名最靠前的代码」的名次 —— 匹配度最高的代码所在分类必然排在第一个；
+ * - 同一分类内保持传入的搜索排序；
+ * - 多分类项在命中的每个分类里各出现一次（与浏览模式分组规则一致）；空/空白分类归入「其他」。
+ */
+internal fun groupSearchResults(items: List<CustomCompletion>): LinkedHashMap<String, List<CustomCompletion>> {
+    val buckets = LinkedHashMap<String, MutableList<CustomCompletion>>()
+    for (item in items) {
+        item.category.filter { it.isNotBlank() }
+            .ifEmpty { listOf("其他") }
+            .distinct()
+            .forEach { category -> buckets.getOrPut(category) { mutableListOf() }.add(item) }
+    }
+    val result = LinkedHashMap<String, List<CustomCompletion>>()
+    buckets.forEach { (category, list) -> result[category] = list }
+    return result
 }
