@@ -9,6 +9,9 @@ class CodeReferenceSearchGroupingTest {
     private fun item(name: String, vararg category: String) =
         CustomCompletion(name = name, category = category.toList())
 
+    private fun itemWithoutCategory(name: String) =
+        CustomCompletion(name = name, category = emptyList())
+
     @Test
     fun categoryOrderFollowsBestRankedItem() {
         // 入参即搜索排序（名次从前到后）：排名第一的代码在「战斗」，其余分类按组内最佳名次先后出现
@@ -49,7 +52,7 @@ class CodeReferenceSearchGroupingTest {
     @Test
     fun blankOrEmptyCategoryFallsIntoOther() {
         val ranked = listOf(
-            item("无分类", emptyList()),
+            itemWithoutCategory("无分类"),
             item("空白分类", " ", ""),
             item("正常", "核心")
         )
