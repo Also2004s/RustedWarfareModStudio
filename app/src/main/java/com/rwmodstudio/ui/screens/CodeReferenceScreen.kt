@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -27,6 +28,7 @@ import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -45,6 +47,9 @@ import androidx.compose.ui.window.Dialog
 import com.rwmodstudio.core.SettingsManager
 import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.feature.completion.startsWithEnglishLetter
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
 import com.rwmodstudio.ui.theme.*
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
@@ -53,8 +58,12 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
     val context = LocalContext.current
     val engine = remember { TranslationEngine.getInstance() }
     var loaded by remember { mutableStateOf(false) }
-    var searchQuery by rememberSaveable { mutableStateOf("") }
-    var expandedCategory by rememberSaveable { mutableStateOf<String?>(null) }
+    val restoredSearchQuery = remember { SettingsManager.codeRefSearchQuery }
+    var searchQuery by rememberSaveable { mutableStateOf(restoredSearchQuery) }
+    var searchQueryChanged by remember { mutableStateOf(false) }
+    var expandedCategory by rememberSaveable {
+        mutableStateOf(SettingsManager.codeRefExpandedCategory.takeIf { it.isNotEmpty() })
+    }
     var detailItem by remember { mutableStateOf<CustomCompletion?>(null) }
 
     val localUserItems = remember { loadUserItems() }
@@ -115,6 +124,8 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
                     it.desc.lowercase().contains(q) ||
                     it.value.lowercase().contains(q) ||
                     it.detail.lowercase().contains(q) ||
+                    typeDisplayName(it.detail).lowercase().contains(q) ||
+                    typeDisplayName(it.detailEn).lowercase().contains(q) ||
                     it.category.any { c -> c.lowercase().contains(q) }
                 }
             }.sortedByDescending { namePriority(it) }
@@ -142,21 +153,102 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
         if (q.isEmpty()) emptyMap() else groupSearchResults(filteredItems)
     }
     // 搜索专用展开状态（与浏览模式的 expandedCategory 互不影响）：换搜索词时重置为默认展开「匹配度最高的代码」所在分类
-    var searchExpandedCategory by remember(q) { mutableStateOf(searchGroups.keys.firstOrNull()) }
-    // 换搜索词回到顶部，保证自动展开的分类立刻可见
-    val searchListState = remember(q) { LazyListState() }
+    var searchExpandedCategory by remember(q) {
+        mutableStateOf(
+            SettingsManager.codeRefSearchExpandedCategory.takeIf { q.isNotEmpty() && it in searchGroups.keys }
+                ?: searchGroups.keys.firstOrNull()
+        )
+    }
+    LaunchedEffect(searchExpandedCategory) {
+        SettingsManager.codeRefSearchExpandedCategory = searchExpandedCategory ?: ""
+    }
+    // 搜索列表在换搜索词时回到顶部；首次进入恢复上次保存的搜索滚动位置
+    val restoredSearchQ = remember { restoredSearchQuery.trim().lowercase() }
+    val searchItemCount = searchGroups.size + (searchExpandedCategory?.let { searchGroups[it]?.size } ?: 0)
+    val searchListState = remember(q) {
+        if (!searchQueryChanged && q == restoredSearchQ) {
+            val maxIndex = (searchItemCount - 1).coerceAtLeast(0)
+            LazyListState(
+                firstVisibleItemIndex = SettingsManager.codeRefSearchScrollIndex.coerceIn(0, maxIndex),
+                firstVisibleItemScrollOffset = SettingsManager.codeRefSearchScrollOffset
+            )
+        } else LazyListState()
+    }
 
     // ===== 平板横屏：左列表 + 右详情（详情不再弹窗）=====
     // 分栏只看「平板模式」开关，跟横竖屏无关：开着就左栏+右内容，关掉就是原来的单列
     val isSplit = com.rwmodstudio.core.SettingsManager.devTabletMode
+
+    // 浏览列表滚动位置持久化：按全量分类数据计算上限，展开分类失效或数据变化时索引自动夹紧
+    val browseCategoryItemCounts = remember(mergedItems) {
+        mergedItems.flatMap { item ->
+            item.category.filter { it.isNotBlank() }
+                .ifEmpty { listOf("其他") }
+                .distinct()
+                .map { it to item.name }
+        }.groupBy({ it.first }, { it.second }).mapValues { it.value.distinct().size }
+    }
+    val browseItemCount = browseCategoryItemCounts.size + (expandedCategory?.let { browseCategoryItemCounts[it] } ?: 0)
+    val browseListState = rememberLazyListState(
+        initialFirstVisibleItemIndex = SettingsManager.codeRefBrowseScrollIndex.coerceIn(0, (browseItemCount - 1).coerceAtLeast(0)),
+        initialFirstVisibleItemScrollOffset = SettingsManager.codeRefBrowseScrollOffset
+    )
+    // 持久化的分类已不存在时自动清理，避免卡在已失效的展开状态
+    LaunchedEffect(browseCategoryItemCounts) {
+        if (expandedCategory != null && expandedCategory !in browseCategoryItemCounts) {
+            expandedCategory = null
+            SettingsManager.codeRefExpandedCategory = ""
+        }
+    }
+    val latestBrowseListState by rememberUpdatedState(browseListState)
+    val latestSearchListState by rememberUpdatedState(searchListState)
+    LaunchedEffect(browseListState) {
+        snapshotFlow { browseListState.firstVisibleItemIndex to browseListState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collectLatest { (index, offset) ->
+                delay(300)
+                SettingsManager.codeRefBrowseScrollIndex = index
+                SettingsManager.codeRefBrowseScrollOffset = offset
+            }
+    }
+    LaunchedEffect(searchListState) {
+        snapshotFlow { searchListState.firstVisibleItemIndex to searchListState.firstVisibleItemScrollOffset }
+            .distinctUntilChanged()
+            .collectLatest { (index, offset) ->
+                delay(300)
+                SettingsManager.codeRefSearchScrollIndex = index
+                SettingsManager.codeRefSearchScrollOffset = offset
+            }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            SettingsManager.codeRefBrowseScrollIndex = latestBrowseListState.firstVisibleItemIndex
+            SettingsManager.codeRefBrowseScrollOffset = latestBrowseListState.firstVisibleItemScrollOffset
+            SettingsManager.codeRefSearchScrollIndex = latestSearchListState.firstVisibleItemIndex
+            SettingsManager.codeRefSearchScrollOffset = latestSearchListState.firstVisibleItemScrollOffset
+        }
+    }
+
+    fun updateExpandedCategory(category: String?) {
+        expandedCategory = category
+        SettingsManager.codeRefExpandedCategory = category ?: ""
+    }
 
     @Composable
     fun ListBody() {
     Column(Modifier.fillMaxSize().background(RustedBackground)) {
         CodeRefSearchBar(
             query = searchQuery,
-            onQueryChange = { searchQuery = it },
-            onClear = { searchQuery = "" }
+            onQueryChange = {
+                searchQueryChanged = true
+                searchQuery = it
+                SettingsManager.codeRefSearchQuery = it
+            },
+            onClear = {
+                searchQueryChanged = true
+                searchQuery = ""
+                SettingsManager.codeRefSearchQuery = ""
+            }
         )
 
         when {
@@ -206,7 +298,7 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
             }
             else -> {
                 Box(Modifier.weight(1f)) {
-                    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(vertical = 4.dp)) {
+                    LazyColumn(Modifier.fillMaxSize(), state = browseListState, contentPadding = PaddingValues(vertical = 4.dp)) {
                         grouped.entries.sortedBy { it.key }.forEach { (category, items) ->
                             item(key = "cat_$category") {
                                 Column {
@@ -214,7 +306,7 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
                                         category = category,
                                         count = items.size,
                                         expanded = expandedCategory == category,
-                                        onClick = { expandedCategory = if (expandedCategory == category) null else category }
+                                        onClick = { updateExpandedCategory(if (expandedCategory == category) null else category) }
                                     )
                                     HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
                                 }
@@ -233,7 +325,7 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
                     expandedCategory?.let { cat ->
                         FloatingCollapsePill(
                             category = cat,
-                            onCollapse = { expandedCategory = null },
+                            onCollapse = { updateExpandedCategory(null) },
                             modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 16.dp)
                         )
                     }
@@ -275,11 +367,126 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
 
 }
 
+/** 代码表查看时把原始类型名转为中文显示；只影响展示和中文搜索，不改存储值 */
+internal fun typeDisplayName(detail: String): String {
+    val raw = detail.trim()
+    if (raw.isEmpty()) return ""
+    if (raw.any { it.code in 0x4E00..0x9FFF }) return raw
+    val key = raw.lowercase()
+    TYPE_DISPLAY_ZH[key]?.let { return it }
+    val separators = listOf("/", "|")
+    if (separators.any { it in key }) {
+        val parts = key.split('/', '|').map { it.trim() }.filter { it.isNotEmpty() }
+        if (parts.isNotEmpty() && parts.all { it in TYPE_DISPLAY_ZH }) {
+            return parts.joinToString("/") { TYPE_DISPLAY_ZH.getValue(it) }
+        }
+    }
+    return "其他类型"
+}
+
+private val TYPE_DISPLAY_ZH: Map<String, String> = mapOf(
+    "action ids" to "动作编号",
+    "action ref" to "动作引用",
+    "action refs" to "动作引用",
+    "actions" to "动作列表",
+    "addenergy" to "添加能量",
+    "animation id" to "动画编号",
+    "animation ref" to "动画引用",
+    "array memory name" to "数组内存名",
+    "attachment ids" to "附属编号",
+    "bool" to "布尔",
+    "bool -?" to "布尔",
+    "bool/effect" to "布尔/特效",
+    "bool/int" to "布尔/整数",
+    "bool/string" to "布尔/文本",
+    "boolean" to "布尔",
+    "color" to "颜色",
+    "color hex" to "十六进制颜色",
+    "colour" to "颜色",
+    "customprice" to "自定义价格",
+    "customresource" to "自定义资源",
+    "decal refs" to "贴花引用",
+    "defineunitmemory" to "单位内存定义",
+    "display type" to "显示类型",
+    "dynamic" to "动态值",
+    "dynamic resources" to "动态资源",
+    "effect" to "特效",
+    "effect ref" to "特效引用",
+    "effect ref list" to "特效引用列表",
+    "effect(s) ref" to "特效引用",
+    "effects" to "特效列表",
+    "enum" to "枚举",
+    "event" to "事件",
+    "fields" to "字段",
+    "fields values" to "字段值",
+    "file (image)" to "图片文件",
+    "file(s) (ini)" to "配置文件",
+    "float" to "浮点数",
+    "float / s" to "浮点数/秒",
+    "float/time" to "浮点数/时间",
+    "image" to "图片",
+    "images" to "图片",
+    "int" to "整数",
+    "int / price" to "整数/价格",
+    "int/string" to "整数/文本",
+    "integer" to "整数",
+    "ints" to "整数",
+    "key value pairs" to "键值对",
+    "key-value" to "键值对",
+    "leg ref" to "腿部引用",
+    "leg/arm" to "腿部/手臂",
+    "list" to "列表",
+    "localestring" to "本地化文本",
+    "logic" to "逻辑布尔值",
+    "logic boolean" to "逻辑布尔值",
+    "logicboolean" to "逻辑布尔值",
+    "logicnumber" to "逻辑数值",
+    "marker" to "标记",
+    "marker ref" to "标记引用",
+    "memory" to "内存",
+    "message tag" to "消息标签",
+    "movementtypes" to "移动类型",
+    "normal|displacement" to "普通/位移",
+    "number" to "数值",
+    "point" to "坐标",
+    "point3d" to "三维坐标",
+    "preset effects" to "预设特效",
+    "price" to "价格",
+    "price(s)" to "价格",
+    "projectile ref" to "抛射体引用",
+    "relation" to "阵营关系",
+    "resource" to "资源",
+    "resource ref" to "资源引用",
+    "resourceref" to "资源引用",
+    "resources" to "资源",
+    "sound ref" to "音效引用",
+    "sound(s)" to "音效引用",
+    "string" to "文本",
+    "string(s)" to "文本",
+    "strings(s)" to "文本",
+    "tag list" to "标签列表",
+    "tag ref" to "标签引用",
+    "tags" to "标签",
+    "teamrelation" to "阵营关系",
+    "time" to "时间",
+    "time (seconds)" to "时间（秒）",
+    "turret" to "炮塔",
+    "turret ref" to "炮塔引用",
+    "unit ref" to "单位引用",
+    "unit ref/marker" to "单位引用/标记",
+    "unit types" to "单位类型",
+    "unitref" to "单位引用",
+    "unitref/unittype" to "单位引用/单位类型",
+    "unittypes" to "单位类型",
+    "use type" to "使用类型"
+)
+
 @Composable
 private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
     val tc = when (item.detail) { "bool" -> RustedPrimary; "float", "int" -> RustedSecondary; "string" -> RustedAccent; else -> RustedOnBackground.copy(alpha = 0.3f) }
+    val typeText = typeDisplayName(item.detail)
     Surface(
         modifier,
         shape = RoundedCornerShape(16.dp),
@@ -294,7 +501,7 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
                     Text(item.displayPrimary(), fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = AppCodeFontFamily, color = RustedOnBackground)
                     val secondary = item.displaySecondary()
                     if (secondary.isNotEmpty()) Text(secondary, fontSize = 12.sp, fontFamily = AppCodeFontFamily, color = RustedOnBackground.copy(alpha = 0.5f))
-                    if (item.detail.isNotEmpty()) Text(item.detail, fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.5f))
+                    if (typeText.isNotEmpty()) Text(typeText, fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                 }
                 IconButton(onClick = onClose, Modifier.size(32.dp)) { Icon(Icons.Default.Close, null, Modifier.size(20.dp), tint = RustedOnBackground.copy(alpha = 0.5f)) }
             }
@@ -302,13 +509,13 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
             HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
             Spacer(Modifier.height(10.dp))
             Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
-                if (item.detail.isNotEmpty() || item.category.isNotEmpty()) {
+                if (typeText.isNotEmpty() || item.category.isNotEmpty()) {
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        if (item.detail.isNotEmpty()) {
+                        if (typeText.isNotEmpty()) {
                             DetailChip {
                                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Box(Modifier.size(5.dp).clip(RoundedCornerShape(3.dp)).background(tc))
-                                    Text(item.detail, fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                                    Text(typeText, fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.6f))
                                 }
                             }
                         }
@@ -323,16 +530,18 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
                     Spacer(Modifier.height(4.dp))
                     SelectionContainer { Text(item.desc, fontSize = 14.sp, color = RustedOnBackground, lineHeight = 20.sp) }
                 }
-                if (item.example.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("示例", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = RustedPrimary, modifier = Modifier.weight(1f))
-                        TextButton(
-                            onClick = { clipboard.setPrimaryClip(ClipData.newPlainText(item.name, completionFormatInsert(item))) },
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
-                        ) { Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp), tint = RustedSecondary); Spacer(Modifier.width(4.dp)); Text("复制代码", fontSize = 11.sp, color = RustedSecondary) }
-                    }
-                    Spacer(Modifier.height(4.dp))
+            }
+            if (item.example.isNotEmpty()) {
+                Spacer(Modifier.height(12.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("示例", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = RustedPrimary, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { clipboard.setPrimaryClip(ClipData.newPlainText(item.name, completionFormatInsert(item))) },
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                    ) { Icon(Icons.Default.ContentCopy, null, Modifier.size(14.dp), tint = RustedSecondary); Spacer(Modifier.width(4.dp)); Text("复制代码", fontSize = 11.sp, color = RustedSecondary) }
+                }
+                Spacer(Modifier.height(4.dp))
+                Box(Modifier.fillMaxWidth().heightIn(max = 180.dp).verticalScroll(rememberScrollState())) {
                     SelectionContainer {
                         Text(
                             text = item.example,
@@ -412,11 +621,12 @@ private fun CategoryDisclosureRow(category: String, count: Int, expanded: Boolea
     }
 }
 
-/** 条目行（无边框）：类型色点 + 名称 + 描述，点击弹出详情 */
-@OptIn(ExperimentalFoundationApi::class)
+/** 条目行（无边框）：类型色点 + 名称 + 完整描述 + 标签块，点击弹出详情 */
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: () -> Unit) {
     val tc = when (item.detail) { "bool" -> RustedPrimary; "float", "int" -> RustedSecondary; "string" -> RustedAccent; else -> RustedOnBackground.copy(alpha = 0.3f) }
+    val typeText = typeDisplayName(item.detail)
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val nameColor by animateColorAsState(
@@ -443,7 +653,21 @@ private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: 
             if (isUser) Text("自定义", fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.6f))
         }
         if (item.desc.isNotEmpty()) {
-            Text(item.desc, fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.45f), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
+            Text(item.desc, fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.45f), lineHeight = 18.sp, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
+        }
+        if (typeText.isNotEmpty() || item.category.isNotEmpty()) {
+            FlowRow(
+                modifier = Modifier.padding(start = 14.dp, top = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                if (typeText.isNotEmpty()) {
+                    DetailChip { Text(typeText, fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.6f)) }
+                }
+                item.category.take(2).forEach { c ->
+                    DetailChip { Text(c, fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.6f)) }
+                }
+            }
         }
     }
 }
@@ -451,7 +675,7 @@ private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: 
 /** 小胶囊标签 */
 @Composable
 private fun DetailChip(content: @Composable () -> Unit) {
-    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(RustedOnBackground.copy(alpha = 0.06f)).padding(horizontal = 7.dp, vertical = 2.dp)) {
+    Box(Modifier.clip(RoundedCornerShape(999.dp)).background(RustedOnBackground.copy(alpha = 0.06f)).padding(horizontal = 7.dp, vertical = 1.dp)) {
         content()
     }
 }

@@ -1191,6 +1191,40 @@ object SettingsManager {
         return added
     }
 
+    // === 代码表页面状态 ===
+    /** 代码表搜索框关键词 */
+    var codeRefSearchQuery: String
+        get() = settings.getString("code_ref_search_query", "") ?: ""
+        set(value) = settings.edit().putString("code_ref_search_query", value).apply()
+
+    /** 代码表浏览模式展开的分类（空表示全部收起） */
+    var codeRefExpandedCategory: String
+        get() = settings.getString("code_ref_expanded_category", "") ?: ""
+        set(value) = settings.edit().putString("code_ref_expanded_category", value).apply()
+
+    /** 代码表搜索模式展开的分类（空表示全部收起） */
+    var codeRefSearchExpandedCategory: String
+        get() = settings.getString("code_ref_search_expanded_category", "") ?: ""
+        set(value) = settings.edit().putString("code_ref_search_expanded_category", value).apply()
+
+    /** 代码表浏览列表滚动位置 */
+    var codeRefBrowseScrollIndex: Int
+        get() = settings.getInt("code_ref_browse_scroll_index", 0)
+        set(value) = settings.edit().putInt("code_ref_browse_scroll_index", value.coerceAtLeast(0)).apply()
+
+    var codeRefBrowseScrollOffset: Int
+        get() = settings.getInt("code_ref_browse_scroll_offset", 0)
+        set(value) = settings.edit().putInt("code_ref_browse_scroll_offset", value.coerceAtLeast(0)).apply()
+
+    /** 代码表搜索列表滚动位置 */
+    var codeRefSearchScrollIndex: Int
+        get() = settings.getInt("code_ref_search_scroll_index", 0)
+        set(value) = settings.edit().putInt("code_ref_search_scroll_index", value.coerceAtLeast(0)).apply()
+
+    var codeRefSearchScrollOffset: Int
+        get() = settings.getInt("code_ref_search_scroll_offset", 0)
+        set(value) = settings.edit().putInt("code_ref_search_scroll_offset", value.coerceAtLeast(0)).apply()
+
     // === 首次启动引导 ===
     var onboardingVerified: Boolean
         get() = readVerifyCode(VERIFY_ONBOARDING) == ONBOARDING_VERIFY_CODE
