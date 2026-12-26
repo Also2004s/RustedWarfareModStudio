@@ -192,20 +192,39 @@ class TranslationEngine private constructor() {
         return ok
     }
 
+    fun updateBlocklistCategories(
+        context: Context,
+        textFieldKeys: List<String>,
+        propertyKeys: List<String>
+    ): Boolean {
+        val updated = blocklist.copy(
+            textFieldKeys = textFieldKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            propertyKeys = propertyKeys.map { it.trim() }.filter { it.isNotEmpty() }.distinct(),
+            categoryVersion = BlocklistCategories.VERSION
+        )
+        val ok = TranslationBlocklist.save(context, updated)
+        if (ok) blocklist = updated
+        return ok
+    }
+
     fun updateBlocklistFlags(
         context: Context,
         blockVariables: Boolean,
         blockAtTokens: Boolean,
         blockFileNames: Boolean,
         blockQuotedDictWords: Boolean,
-        forcePercentVariables: Boolean
+        forcePercentVariables: Boolean,
+        textFieldOptimize: Boolean = blocklist.textFieldOptimize,
+        propertyMisplacementBlock: Boolean = blocklist.propertyMisplacementBlock
     ): Boolean {
         val updated = blocklist.copy(
             blockVariables = blockVariables,
             blockAtTokens = blockAtTokens,
             blockFileNames = blockFileNames,
             blockQuotedDictWords = blockQuotedDictWords,
-            forcePercentVariables = forcePercentVariables
+            forcePercentVariables = forcePercentVariables,
+            textFieldOptimize = textFieldOptimize,
+            propertyMisplacementBlock = propertyMisplacementBlock
         )
         val ok = TranslationBlocklist.save(context, updated)
         if (ok) blocklist = updated
@@ -320,6 +339,9 @@ class TranslationEngine private constructor() {
         } else if (shouldProtectValue(cleanKey, block)) {
             // 标签/内存名/变量名禁用翻译：值整体保持原文（键照常翻译）
             protectedValue
+        } else if (blocklist.enabled && blocklist.textFieldOptimize && isTextFieldKey(cleanKey)) {
+            // 文本域命中：外层不翻，只按文本域规则处理 %{} 内部（str 引用字符串保护，其余代码照常翻）
+            if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(protectedValue, true) else protectedValue
         } else if (!force && shouldBlockKey(cleanKey)) {
             // key 被屏蔽时 value 整体不翻译；若开启 %{} 强制翻译，则仅翻译 %{} 内部
             if (blocklist.forcePercentVariables) translatePercentVariables(protectedValue, true, autoSpace) else protectedValue
@@ -327,6 +349,20 @@ class TranslationEngine private constructor() {
             translateValue(protectedValue, true, autoSpace)
         }
         return "${indent}${translatedKey}${separator}${NameProtector.restore(translatedValue, namePh)}${comment}"
+    }
+
+    /** 判断 key 是否命中「文本域」分类（支持中英双向、语言后缀、编号段归一） */
+    private fun isTextFieldKey(key: String): Boolean {
+        val raw = key.trim()
+        if (raw.isEmpty()) return false
+        val keys = blocklist.textFieldKeys
+        if (keys.isEmpty()) return false
+        val en = translationDict.getTranslationBackUnfiltered(raw)
+        if (BlocklistCategories.matchesTextField(raw, keys)) return true
+        if (en != raw && en.isNotBlank() && BlocklistCategories.matchesTextField(en, keys)) return true
+        val zh = translationDict.getTranslation(raw)
+        if (zh != raw && zh.isNotBlank() && BlocklistCategories.matchesTextField(zh, keys)) return true
+        return false
     }
 
     /**
@@ -553,6 +589,9 @@ class TranslationEngine private constructor() {
         } else if (shouldProtectValue(cleanKey, block)) {
             // 标签/内存名/变量名禁用翻译：值整体保持原文（键照常翻译）
             protectedValue
+        } else if (blocklist.enabled && blocklist.textFieldOptimize && isTextFieldKey(cleanKey)) {
+            // 文本域命中：外层不翻，只按文本域规则处理 %{} 内部（str 引用字符串保护，其余代码照常翻）
+            if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(protectedValue, false) else protectedValue
         } else if (!force && shouldBlockKey(cleanKey)) {
             // key 被屏蔽时 value 整体不翻译；若开启 %{} 强制翻译，则仅翻译 %{} 内部
             if (blocklist.forcePercentVariables) translatePercentVariables(protectedValue, false, autoSpace) else protectedValue
@@ -576,7 +615,10 @@ class TranslationEngine private constructor() {
     ): String {
         // 多行文本里同样可能引用资源名/内存名/变量，先做名字保护再翻译
         val (protectedContent, namePh) = NameProtector.protect(content, englishKeyOf(key), block, ::isWhitelistedResourceName)
-        val translated = if (shouldBlockKey(key)) {
+        val translated = if (blocklist.enabled && blocklist.textFieldOptimize &&
+            (isTextFieldKey(key) || BlocklistCategories.isCustomTextFieldValue(protectedContent))) {
+            if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(protectedContent, enToZh) else protectedContent
+        } else if (shouldBlockKey(key)) {
             if (blocklist.forcePercentVariables) translatePercentVariableSingle(protectedContent, enToZh)
             else protectedContent
         } else {
@@ -698,6 +740,9 @@ class TranslationEngine private constructor() {
      * 注意：不再按逗号切分，因为 %{} 内部可能包含逗号（如 select/max 表达式）。
      */
     private fun translatePercentVariables(value: String, enToZh: Boolean, autoSpace: Boolean): String {
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+            return translatePercentVariablesForTextField(value, enToZh)
+        }
         return translatePercentVariableSingle(value, enToZh)
     }
 
@@ -731,8 +776,55 @@ class TranslationEngine private constructor() {
         return sb.toString()
     }
 
+    /**
+     * 文本域命中的 value：仅翻译 %{} 内部。
+     * %{} 内部先套用现有保护开关（引号内翻译库词、${}、@xxx、扩展名），
+     * 再加文本域专属保护：只保护 str(...) 引用的字符串（不扩大到所有引号），
+     * 最后套属性错位屏蔽；翻译完成后按相反顺序还原。
+     */
+    private fun translatePercentVariablesForTextField(value: String, enToZh: Boolean): String {
+        val matches = PERCENT_VARIABLE_REGEX.findAll(value).toList()
+        if (matches.isEmpty()) return value
+        val sb = StringBuilder()
+        var lastEnd = 0
+        for (match in matches) {
+            sb.append(value.substring(lastEnd, match.range.first))
+            val inner = match.groupValues[1]
+            val (strProtected, strPh) = BlocklistCategories.protectStrStrings(inner)
+            val (quoteProtected, quotePh) = blocklist.protectQuotedDictWords(strProtected, ::isDictWord)
+            val (fragProtected, fragPh) = blocklist.protectFragments(quoteProtected)
+            val (propProtected, propPh) = if (blocklist.enabled && blocklist.propertyMisplacementBlock) {
+                BlocklistCategories.maskMisplacedProperties(fragProtected, blocklist.propertyKeys)
+            } else fragProtected to emptyMap()
+            val translatedInner = translationDict.translateInText(propProtected, enToZh)
+            val boolInner = if (!enToZh) {
+                ZH_BOOL_TOKEN_REGEX.replace(translatedInner) { match2 ->
+                    translationDict.recordEntry(match2.groupValues[1])
+                    translationDict.getValueTranslationBack(match2.groupValues[1])
+                }
+            } else {
+                EN_BOOL_TOKEN_REGEX.replace(translatedInner) { match2 ->
+                    translationDict.recordEntry(match2.groupValues[1])
+                    translationDict.getValueTranslation(match2.groupValues[1].lowercase())
+                }
+            }
+            var restored = blocklist.restoreProtected(boolInner, propPh)
+            restored = blocklist.restoreProtected(restored, fragPh)
+            restored = blocklist.restoreProtected(restored, quotePh)
+            restored = blocklist.restoreProtected(restored, strPh)
+            sb.append("%{${restored}}")
+            lastEnd = match.range.last + 1
+        }
+        sb.append(value.substring(lastEnd))
+        return sb.toString()
+    }
+
     private fun translateValue(value: String, enToZh: Boolean, autoSpace: Boolean = true): String {
         if (value.isEmpty()) return value
+        // custom: 后面的内容属于文本域：外层不翻，只按文本域规则处理 %{} 内部
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+            return if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(value, enToZh) else value
+        }
 
         // 处理逗号分隔的多个值（如 "LAND, WATER, HOVER"）
         // 但如果值中包含 %{} 插值或引号，则不应按逗号切分，避免破坏表达式/字符串
@@ -778,17 +870,27 @@ class TranslationEngine private constructor() {
      * 与Python的 _translate_single_value 对齐
      */
     private fun translateSingleValue(value: String, enToZh: Boolean): String {
+        // custom: 后面的内容属于文本域：外层不翻，只按文本域规则处理 %{} 内部
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+            return if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(value, enToZh) else value
+        }
+        // 属性错位屏蔽：值/文本里属性词后面不是冒号时，屏蔽该属性词本身（不翻）
+        val (propMaskedValue, propPlaceholders) = if (blocklist.enabled && blocklist.propertyMisplacementBlock) {
+            BlocklistCategories.maskMisplacedProperties(value, blocklist.propertyKeys)
+        } else value to emptyMap()
+        fun restoreProp(s: String): String = blocklist.restoreProtected(s, propPlaceholders)
+
         // 默认翻译 %{} 内部内容
-        var processed = translatePercentVariableSingle(value, enToZh)
+        var processed = translatePercentVariableSingle(propMaskedValue, enToZh)
 
         // 处理布尔值（true/false 在 valueTranslations 中）
         if (enToZh && processed.lowercase() in EN_BOOLEANS) {
             translationDict.recordEntry(processed)
-            return translationDict.getValueTranslationBack(processed.lowercase())
+            return restoreProp(translationDict.getValueTranslationBack(processed.lowercase()))
         }
         if (!enToZh && processed in ZH_BOOLEANS) {
             translationDict.recordEntry(processed)
-            return translationDict.getValueTranslationBack(processed)
+            return restoreProp(translationDict.getValueTranslationBack(processed))
         }
 
         // 处理特殊值（在 specialValues 中的英文值，如 LAND, WATER 等）
@@ -797,7 +899,7 @@ class TranslationEngine private constructor() {
         // 导致中文视图里粘贴的英文内容在保存时被写坏（true→真、LAND→陆地）。
         if (processed in translationDict.getSpecialValues()) {
             if (enToZh) translationDict.recordEntry(processed)
-            return if (enToZh) translationDict.getValueTranslationBack(processed) else processed
+            return restoreProp(if (enToZh) translationDict.getValueTranslationBack(processed) else processed)
         }
 
         // 反向翻译时，检查 valueTranslations 中是否有对应的中文值（如 水面→WATER, 真→true）
@@ -805,7 +907,7 @@ class TranslationEngine private constructor() {
             val translated = translationDict.getValueTranslationBack(processed)
             if (translated != processed) {
                 translationDict.recordEntry(processed)
-                return translated
+                return restoreProp(translated)
             }
         }
 
@@ -834,7 +936,7 @@ class TranslationEngine private constructor() {
         }
 
         val restored = blocklist.restoreProtected(boolTranslated, placeholders)
-        return blocklist.restoreProtected(restored, quotePlaceholders)
+        return restoreProp(blocklist.restoreProtected(restored, quotePlaceholders))
     }
 
     private fun isDictWord(word: String): Boolean {

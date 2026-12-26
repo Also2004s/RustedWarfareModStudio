@@ -116,7 +116,8 @@ internal object NameProtector {
         if (block.resource) {
             text = masker.mask(text, RESOURCE_REF, 2, allow = allowResourceName)
             if (isResourcePropertyKey(keyEn)) {
-                text = masker.maskTopLevelLhsNames(text, allowResourceName)
+                // 资源属性值同时存在 `资源名=数值` 与旧式 `资源名:数值` 两种写法，都需保护左侧资源名
+                text = masker.maskTopLevelLhsNames(text, allowResourceName, allowColon = true)
                 text = masker.mask(text, STANDALONE_NAME, 3, STANDALONE_EXCLUDED, allowResourceName)
             }
             text = maskHasResourcesArgs(masker, text, allowResourceName)
@@ -210,10 +211,15 @@ internal object NameProtector {
         }
 
         /**
-         * 只在最外层（括号深度 0）屏蔽 `名字=值` 的左侧名字。
+         * 只在最外层（括号深度 0）屏蔽 `名字=值` 的左侧名字；
+         * [allowColon] 为 true 时同时识别 `名字:值`（资源属性的旧式冒号写法）。
          * 嵌套函数参数（如 withinRange=500 / greaterThan=0）不动，避免把参数名当资源名/变量名保护。
          */
-        fun maskTopLevelLhsNames(text: String, allow: ((String) -> Boolean)? = null): String {
+        fun maskTopLevelLhsNames(
+            text: String,
+            allow: ((String) -> Boolean)? = null,
+            allowColon: Boolean = false
+        ): String {
             val out = StringBuilder(text.length)
             var depth = 0
             var segStart = 0
@@ -222,16 +228,22 @@ internal object NameProtector {
                 if (end <= segStart) return
                 val seg = text.substring(segStart, end)
                 val firstOpen = seg.indexOfFirst { it == '(' || it == '[' || it == '{' }
-                val eq = seg.indexOf('=')
-                if (eq > 0 && (firstOpen < 0 || eq < firstOpen)) {
-                    val lhs = seg.substring(0, eq)
+                val eqIdx = seg.indexOf('=')
+                val colonIdx = if (allowColon) seg.indexOf(':') else -1
+                val sep = when {
+                    eqIdx > 0 && colonIdx > 0 -> minOf(eqIdx, colonIdx)
+                    eqIdx > 0 -> eqIdx
+                    else -> colonIdx
+                }
+                if (sep > 0 && (firstOpen < 0 || sep < firstOpen)) {
+                    val lhs = seg.substring(0, sep)
                     val name = lhs.trim()
                     if (name.isNotEmpty() && name.none { it.isWhitespace() } && allow?.invoke(name) != true) {
                         val at = lhs.indexOf(name)
                         val ph = "\uE000${originals.size}\uE001"
                         originals.add(name)
                         out.append(lhs, 0, at).append(ph)
-                        out.append(seg, eq, seg.length)
+                        out.append(seg, sep, seg.length)
                         return
                     }
                 }

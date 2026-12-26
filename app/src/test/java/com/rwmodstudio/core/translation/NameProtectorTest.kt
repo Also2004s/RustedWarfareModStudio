@@ -25,6 +25,17 @@ class NameProtectorTest {
     }
 
     @Test
+    fun colonStyleResourceNamesInResourcePropertyValueAreProtected() {
+        val value = "星子把控:7,复活检测:10,视野:7,传送徽章=1,功能魔具=1,魔能恢复=8"
+        val (masked, restored) = protectAndRestore(value, "addResources")
+        assertFalse(masked.contains("视野"), "冒号写法资源名也应被保护：$masked")
+        assertFalse(masked.contains("星子把控"), "冒号写法资源名也应被保护：$masked")
+        assertFalse(masked.contains("传送徽章"), "等号写法资源名同样被保护：$masked")
+        assertTrue(masked.contains("=1"), "数值部分不应被吞：$masked")
+        assertEquals(value, restored)
+    }
+
+    @Test
     fun standaloneResourceNameIsProtectedButNumbersAreNot() {
         val (masked, restored) = protectAndRestore("资金", "displayTextAppendResource")
         assertFalse(masked.contains("资金"), "裸资源名不应翻译：$masked")

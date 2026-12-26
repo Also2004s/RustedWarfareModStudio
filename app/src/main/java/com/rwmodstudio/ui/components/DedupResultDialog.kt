@@ -3,6 +3,7 @@ package com.rwmodstudio.ui.components
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -14,17 +15,26 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
-import com.rwmodstudio.ui.theme.AppCodeFontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.rwmodstudio.core.RwmodPaths
 import com.rwmodstudio.core.translation.TranslationDedupChecker
+import com.rwmodstudio.ui.theme.AppCodeFontFamily
 import com.rwmodstudio.ui.theme.RustedError
 import com.rwmodstudio.ui.theme.RustedOnBackground
 import com.rwmodstudio.ui.theme.RustedPrimary
 import com.rwmodstudio.ui.theme.RustedSecondary
 import com.rwmodstudio.ui.theme.RustedSurface
+import com.rwmodstudio.util.atomicWriteText
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @Composable
 fun DedupResultDialog(
@@ -39,8 +49,10 @@ fun DedupResultDialog(
     onDismiss: () -> Unit,
     onModify: () -> Unit
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    val scope = rememberCoroutineScope()
+    var exporting by remember { mutableStateOf(false) }
     var expandedGroups by remember { mutableStateOf(setOf<String>()) }
     val grouped = remember(dups) { dups.groupBy { it.key } }
     var showConfirmAll by remember { mutableStateOf(false) }
@@ -140,6 +152,23 @@ fun DedupResultDialog(
         },
         confirmButton = {
             Row {
+                TextButton(
+                    enabled = !exporting && dups.isNotEmpty(),
+                    onClick = {
+                        if (exporting) return@TextButton
+                        exporting = true
+                        scope.launch {
+                            try {
+                                val outFile = withContext(Dispatchers.IO) { exportDedupRows(dups) }
+                                Toast.makeText(context, "已导出 ${dups.size} 行：${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                            } catch (e: Exception) {
+                                Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                            } finally {
+                                exporting = false
+                            }
+                        }
+                    }
+                ) { Text(if (exporting) "导出中" else "导出") }
                 if (onDisableAll != null && disableAllCount > 0) {
                     TextButton(onClick = { showConfirmAll = true }) {
                         Text("全部禁用($disableAllCount)", color = RustedError)
@@ -173,4 +202,45 @@ fun DedupResultDialog(
             }
         )
     }
+}
+
+/** 把全部查重行导出到 RWmod/exports/查重结果_时间.txt（每处重复一行，带文件名、行号、完整路径和原文）。 */
+private fun exportDedupRows(dups: List<TranslationDedupChecker.DuplicateInfo>): File {
+    val grouped = dups.groupBy { it.key }
+    val fileLinesCache = HashMap<String, List<String>?>()
+    fun sourceLine(d: TranslationDedupChecker.DuplicateInfo): String {
+        if (d.line <= 0 || d.source.isBlank() || d.source == "中文值重复") return ""
+        val lines = fileLinesCache.getOrPut(d.source) {
+            try { File(d.source).takeIf { it.isFile }?.readLines() } catch (_: Exception) { null }
+        } ?: return ""
+        return lines.getOrNull(d.line - 1)?.trim().orEmpty()
+    }
+    fun clean(s: String): String = s.replace('\t', ' ').replace('\r', ' ').replace('\n', ' ')
+    val sb = StringBuilder()
+    val time = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(Date())
+    sb.append("# 铁锈工坊 查重结果\n")
+    sb.append("# 时间: $time\n")
+    sb.append("# 共 ${dups.size} 处，${grouped.size} 个查重词\n")
+    sb.append("# 列: 查重词\t文件名\t行号\t完整路径\t原文\n")
+    for ((word, list) in grouped) {
+        for (d in list) {
+            val fileName = if (d.file.isNotBlank()) d.file else File(d.source).name.ifBlank { d.source }
+            val lineNo = if (d.line > 0) d.line.toString() else "-"
+            val path = if (d.source == "中文值重复") "-" else d.source
+            sb.append(clean(word)).append('\t')
+                .append(clean(fileName)).append('\t')
+                .append(lineNo).append('\t')
+                .append(clean(path)).append('\t')
+                .append(clean(sourceLine(d))).append('\n')
+        }
+    }
+    val exportsDir = RwmodPaths.exportsDir
+    val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+    var out = File(exportsDir, "查重结果_$stamp.txt")
+    var seq = 1
+    while (out.exists()) {
+        out = File(exportsDir, "查重结果_${stamp}_${seq++}.txt")
+    }
+    out.atomicWriteText(sb.toString(), Charsets.UTF_8)
+    return out
 }

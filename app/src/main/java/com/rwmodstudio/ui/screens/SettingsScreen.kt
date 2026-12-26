@@ -30,6 +30,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -42,8 +43,10 @@ import com.rwmodstudio.core.RwmodPaths
 import com.rwmodstudio.core.SettingsManager
 import com.rwmodstudio.core.ThemeState
 import com.rwmodstudio.core.UpdateChecker
+import com.rwmodstudio.core.translation.BlocklistCategories
 import com.rwmodstudio.core.translation.CompletionShared
 import com.rwmodstudio.core.translation.TranslationBlocklist
+import com.rwmodstudio.core.translation.TranslationCacheRefresher
 import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.ui.components.AppDialog
 import com.rwmodstudio.ui.components.ColorWheelHSV
@@ -102,6 +105,10 @@ fun SettingsScreen(
     var blockFileNames by remember { mutableStateOf(true) }
     var blockQuotedDictWords by remember { mutableStateOf(false) }
     var forcePercentVariables by remember { mutableStateOf(true) }
+    var textFieldOptimize by remember { mutableStateOf(true) }
+    var propertyMisplacementBlock by remember { mutableStateOf(true) }
+    var localTextFieldKeys by remember { mutableStateOf(BlocklistCategories.TEXT_FIELD_KEYS) }
+    var localPropertyKeys by remember { mutableStateOf(BlocklistCategories.PROPERTY_KEYS) }
     var showBlockDialog by remember { mutableStateOf(false) }
     var showInternalFilterDialog by remember { mutableStateOf(false) }
     var showPickFromDict by remember { mutableStateOf(false) }
@@ -154,6 +161,10 @@ fun SettingsScreen(
         blockFileNames = bl.blockFileNames
         blockQuotedDictWords = bl.blockQuotedDictWords
         forcePercentVariables = bl.forcePercentVariables
+        textFieldOptimize = bl.textFieldOptimize
+        propertyMisplacementBlock = bl.propertyMisplacementBlock
+        localTextFieldKeys = bl.textFieldKeys
+        localPropertyKeys = bl.propertyKeys
     }
 
     // 打开屏蔽词弹窗时同步当前列表和子开关
@@ -166,6 +177,10 @@ fun SettingsScreen(
             blockFileNames = bl.blockFileNames
             blockQuotedDictWords = bl.blockQuotedDictWords
             forcePercentVariables = bl.forcePercentVariables
+            textFieldOptimize = bl.textFieldOptimize
+            propertyMisplacementBlock = bl.propertyMisplacementBlock
+            localTextFieldKeys = bl.textFieldKeys
+            localPropertyKeys = bl.propertyKeys
         }
     }
 
@@ -766,6 +781,9 @@ fun SettingsScreen(
 
     if (showBlockDialog) {
         var showBlockSubDialog by remember { mutableStateOf(false) }
+        var blockCategoryTab by remember { mutableStateOf(0) } // 0 自定义 / 1 文本域 / 2 属性词
+        var blockSearch by remember { mutableStateOf("") }
+        var blockAddText by remember { mutableStateOf("") }
         var blockEngineReady by remember { mutableStateOf(TranslationEngine.getInstance().isLoaded) }
         LaunchedEffect(Unit) {
             val eng = TranslationEngine.getInstance()
@@ -791,21 +809,30 @@ fun SettingsScreen(
                     blockFileNames = bl.blockFileNames
                     blockQuotedDictWords = bl.blockQuotedDictWords
                     forcePercentVariables = bl.forcePercentVariables
+                    textFieldOptimize = bl.textFieldOptimize
+                    propertyMisplacementBlock = bl.propertyMisplacementBlock
+                    localTextFieldKeys = bl.textFieldKeys
+                    localPropertyKeys = bl.propertyKeys
+                    TranslationCacheRefresher.onSettingsChanged(context)
                 }
                 DialogActionButton("取消", color = RustedOnBackground) { showBlockDialog = false }
                 DialogActionButton("保存") {
                     blockKeys = localBlockKeys
                     val ok1 = engine.updateBlocklistKeys(context, localBlockKeys)
+                    val okCats = engine.updateBlocklistCategories(context, localTextFieldKeys, localPropertyKeys)
                     val ok2 = engine.updateBlocklistFlags(
                         context,
                         blockVariables,
                         blockAtTokens,
                         blockFileNames,
                         blockQuotedDictWords,
-                        forcePercentVariables
+                        forcePercentVariables,
+                        textFieldOptimize,
+                        propertyMisplacementBlock
                     )
-                    if (ok1 && ok2) {
+                    if (ok1 && okCats && ok2) {
                         android.widget.Toast.makeText(context, "屏蔽词保存成功", android.widget.Toast.LENGTH_SHORT).show()
+                        TranslationCacheRefresher.onSettingsChanged(context)
                     } else {
                         android.widget.Toast.makeText(context, "屏蔽词保存失败", android.widget.Toast.LENGTH_SHORT).show()
                     }
@@ -814,7 +841,7 @@ fun SettingsScreen(
             }
         ) {
             Column(Modifier.height(460.dp)) {
-                    Text("以下 key 对应的 value 不会被翻译。", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
+                    Text("以下 key 对应的 value 不会被翻译；点上方分类可切换名单。", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                     Spacer(Modifier.height(8.dp))
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { showBlockSubDialog = true },
@@ -834,10 +861,82 @@ fun SettingsScreen(
                             Icon(Icons.Default.ChevronRight, null, tint = RustedOnBackground.copy(alpha = 0.4f), modifier = Modifier.size(20.dp))
                         }
                     }
-                    Spacer(Modifier.height(8.dp))
+                    Spacer(Modifier.height(6.dp))
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf("自定义" to 0, "文本域" to 1, "属性词" to 2).forEach { (label, idx) ->
+                            val selected = blockCategoryTab == idx
+                            val count = when (idx) {
+                                1 -> localTextFieldKeys.size
+                                2 -> localPropertyKeys.size
+                                else -> localBlockKeys.size
+                            }
+                            Card(
+                                modifier = Modifier.weight(1f).clickable { blockCategoryTab = idx; blockSearch = "" },
+                                colors = CardDefaults.cardColors(
+                                    containerColor = if (selected) RustedPrimary.copy(alpha = 0.18f) else RustedSurface
+                                ),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    "$label($count)",
+                                    modifier = Modifier.fillMaxWidth().padding(vertical = 8.dp),
+                                    textAlign = TextAlign.Center,
+                                    fontSize = 12.sp,
+                                    color = if (selected) RustedPrimary else RustedOnBackground,
+                                    fontWeight = if (selected) FontWeight.Medium else FontWeight.Normal
+                                )
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    OutlinedTextField(
+                        value = blockSearch,
+                        onValueChange = { blockSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        placeholder = { Text("搜索当前分类...", fontSize = 12.sp) },
+                        leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.4f)) },
+                        textStyle = TextStyle(fontSize = 13.sp)
+                    )
+                    Spacer(Modifier.height(4.dp))
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        OutlinedTextField(
+                            value = blockAddText,
+                            onValueChange = { blockAddText = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("添加到当前分类", fontSize = 12.sp) },
+                            textStyle = TextStyle(fontSize = 13.sp)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        TextButton(onClick = {
+                            val w = blockAddText.trim()
+                            if (w.isNotEmpty()) {
+                                when (blockCategoryTab) {
+                                    1 -> localTextFieldKeys = (localTextFieldKeys + w).distinct()
+                                    2 -> localPropertyKeys = (localPropertyKeys + w).distinct()
+                                    else -> localBlockKeys = (localBlockKeys + w).distinct()
+                                }
+                                blockAddText = ""
+                            }
+                        }) { Text("添加", fontSize = 13.sp, color = RustedPrimary) }
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    val currentList = when (blockCategoryTab) {
+                        1 -> localTextFieldKeys
+                        2 -> localPropertyKeys
+                        else -> localBlockKeys
+                    }
+                    val filteredList = remember(currentList, blockSearch, blockEngineReady) {
+                        if (blockSearch.isBlank()) currentList
+                        else currentList.filter {
+                            it.contains(blockSearch, ignoreCase = true) ||
+                                (blockEngineReady && blockKeyDisplay(it).contains(blockSearch, ignoreCase = true))
+                        }
+                    }
                     LazyColumn(Modifier.weight(1f)) {
-                        items(localBlockKeys.size) { idx ->
-                            val key = localBlockKeys[idx]
+                        items(filteredList.size) { idx ->
+                            val key = filteredList[idx]
                             val display = if (blockEngineReady) blockKeyDisplay(key) else key
                             Row(
                                 Modifier
@@ -856,7 +955,11 @@ fun SettingsScreen(
                                 }
                                 IconButton(
                                     onClick = {
-                                        localBlockKeys = localBlockKeys.toMutableList().apply { removeAt(idx) }
+                                        when (blockCategoryTab) {
+                                            1 -> localTextFieldKeys = localTextFieldKeys.toMutableList().apply { remove(key) }
+                                            2 -> localPropertyKeys = localPropertyKeys.toMutableList().apply { remove(key) }
+                                            else -> localBlockKeys = localBlockKeys.toMutableList().apply { remove(key) }
+                                        }
                                     },
                                     modifier = Modifier.size(24.dp)
                                 ) { Icon(Icons.Default.Delete, null, Modifier.size(16.dp), tint = RustedError) }
@@ -865,19 +968,21 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(8.dp))
-                    Card(
-                        modifier = Modifier.fillMaxWidth().clickable { showPickFromDict = true },
-                        colors = CardDefaults.cardColors(containerColor = RustedPrimary.copy(alpha = 0.1f)),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                    if (blockCategoryTab == 0) {
+                        Card(
+                            modifier = Modifier.fillMaxWidth().clickable { showPickFromDict = true },
+                            colors = CardDefaults.cardColors(containerColor = RustedPrimary.copy(alpha = 0.1f)),
+                            shape = RoundedCornerShape(8.dp)
                         ) {
-                            Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = RustedPrimary, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("从翻译库选择", fontSize = 13.sp, color = RustedPrimary, fontWeight = FontWeight.Medium)
+                            Row(
+                                modifier = Modifier.fillMaxWidth().padding(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.MenuBook, null, tint = RustedPrimary, modifier = Modifier.size(18.dp))
+                                Spacer(Modifier.width(8.dp))
+                                Text("从翻译库选择", fontSize = 13.sp, color = RustedPrimary, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -898,6 +1003,8 @@ fun SettingsScreen(
                         BlockSwitch("@xxx 指令", blockAtTokens) { blockAtTokens = it }
                         BlockSwitch("文件扩展名", blockFileNames) { blockFileNames = it }
                         BlockSwitch("引号内翻译库词", blockQuotedDictWords) { blockQuotedDictWords = it }
+                        BlockSwitch("文本域优化", textFieldOptimize) { textFieldOptimize = it }
+                        BlockSwitch("属性错位屏蔽翻译", propertyMisplacementBlock) { propertyMisplacementBlock = it }
                         Spacer(Modifier.height(8.dp))
                         Row(
                             modifier = Modifier.fillMaxWidth().clickable { showInternalFilterDialog = true },

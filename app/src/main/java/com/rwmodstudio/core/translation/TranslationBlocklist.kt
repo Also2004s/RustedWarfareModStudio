@@ -23,6 +23,11 @@ data class TranslationBlocklist(
     val blockFileNames: Boolean = true,
     val blockQuotedDictWords: Boolean = false,
     val forcePercentVariables: Boolean = true,
+    val textFieldOptimize: Boolean = true,
+    val propertyMisplacementBlock: Boolean = true,
+    val textFieldKeys: List<String> = BlocklistCategories.TEXT_FIELD_KEYS,
+    val propertyKeys: List<String> = BlocklistCategories.PROPERTY_KEYS,
+    val categoryVersion: Int = BlocklistCategories.VERSION,
     val verifyCode: String = DEFAULT_VERIFY_CODE
 ) {
     companion object {
@@ -121,11 +126,24 @@ data class TranslationBlocklist(
                 val enabled = json.optBoolean("enabled", DEFAULT_ENABLED)
                 val array = json.optJSONArray("keys")
                 val keys = if (array != null) {
-                    (0 until array.length()).map { array.getString(it).trim() }.filter { it.isNotEmpty() }
+                    readStringArray(array)
                 } else {
                     DEFAULT_BLOCK_KEYS
                 }
-                TranslationBlocklist(
+                val rawTextFieldKeys = json.optJSONArray("textFieldKeys")?.let { readStringArray(it) }
+                val rawPropertyKeys = json.optJSONArray("propertyKeys")?.let { readStringArray(it) }
+                var textFieldKeys = rawTextFieldKeys ?: BlocklistCategories.TEXT_FIELD_KEYS
+                var propertyKeys = rawPropertyKeys ?: BlocklistCategories.PROPERTY_KEYS
+                var categoryVersion = json.optInt("categoryVersion", 0)
+                var categoriesChanged = false
+                if (categoryVersion < BlocklistCategories.VERSION) {
+                    // 老配置升级：补入内置名单新增词，保留用户原有增删改内容
+                    textFieldKeys = mergeMissing(textFieldKeys, BlocklistCategories.TEXT_FIELD_KEYS)
+                    propertyKeys = mergeMissing(propertyKeys, BlocklistCategories.PROPERTY_KEYS)
+                    categoryVersion = BlocklistCategories.VERSION
+                    categoriesChanged = true
+                }
+                val loaded = TranslationBlocklist(
                     enabled = enabled,
                     keys = deduplicateKeys(keys),
                     blockVariables = json.optBoolean("blockVariables", false),
@@ -133,12 +151,31 @@ data class TranslationBlocklist(
                     blockFileNames = json.optBoolean("blockFileNames", true),
                     blockQuotedDictWords = json.optBoolean("blockQuotedDictWords", false),
                     forcePercentVariables = json.optBoolean("forcePercentVariables", true),
+                    textFieldOptimize = json.optBoolean("textFieldOptimize", true),
+                    propertyMisplacementBlock = json.optBoolean("propertyMisplacementBlock", true),
+                    textFieldKeys = textFieldKeys,
+                    propertyKeys = propertyKeys,
+                    categoryVersion = categoryVersion,
                     verifyCode = DEFAULT_VERIFY_CODE
                 )
+                if (categoriesChanged) {
+                    save(context, loaded)
+                }
+                loaded
             } catch (e: Exception) {
                 Log.e(TAG, "Failed to load blocklist, using default", e)
                 TranslationBlocklist()
             }
+        }
+
+        private fun readStringArray(array: JSONArray): List<String> =
+            (0 until array.length()).map { array.getString(it).trim() }.filter { it.isNotEmpty() }
+
+        /** 把内置新增词补进现有名单（不覆盖用户改动、不删除用户词） */
+        private fun mergeMissing(current: List<String>, builtin: List<String>): List<String> {
+            val existing = current.toSet()
+            val missing = builtin.filter { it !in existing }
+            return if (missing.isEmpty()) current else current + missing
         }
 
         /**
@@ -170,6 +207,11 @@ data class TranslationBlocklist(
                     put("blockFileNames", blocklist.blockFileNames)
                     put("blockQuotedDictWords", blocklist.blockQuotedDictWords)
                     put("forcePercentVariables", blocklist.forcePercentVariables)
+                    put("textFieldOptimize", blocklist.textFieldOptimize)
+                    put("propertyMisplacementBlock", blocklist.propertyMisplacementBlock)
+                    put("textFieldKeys", JSONArray(blocklist.textFieldKeys))
+                    put("propertyKeys", JSONArray(blocklist.propertyKeys))
+                    put("categoryVersion", blocklist.categoryVersion)
                     put("verifyCode", DEFAULT_VERIFY_CODE)
                 }
                 file.atomicWriteText(json.toString(2), Charsets.UTF_8)

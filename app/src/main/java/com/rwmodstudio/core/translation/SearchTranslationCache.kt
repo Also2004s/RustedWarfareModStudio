@@ -93,11 +93,16 @@ object SearchTranslationCache {
                     while (keys.hasNext()) {
                         val path = keys.next()
                         val rec = files.optJSONObject(path) ?: continue
+                        val rawLv = rec.optString("libVersion", "")
+                        // 旧版指纹把 1600+ 属性词名单整份写进了每条记录的 libVersion，
+                        // 索引可达几十 MB；与当前版本不一致的记录没用了，不保留这份大字符串，
+                        // 避免老索引升级后首次加载内存暴涨。
+                        val lv = if (rawLv == currentLibVersion) rawLv else ""
                         index[path] = CacheRecord(
                             srcMtime = rec.optLong("srcMtime"),
                             srcSize = rec.optLong("srcSize"),
                             cachePath = rec.optString("cachePath"),
-                            libVersion = rec.optString("libVersion", "")
+                            libVersion = lv
                         )
                     }
                 }
