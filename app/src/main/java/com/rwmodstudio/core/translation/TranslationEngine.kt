@@ -624,7 +624,7 @@ class TranslationEngine private constructor() {
         // 多行文本里同样可能引用资源名/内存名/变量，先做名字保护再翻译
         val (protectedContent, namePh) = NameProtector.protect(content, englishKeyOf(key), block, ::isWhitelistedResourceName)
         val translated = if (blocklist.enabled && blocklist.textFieldOptimize &&
-            (isTextFieldKey(key) || BlocklistCategories.isCustomTextFieldValue(protectedContent))) {
+            (isTextFieldKey(key) || BlocklistCategories.isTextFieldValue(protectedContent))) {
             if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(protectedContent, enToZh) else protectedContent
         } else if (shouldBlockKey(key)) {
             if (blocklist.forcePercentVariables) translatePercentVariableSingle(protectedContent, enToZh)
@@ -748,7 +748,7 @@ class TranslationEngine private constructor() {
      * 注意：不再按逗号切分，因为 %{} 内部可能包含逗号（如 select/max 表达式）。
      */
     private fun translatePercentVariables(value: String, enToZh: Boolean, autoSpace: Boolean): String {
-        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isTextFieldValue(value)) {
             return translatePercentVariablesForTextField(value, enToZh)
         }
         return translatePercentVariableSingle(value, enToZh)
@@ -787,7 +787,7 @@ class TranslationEngine private constructor() {
     /**
      * 文本域命中的 value：仅翻译 %{} 内部。
      * %{} 内部先套用现有保护开关（引号内翻译库词、${}、@xxx、扩展名），
-     * 再加文本域专属保护：只保护 str(...) 引用的字符串（不扩大到所有引号），
+     * 再加文本域专属保护：保护 str(...) 引用的字符串（不扩大到所有引号），
      * 最后套属性错位屏蔽；翻译完成后按相反顺序还原。
      */
     private fun translatePercentVariablesForTextField(value: String, enToZh: Boolean): String {
@@ -829,8 +829,8 @@ class TranslationEngine private constructor() {
 
     private fun translateValue(value: String, enToZh: Boolean, autoSpace: Boolean = true): String {
         if (value.isEmpty()) return value
-        // custom: 后面的内容属于文本域：外层不翻，只按文本域规则处理 %{} 内部
-        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+        // custom: 或 str(...) 属于文本域：外层不翻，只按文本域规则处理 %{} 内部
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isTextFieldValue(value)) {
             return if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(value, enToZh) else value
         }
 
@@ -878,8 +878,8 @@ class TranslationEngine private constructor() {
      * 与Python的 _translate_single_value 对齐
      */
     private fun translateSingleValue(value: String, enToZh: Boolean): String {
-        // custom: 后面的内容属于文本域：外层不翻，只按文本域规则处理 %{} 内部
-        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isCustomTextFieldValue(value)) {
+        // custom: 或 str(...) 属于文本域：外层不翻，只按文本域规则处理 %{} 内部
+        if (blocklist.enabled && blocklist.textFieldOptimize && BlocklistCategories.isTextFieldValue(value)) {
             return if (blocklist.forcePercentVariables) translatePercentVariablesForTextField(value, enToZh) else value
         }
         // 属性错位屏蔽：值/文本里属性词后面不是冒号时，屏蔽该属性词本身（不翻）

@@ -1765,6 +1765,13 @@ object BlocklistCategories {
     fun isCustomTextFieldValue(value: String): Boolean =
         value.trimStart().startsWith("custom:", ignoreCase = true)
 
+    /** 判断值是否属于文本域：custom: 值或包含 str(...) 引号参数（str 内部同样按文本域处理） */
+    fun isTextFieldValue(value: String): Boolean {
+        if (isCustomTextFieldValue(value)) return true
+        if (!value.contains("str", ignoreCase = false)) return false
+        return STR_STRING_REGEX.containsMatchIn(value)
+    }
+
     /** 查重词命中属性错位屏蔽名单的词（英文按不区分大小写匹配） */
     fun findPropertyMisplacementHits(dedupWords: Collection<String>, propertyKeys: Collection<String>): List<String> {
         if (dedupWords.isEmpty() || propertyKeys.isEmpty()) return emptyList()

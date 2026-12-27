@@ -79,6 +79,64 @@ class TranslationFieldShieldTest {
     }
 
     @Test
+    fun strStringOutsidePercentIsProtectedInNormalValues() {
+        val engine = engineWithAssetDict()
+        val doubleQuoted = engine.translateToChinese("fooBar:str(\"only credits\")")
+        assertTrue(doubleQuoted.contains("str(\"only credits\")"), "普通值中 str(...) 的参数应保持原文，实际=$doubleQuoted")
+        val singleQuoted = engine.translateToChinese("fooBar:str('only credits')")
+        assertTrue(singleQuoted.contains("str('only credits')"), "普通值中单引号 str(...) 的参数应保持原文，实际=$singleQuoted")
+        val reverse = engine.translateToEnglish("fooBar:str(\"仅\${role}可用\")")
+        assertTrue(reverse.contains("str(\"仅\${role}可用\")"), "反向翻译时普通值中 str(...) 的参数应保持原文，实际=$reverse")
+    }
+
+    @Test
+    fun strStringInsidePercentIsProtectedInNormalValue() {
+        val engine = engineWithAssetDict()
+        val output = engine.translateToChinese("fooBar:%{str(\"only credits\")}")
+        assertTrue(output.contains("%{str(\"only credits\")}"), "普通值的 %{} 内 str(...) 参数应保持原文，实际=$output")
+    }
+
+    @Test
+    fun strStringKeepsPercentInnerTranslatable() {
+        val engine = engineWithAssetDict()
+        val normal = engine.translateToChinese("fooBar:str(\"only %{credits} credits\")")
+        assertTrue(normal.contains("str(\"only %{资金} credits\")"), "str(...) 内 %{} 的非文本域应继续翻译，实际=$normal")
+        val textField = engine.translateToChinese("showMessageToAllPlayers:str(\"only %{credits} credits\")")
+        assertTrue(textField.contains("str(\"only %{资金} credits\")"), "文本域 str(...) 内 %{} 的非文本域应继续翻译，实际=$textField")
+    }
+
+    @Test
+    fun strStringRespectsForcePercentVariablesSwitchOff() {
+        val engine = engineWithAssetDict()
+        val bl = TranslationBlocklist()
+        setBlocklist(engine, bl.copy(forcePercentVariables = false))
+        try {
+            val normal = engine.translateToChinese("fooBar:str(\"only %{credits} credits\")")
+            assertTrue(normal.contains("str(\"only %{credits} credits\")"), "关闭跳过%{}变量后 str(...) 内 %{} 也应保持原文，实际=$normal")
+            val textField = engine.translateToChinese("showMessageToAllPlayers:str(\"only %{credits} credits\")")
+            assertTrue(textField.contains("str(\"only %{credits} credits\")"), "关闭跳过%{}变量后文本域 str(...) 内 %{} 也应保持原文，实际=$textField")
+        } finally {
+            setBlocklist(engine, TranslationBlocklist())
+        }
+    }
+
+    @Test
+    fun strStringOutsidePercentIsProtectedInTextField() {
+        val engine = engineWithAssetDict()
+        val output = engine.translateToChinese("showMessageToAllPlayers:str(\"only credits\")")
+        assertTrue(output.contains("str(\"only credits\")"), "文本域 key 的 %{} 外 str(...) 参数应保持原文，实际=$output")
+    }
+
+    @Test
+    fun strStringProtectedInCustomAndMultilineValues() {
+        val engine = engineWithAssetDict()
+        val custom = engine.translateToChinese("fooBar:custom:str(\"only credits\")")
+        assertTrue(custom.contains("custom:str(\"only credits\")"), "custom: 值中的 str(...) 参数应保持原文，实际=$custom")
+        val multiline = engine.translateToChinese("fooBar:\"\"\"str(\"only credits\")\"\"\"")
+        assertTrue(multiline.contains("str(\"only credits\")"), "多行值中的 str(...) 参数应保持原文，实际=$multiline")
+    }
+
+    @Test
     fun propertyWordBoundaryAndColonRules() {
         val keys = listOf("可用", "energy")
         val (masked, ph) = BlocklistCategories.maskMisplacedProperties("仅}可用", keys)
