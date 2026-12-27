@@ -62,6 +62,38 @@ class NameProtectorTest {
     }
 
     @Test
+    fun resourceCallTypeArgumentsAreProtected() {
+        val value = "自身资源(type='护盾',超过=0) && self.resource(type=\"shield\",greaterThan=1) && 自身资源(type=gold) >= 10"
+        val (masked, restored) = protectAndRestore(value, "autoTrigger")
+        assertFalse(masked.contains("护盾"), "自身资源 type 参数值不应翻译：$masked")
+        assertFalse(masked.contains("shield"), "self.resource type 参数值不应翻译：$masked")
+        assertFalse(masked.contains("gold"), "无引号 type 参数值不应翻译：$masked")
+        assertTrue(masked.contains("超过"), "非资源名参数不应被吞：$masked")
+        assertEquals(value, restored)
+    }
+
+    @Test
+    fun nonResourceCallTypeArgumentIsNotProtected() {
+        val value = "someFunc(type='护盾', greaterThan=0)"
+        val (masked, restored) = protectAndRestore(value, "autoTrigger")
+        assertTrue(masked.contains("护盾"), "非 resource/自身资源 调用的 type 参数不属于资源名位置：$masked")
+        assertEquals(value, restored)
+    }
+
+    @Test
+    fun whitelistedResourceCallTypeArgumentIsNotProtected() {
+        val value = "self.resource(type='shield',greaterThan=0) + 自身资源(type='护盾')"
+        val (masked, originals) = NameProtector.protect(
+            value,
+            "autoTrigger",
+            allowResourceName = { it == "shield" }
+        )
+        assertTrue(masked.contains("shield"), "白名单资源名应允许翻译：$masked")
+        assertFalse(masked.contains("护盾"), "未放行资源名应保持原文：$masked")
+        assertEquals(value, NameProtector.restore(masked, originals))
+    }
+
+    @Test
     fun tagParameterValuesAreProtected() {
         val (masked, restored) = protectAndRestore("自身有标签(有标签=空中)", "requirement")
         assertFalse(masked.contains("空中"), "标签参数值不应翻译：$masked")

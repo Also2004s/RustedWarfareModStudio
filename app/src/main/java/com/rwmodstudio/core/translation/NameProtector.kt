@@ -55,6 +55,17 @@ internal object NameProtector {
         RegexOption.IGNORE_CASE
     )
 
+    /** 资源查询函数：resource(...) / self.resource(...) / 自身资源(...) */
+    private val RESOURCE_CALL_HEAD = Regex(
+        """(?:(?:self\.)?resource|自身资源)\s*\(""",
+        RegexOption.IGNORE_CASE
+    )
+
+    /** 资源查询函数里的资源名参数：type='xxx' / type=xxx / 类型=xxx */
+    private val RESOURCE_TYPE_ARG = Regex(
+        """(?i)(?<![A-Za-z0-9_])((?:type|类型)\s*=\s*)('[^']*'|"[^"]*"|[^,)\s]+)"""
+    )
+
     /** 标签参数：`有标签=名字` / `withActionTag="名字"` 等（参数表里 tag/globalTag/messageTag/actionTag 的全部键名与中文名） */
     private val TAG_PARAM_RHS = Regex(
         """(有标签|需标签|有全局标签|行动标签|消息标签|withTag|withActionTag|includes|hasTag|globalTag|messageTag|actionTag)\s*=\s*('[^']*'|"[^"]*"|[^,)\s]+)""",
@@ -121,6 +132,7 @@ internal object NameProtector {
                 text = masker.mask(text, STANDALONE_NAME, 3, STANDALONE_EXCLUDED, allowResourceName)
             }
             text = maskHasResourcesArgs(masker, text, allowResourceName)
+            text = maskResourceCallTypeArgs(masker, text, allowResourceName)
         }
 
         if (block.tag && !isTagPropertyKey(keyEn)) {
@@ -185,8 +197,57 @@ internal object NameProtector {
         }
     }
 
+    /** 保护 resource(type='xxx') / 自身资源(type=xxx) 里 type 参数的资源名值 */
+    private fun maskResourceCallTypeArgs(
+        masker: Masker,
+        text: String,
+        allowResourceName: (String) -> Boolean
+    ): String {
+        val out = StringBuilder(text.length)
+        var cursor = 0
+        var match = RESOURCE_CALL_HEAD.find(text)
+        while (match != null) {
+            val argsStart = match.range.last + 1
+            var depth = 1
+            var i = argsStart
+            while (i < text.length && depth > 0) {
+                when (text[i]) {
+                    '(' -> depth++
+                    ')' -> depth--
+                }
+                i++
+            }
+            if (depth != 0) break
+            val args = text.substring(argsStart, i - 1)
+            val maskedArgs = RESOURCE_TYPE_ARG.replace(args) { a ->
+                val full = a.groupValues[2]
+                val quoted = full.length >= 2 && (
+                    (full.first() == '\'' && full.last() == '\'') ||
+                        (full.first() == '"' && full.last() == '"')
+                    )
+                val name = if (quoted) full.substring(1, full.length - 1) else full
+                when {
+                    name.isBlank() || allowResourceName(name) -> a.value
+                    quoted -> "${a.groupValues[1]}${full.first()}${masker.placeholder(name)}${full.last()}"
+                    else -> "${a.groupValues[1]}${masker.placeholder(name)}"
+                }
+            }
+            out.append(text, cursor, argsStart).append(maskedArgs).append(')')
+            cursor = i
+            match = RESOURCE_CALL_HEAD.find(text, cursor)
+        }
+        out.append(text, cursor, text.length)
+        return out.toString()
+    }
+
     private class Masker {
         val originals = mutableListOf<String>()
+
+        fun placeholder(original: String): String {
+            val ph = "\uE000${originals.size}\uE001"
+            originals.add(original)
+            return ph
+        }
 
         /** 用占位符替换 regex 指定捕获组；allow 返回 true 的片段不保护（白名单允许翻译） */
         fun mask(

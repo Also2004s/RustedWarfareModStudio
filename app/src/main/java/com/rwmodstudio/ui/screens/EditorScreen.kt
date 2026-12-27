@@ -1592,7 +1592,7 @@ fun EditorScreen(
                         currentSectionName = currentSection,
                         sectionFilters = completionFilter,
                         sectionCompletionEnabled = SettingsManager.devSectionCompletion,
-                        translateSectionToChinese = showChinese,
+                        translateSectionToChinese = showChinese && SettingsManager.devTranslationEngine && engine.isLoaded,
                         insertTextRequest = insertTextRequest,
                         insertTextTick = insertTextTick,
                         resetTextRequest = resetTextRequest,
