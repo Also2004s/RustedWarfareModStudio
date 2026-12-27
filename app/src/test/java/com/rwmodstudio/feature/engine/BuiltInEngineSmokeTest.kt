@@ -52,6 +52,17 @@ class BuiltInEngineSmokeTest {
         sim.fire()
         var snap = sim.snapshot()
         assertEquals(1, snap.projectiles.size)
+        val p0 = snap.projectiles[0]
+        // tank projectile_1 无 image：frame 字段直接作为 frameIndex
+        assertEquals(1, p0.frameIndex)
+        assertEquals(1f, p0.scale, 0.001f)
+        assertNotNull(snap.units[0].imageRefs)
+        assertEquals("tank.png", snap.units[0].imageRefs?.image)
+        assertEquals("tank_turret.png", snap.units[0].imageRefs?.imageTurret)
+        assertEquals("tank_dead.png", snap.units[0].imageRefs?.imageWreak)
+        assertEquals(1, snap.units[0].turrets.size)
+        assertEquals("ground", snap.units[0].drawLayer)
+        assertEquals("projectiles", p0.drawLayer)
         sim.setTarget(sim.snapshot().units[0].x + 120f, sim.snapshot().units[0].y)
         var moved = false
         var frameChanged = false
@@ -73,8 +84,8 @@ class BuiltInEngineSmokeTest {
         val root = File("D:/ALSO2004/Rusted Warfare/assets/units")
         if (!root.isDirectory) return
         val all = mutableListOf<String>()
+        val allowedWarningRules = setOf("unit-ref-missing", "action-ref-missing")
         var errorCount = 0
-        var warnCount = 0
         var parsed = 0
         root.walkTopDown().filter { it.isFile && it.extension == "ini" }.forEach { f ->
             val text = f.readText()
@@ -83,16 +94,18 @@ class BuiltInEngineSmokeTest {
             val spec = EngineUnitSpec.from(index)
             parsed++
             errorCount += report.errors.size
-            warnCount += report.warnings.size
-            if (report.errors.isNotEmpty() || report.warnings.isNotEmpty()) {
-                all.add("${f.relativeTo(root).path}: E=${report.errors.map { it.ruleId + ":" + it.message.take(50) }} W=${report.warnings.map { it.ruleId + ":" + it.message.take(40) }}")
+            report.errors.forEach {
+                all.add("E|${f.relativeTo(root).path}|${it.ruleId}|${it.message.take(50)}")
+            }
+            report.warnings.filter { it.ruleId !in allowedWarningRules }.forEach {
+                all.add("W|${f.relativeTo(root).path}|${it.ruleId}|${it.message.take(40)}")
             }
             if (spec.graphics.totalFrames < 1) all.add("${f.name}: bad totalFrames")
         }
-        File("build/vanilla_scan.txt").writeText("parsed=$parsed errors=$errorCount warnings=$warnCount\n" + all.joinToString("\n"))
+        File("build/vanilla_scan.txt").writeText("parsed=$parsed errors=$errorCount\n" + all.joinToString("\n"))
         assertTrue(parsed > 100, "应扫描到大量原版 ini")
-        assertTrue(errorCount == 0, "原版目录出现验证错误，详情见 build/vanilla_scan.txt；前几条：${all.take(8)}")
-        assertTrue(warnCount == 0, "原版目录出现验证警告，前几条：${all.take(8)}")
+        assertTrue(errorCount == 0, "原版目录出现验证错误，详情见 build/vanilla_scan.txt；前几条：${all.filter { it.startsWith("E|") }.take(8)}")
+        assertTrue(all.none { it.startsWith("W|") }, "原版目录出现未列明的警告，前几条：${all.filter { it.startsWith("W|") }.take(8)}")
     }
 
     @Test

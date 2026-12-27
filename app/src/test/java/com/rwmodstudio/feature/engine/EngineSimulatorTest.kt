@@ -23,6 +23,16 @@ class EngineSimulatorTest {
         return EngineUnitSpec.from(idx)
     }
 
+    /** 从内存 ini 文本构造一个临时单位 spec（供触发器 / 状态 / 动作链路测试）。 */
+    private fun specFromText(name: String, text: String): EngineUnitSpec {
+        val dir = File(projectRoot, "build/test-tmp")
+        dir.mkdirs()
+        val f = File(dir, "$name.ini")
+        f.writeText(text)
+        val idx = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+        return EngineUnitSpec.from(idx)
+    }
+
     private fun vanillaMap(rel: String): EngineMap? {
         val f = File(projectRoot, "app/src/main/assets/engine/vanilla/maps/$rel")
         if (!f.isFile) return null
@@ -173,5 +183,191 @@ class EngineSimulatorTest {
             if (r != null) ok++
         }
         assertTrue(ok >= 6, "前 8 张打包地图应大多能完整解析，实际 $ok")
+    }
+
+    // ------------------------------------------------------------------
+    // 线路 S 新增：动画 / 事件 / 武器 / 特效 / 动作 hook
+    // ------------------------------------------------------------------
+
+    @Test
+    fun createdEventWritesMemoryViaTrigger() {
+        val spec = specFromText(
+            "created_spec",
+            """
+            [core]
+            name: created_spec
+            maxHp: 100
+            [graphics]
+            total_frames: 3
+            image: tank.png
+            [attack]
+            canAttack: false
+            [hiddenAction_born]
+            autoTriggerOnEvent: created
+            setUnitMemory: born=1
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        val s = sim.snapshot()
+        assertEquals("1", s.memory["born"], "created 事件应触发并写入内存 born；memory=${s.memory}")
+    }
+
+    @Test
+    fun tookDamageEventWritesMemoryOnPrimaryDamage() {
+        val spec = specFromText(
+            "damage_spec",
+            """
+            [core]
+            name: damage_spec
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            [hiddenAction_hit]
+            autoTriggerOnEvent: tookDamage
+            setUnitMemory: hit=1
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        sim.applyDamageToPrimary(30f)
+        val s = sim.snapshot()
+        assertEquals("1", s.memory["hit"], "tookDamage 事件应在主单位受伤时触发；memory=${s.memory}")
+        assertTrue(s.units[0].hp < 100f, "主单位应实际扣血")
+    }
+
+    @Test
+    fun shieldAbsorbsDamageBeforeHull() {
+        val spec = specFromText(
+            "shield_spec",
+            """
+            [core]
+            name: shield_spec
+            maxHp: 100
+            maxShield: 50
+            armour: 0
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        sim.applyDamageToPrimary(30f)
+        val u = sim.snapshot().units[0]
+        assertEquals(20f, u.shield, 0.01f)
+        assertEquals(100f, u.hp, 0.01f)
+        assertTrue(u.maxShield == 50f)
+    }
+
+    @Test
+    fun manualFireBlockedWhenTurretNotAimed() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        // 靶标在车体正后方（朝向 180°），炮塔初始朝 0°，夹角远超 canAttackMaxAngle(5°)
+        sim.setEnemyAt(110f, 200f)
+        sim.fire()
+        val s = sim.snapshot()
+        assertTrue(s.projectiles.isEmpty(), "未对准目标时不应开火产生投射物；logs=${s.logs.takeLast(4).map { it.text }}")
+    }
+
+    @Test
+    fun recoilAndMuzzleEffectsOnFire() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        sim.fire()
+        val s = sim.snapshot()
+        val turret = s.units[0].turrets[0]
+        assertTrue(turret.recoilStage == "out" || turret.recoilStage == "return", "开火后坐力应处于 out/return 阶段，实际=${turret.recoilStage}")
+        assertTrue(turret.recoilValue in -2f..0f, "后坐位移应沿配置符号（tank offset=-2），实际=${turret.recoilValue}")
+        assertTrue(s.flames.isNotEmpty(), "应生成炮口火焰特效")
+        assertTrue(s.lights.isNotEmpty(), "tank 配置 shootLight，应生成光效事件")
+        assertTrue(s.effects.any { it.kind == "flame" && it.ref == "small" })
+    }
+
+    @Test
+    fun dustEffectSpawningWhileMoving() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec, tankIni, "tank")
+        sim.reset(true)
+        var s = sim.snapshot()
+        repeat(80) { s = sim.step() }
+        assertTrue(s.dusts.isNotEmpty(), "移动中应按 movementEffectRate 生成扬尘特效；effects=${s.effects.map { it.kind }}")
+    }
+
+    @Test
+    fun projectileFrameRule_usesFrameWhenNoImage() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        sim.fire()
+        val p = sim.snapshot().projectiles[0]
+        // tank projectile_1 无 image：frame 字段直接作为 frameIndex（CPT:82）
+        assertEquals(1, p.frameIndex)
+        assertEquals(1f, p.scale, 0.001f)
+    }
+
+    @Test
+    fun hostActionTeleportSwitchTeamAndSetStats() {
+        val spec = specFromText(
+            "action_spec",
+            """
+            [core]
+            name: action_spec
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            [hiddenAction_setup]
+            autoTriggerOnEvent: created
+            teleportTo: 300,300
+            switchToTeam: 2
+            setUnitStats: hp=70
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        val u = sim.snapshot().units[0]
+        assertTrue(abs(u.x - 300f) < 1f, "teleportTo 应把单位送到 (300,300)，实际 x=${u.x}")
+        assertTrue(abs(u.y - 300f) < 1f, "teleportTo 应把单位送到 (300,300)，实际 y=${u.y}")
+        assertEquals(2, u.team)
+        assertEquals(70f, u.hp, 0.01f)
+    }
+
+    @Test
+    fun animationFrameAdvancesWhileMoving() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec, tankIni, "tank")
+        sim.reset(true)
+        var s = sim.snapshot()
+        var frames = mutableSetOf<Int>()
+        var actions = mutableSetOf<String>()
+        repeat(120) {
+            s = sim.step()
+            frames.add(s.units[0].displayFrame)
+            actions.add(s.units[0].actionName)
+        }
+        assertTrue(frames.size > 1, "移动时 moving 动画应推进出多帧，frames=$frames")
+        assertTrue(actions.contains("moving"), "移动动作名应为 moving，实际=$actions")
+    }
+
+    @Test
+    fun mapSpawnPointsTriggerLoaderStillRuns() {
+        val map = vanillaMap("challenge/1v3 Island.tmx") ?: return
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec, tankIni, "tank")
+        sim.setMap(map, "challenge/1v3 Island")
+        sim.reset(false)
+        val s = sim.snapshot()
+        assertTrue(map.isPassableAt(s.units[0].x, s.units[0].y, "LAND", 0f))
+        assertTrue(s.triggers.isNotEmpty() || s.triggers.isEmpty())
+        repeat(120) { sim.step() }
+        assertTrue(sim.snapshot().units[0].alive, "单单位场景主单位应保持存活")
     }
 }

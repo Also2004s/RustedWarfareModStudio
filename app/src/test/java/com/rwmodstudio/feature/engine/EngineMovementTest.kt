@@ -244,6 +244,95 @@ class EngineMovementTest {
     }
 
     // ------------------------------------------------------------------
+    // 墙体滑动（对角阻挡边缘）
+    // ------------------------------------------------------------------
+
+    /** 角落阻挡世界：x>=50 且 y>=50 为阻挡区（对角墙）。 */
+    private class CornerWorld : MovementWorld {
+        override fun isPassableAt(x: Float, y: Float, movementType: String, radius: Float): Boolean = !(x >= 50f && y >= 50f)
+        override fun blockLevelAt(x: Float, y: Float): Int = if (x >= 50f && y >= 50f) -1 else 0
+    }
+
+    @Test
+    fun wallSlide_diagonalIntoCorner_doesNotEnterBlockedArea() {
+        val model = MovementModel(tankParams(), CornerWorld())
+        val state = MovementState(10f, 10f, 45f) // 朝右下对角
+        repeat(200) { model.step(state, MoveTarget.Point(200f, 200f)) }
+        assertTrue(state.x < 50f || state.y < 50f, "不应进入对角阻挡区，实际 x=${state.x} y=${state.y}")
+        assertTrue(state.x > 10f || state.y > 10f, "应沿墙滑动前进，实际 x=${state.x} y=${state.y}")
+    }
+
+    // ------------------------------------------------------------------
+    // 多单位软碰撞
+    // ------------------------------------------------------------------
+
+    @Test
+    fun softCollision_multiUnitsArePushedApart() {
+        val params = tankParams().copy(radius = 11f, mass = 3000f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val c = MovementState(0f, 3f, 0f)
+        val units = listOf(
+            SoftCollisionUnit(a, params),
+            SoftCollisionUnit(b, params),
+            SoftCollisionUnit(c, params),
+        )
+        repeat(60) { MovementModel.resolveSoftCollisions(units) }
+
+        fun dist(p: MovementState, q: MovementState) = sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y))
+        assertTrue(dist(a, b) >= 21.9f, "a-b 应分离，实际=${dist(a, b)}")
+        assertTrue(dist(a, c) >= 21.9f, "a-c 应分离，实际=${dist(a, c)}")
+        assertTrue(dist(b, c) >= 21.9f, "b-c 应分离，实际=${dist(b, c)}")
+    }
+
+    @Test
+    fun softCollision_differentCollisionGroupDoesNotPush() {
+        val land = tankParams().copy(radius = 11f, mass = 3000f, collisionGroup = 1)
+        val air = tankParams().copy(radius = 11f, mass = 3000f, collisionGroup = 3)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val units = listOf(
+            SoftCollisionUnit(a, land),
+            SoftCollisionUnit(b, air),
+        )
+        repeat(20) { MovementModel.resolveSoftCollisions(units) }
+        assertEquals(0f, a.x, 0.001f, "不同分组不应推开，a 位置不变")
+        assertEquals(2f, b.x, 0.001f, "不同分组不应推开，b 位置不变")
+    }
+
+    // ------------------------------------------------------------------
+    // attackMovement 行为
+    // ------------------------------------------------------------------
+
+    @Test
+    fun attackMovement_normal_stopsAtEngagementRange() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        val state = MovementState(0f, 0f, 0f)
+        // 目标在 30px，交战距离 50：normal 进入范围即停车。
+        repeat(30) { model.stepAttackMovement(state, 30f, 0f, engagementRange = 50f) }
+        assertTrue(state.x < 6f, "normal 到交战距离内应基本停车，实际 x=${state.x}")
+        assertEquals(0f, state.throttle, 0.001f)
+    }
+
+    @Test
+    fun attackMovement_moveaway_backsOffWhenInsideRange() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        val state = MovementState(0f, 0f, 0f)
+        // 目标在 +X 30px，交战距离 50：moveaway 应朝反方向（-X）后撤。
+        repeat(120) { model.stepAttackMovement(state, 30f, 0f, engagementRange = 50f, behavior = "moveaway") }
+        assertTrue(state.x < -1f, "moveaway 应后撤远离目标，实际 x=${state.x}")
+    }
+
+    @Test
+    fun attackMovement_strafing_orbitsTangentiallyAtRange() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        val state = MovementState(0f, 0f, 0f)
+        // 目标在 +X 50px（交战距离 50，处于环绕带）：顺时针环绕，切向朝 +Y。
+        repeat(120) { model.stepAttackMovement(state, 50f, 0f, engagementRange = 50f, behavior = "strafing") }
+        assertTrue(state.y > 1f, "strafing 应切向环绕，实际 y=${state.y}")
+    }
+
+    // ------------------------------------------------------------------
     // 角度约定钉死
     // ------------------------------------------------------------------
 

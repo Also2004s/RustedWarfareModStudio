@@ -7,7 +7,9 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.floor
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.sin
 
 // ===========================================================================
@@ -203,10 +205,81 @@ object EngineMapAssets {
 }
 
 // ===========================================================================
+// 打包原版资产读取（供 EngineProjectLoader.load(..., vanillaInis, extraModRoots, vanillaAssetPaths)）
+// ===========================================================================
+
+object EngineVanillaAssets {
+    @Volatile
+    private var iniCache: Map<String, String>? = null
+
+    @Volatile
+    private var pathCache: Set<String>? = null
+
+    /** 遍历 assets/engine/vanilla/units 下的全部 .ini / .template，返回 相对路径 -> 文本（结果缓存）。 */
+    fun readVanillaInis(context: Context): Map<String, String> {
+        iniCache?.let { return it }
+        val out = LinkedHashMap<String, String>()
+        walk(context, "engine/vanilla/units") { rel, text ->
+            val l = rel.lowercase(Locale.ROOT)
+            if (l.endsWith(".ini") || l.endsWith(".template")) out[rel] = text
+        }
+        iniCache = out
+        return out
+    }
+
+    /** 遍历 assets/engine/vanilla 下全部文件，返回相对路径（小写）集合（结果缓存）。 */
+    fun readAssetPaths(context: Context): Set<String> {
+        pathCache?.let { return it }
+        val out = LinkedHashSet<String>()
+        walk(context, "engine/vanilla") { rel, _ -> out.add(rel.lowercase(Locale.ROOT)) }
+        pathCache = out
+        return out
+    }
+
+    private fun walk(context: Context, dir: String, cb: (String, String) -> Unit) {
+        try {
+            val children = context.assets.list(dir) ?: return
+            for (child in children) {
+                val full = if (dir.isEmpty()) child else "$dir/$child"
+                val rel = full.removePrefix("engine/vanilla/")
+                val sub = try { context.assets.list(full) } catch (_: Throwable) { null }
+                if (sub != null) {
+                    walk(context, full, cb)
+                } else {
+                    val text = try {
+                        context.assets.open(full).bufferedReader().use { it.readText() }
+                    } catch (_: Throwable) {
+                        ""
+                    }
+                    cb(rel, text)
+                }
+            }
+        } catch (_: Throwable) {
+        }
+    }
+}
+
+// ===========================================================================
 // 模拟快照（UI 与测试共用）
 // ===========================================================================
 
 data class SimLog(val tick: Long, val text: String)
+
+/** 单位贴图引用集合（全部为原始 ini 字符串；UI 用 EngineAssetResolver 解析）。 */
+data class SimImageRefs(
+    val image: String?,
+    val imageTurret: String?,
+    val imageBack: String?,
+    val imageShadow: String?,
+    val imageShield: String?,
+    val imageWreak: String?,
+    val iconBuild: String?,
+    val imageOffsetX: Float,
+    val imageOffsetY: Float,
+    val imageOffsetH: Float,
+    val shadowOffsetX: Float,
+    val shadowOffsetY: Float
+)
 
 data class SimTurretRender(
     val index: Int,
@@ -219,7 +292,25 @@ data class SimTurretRender(
     val cooldownTicks: Float,
     val canShoot: Boolean,
     val image: String?,
-    val shotCount: Int
+    val shotCount: Int,
+    // —— 新增（后坐力两段曲线 / 炮塔从属 / 限制）——
+    val recoilX: Float = 0f,
+    val recoilY: Float = 0f,
+    val recoilValue: Float = 0f,
+    val recoilT: Float = 0f,
+    val recoilStage: String = "idle", // idle / out / return
+    val attachedTo: String? = null,
+    val slave: Boolean = false,
+    val linkedTurretRef: String? = null,
+    val invisible: Boolean = false,
+    val warmupTicks: Float = 0f,
+    val chargeEffectImage: String? = null,
+    val idleSpin: Float = 0f,
+    val idleDir: Float = 0f,
+    val limitingAngle: Float? = null,
+    val canAttackMaxAngle: Float = 5f,
+    val limitingRange: Float = 99999f,
+    val limitingMinRange: Float = -1f
 )
 
 data class SimUnitRender(
@@ -241,7 +332,16 @@ data class SimUnitRender(
     val radius: Float,
     val displayRadius: Float,
     val mass: Float,
-    val movementType: String
+    val movementType: String,
+    // —— 新增（动画 / 防御 / 层级 / 贴图引用）——
+    val actionName: String = "idle",
+    val armour: Float = 0f,
+    val maxShield: Float = 0f,
+    val tags: List<String> = emptyList(),
+    val imageRefs: SimImageRefs? = null,
+    val drawLayer: String = "ground",
+    val drawOrder: Int = 2,
+    val isDead: Boolean = false
 )
 
 data class SimProjectileRender(
@@ -253,9 +353,35 @@ data class SimProjectileRender(
     val frame: Int,
     val drawSize: Float,
     val remainingTicks: Float,
-    val team: Int
+    val team: Int,
+    // —— 新增（帧规则 / 高度 / 层级 / 外观）——
+    val frameIndex: Int = 0,
+    val scale: Float = 1f,
+    val z: Float = 0f,
+    val drawLayer: String = "projectiles",
+    val shadowImage: String? = null,
+    val shadowFrame: Int = -1,
+    val color: Int? = null,
+    val teamColorRatio: Float = 0f,
+    val tags: List<String> = emptyList(),
+    val instant: Boolean = false
 )
 
+/** 统一特效渲染：kind = flame / light / dust。 */
+data class SimEffectRender(
+    val id: Int,
+    val kind: String,
+    val x: Float,
+    val y: Float,
+    val rotationDeg: Float,
+    val ageTicks: Int,
+    val totalTicks: Int,
+    val ref: String?,
+    val color: Int?,
+    val size: Float
+)
+
+/** 兼容旧快照：炮口火焰（= effects 中 kind=flame 的条目）。 */
 data class SimFlameRender(
     val id: Int,
     val x: Float,
@@ -273,7 +399,11 @@ data class SimWreckRender(
     val y: Float,
     val headingDeg: Float,
     val ageTicks: Int,
-    val frame: Int
+    val frame: Int,
+    // —— 新增 ——
+    val imageRef: String? = null,
+    val drawLayer: String = "wreaks",
+    val drawOrder: Int = 0
 )
 
 data class SimTriggerInfo(
@@ -299,11 +429,18 @@ data class SimSnapshot(
     val mapLabel: String,
     val unitSpec: EngineUnitSpec,
     val unitFile: File?,
-    val unitKey: String
+    val unitKey: String,
+    // —— 新增 ——
+    val lights: List<SimEffectRender> = emptyList(),
+    val dusts: List<SimEffectRender> = emptyList(),
+    val effects: List<SimEffectRender> = emptyList(),
+    val resources: Map<String, String> = emptyMap(),
+    val primaryTeam: Int = 0
 )
 
 // ===========================================================================
-// 模拟器（60Hz，一个玩家单位 + 一个敌方靶标单位，跑在地图 / 平地网格上）
+// 模拟器（60Hz，一个玩家单位 + 一个静止敌方靶标，跑在地图 / 平地网格上）
+// 场景固定单单位，不做混战 / 经济 / 生产；视觉 / 动画 / 特效 / 事件 / 动作 hook 按原版源码对齐。
 // ===========================================================================
 
 class EngineSimulator(
@@ -318,6 +455,9 @@ class EngineSimulator(
         const val ARRIVE_RADIUS = 4f
         private const val MAX_LOGS = 260
         private const val MAX_FLAME_TICKS = 8
+        private const val MAX_LIGHT_TICKS = 40
+        private const val MAX_DUST_TICKS = 12
+        private const val DEFAULT_DUST_RATE = 11f
     }
 
     var map: EngineMap? = null
@@ -361,30 +501,51 @@ class EngineSimulator(
     private val weaponSystem = WeaponSystem(weaponParams)
     private val turretStates: MutableList<TurretState> = MutableList(weaponParams.turrets.size) { TurretState(angleDeg = 0f) }
     private val turretShotCounts = IntArray(weaponParams.turrets.size)
+    private val recoilTicks = FloatArray(weaponParams.turrets.size) { -1f }
 
     private val primaryMove = MovementState(x = 0f, y = 0f, headingDeg = 0f)
-    private var primaryHp = spec.maxHp
+    private var primaryTeam = TEAM_PLAYER
     private var primaryAlive = true
-    private var primaryAnimTime = 0f
-    private var primaryAnimMoving = false
-    /** 当前显示帧：只在 step() 内推进动画时间后更新，snapshot() 直接读缓存，避免 UI 多次 snapshot 导致动画加速 */
-    private var cachedDisplayFrame = 0
+    private var primaryPositionZ = 0f
+    private var primaryEnergy = 0.0
+
+    private val primaryState = WeaponUnitState(
+        turrets = turretStates,
+        hp = spec.maxHp,
+        maxShield = spec.maxShield,
+        shield = spec.maxShield,
+        armour = spec.armour,
+        armourMinDamageToKeep = spec.armourMinDamageToKeep
+    )
 
     private var dummyX = 0f
     private var dummyY = 0f
     private var dummyHeading = 180f
-    private var dummyHp = spec.maxHp
-    private var dummyAlive = true
+    private val dummyState = WeaponUnitState(
+        turrets = emptyList(),
+        hp = spec.maxHp,
+        maxShield = spec.maxShield,
+        shield = spec.maxShield,
+        armour = spec.armour,
+        armourMinDamageToKeep = spec.armourMinDamageToKeep
+    )
+
+    // 动画状态（主单位）
+    private var primaryAction = "idle"
+    private var primaryAnimTime = 0f
+    private var primaryPingPongDir = 1f
+    private var cachedDisplayFrame = 0
 
     private var tick = 0L
     private var nextProjectileId = 1
-    private var nextFlameId = 1
+    private var nextEffectId = 1
     private val projectiles = mutableListOf<WeaponProjectile>()
-    private val flames = mutableListOf<SimFlame>()
+    private val effects = mutableListOf<SimEffect>()
     private val wrecks = mutableListOf<SimWreck>()
     private val logList = ArrayDeque<SimLog>()
-    private val memory = linkedMapOf<String, String>()
-    private val unsupportedOnce = mutableSetOf<String>()
+    private val resources = linkedMapOf<String, String>()
+    private val cooldownFrames = linkedMapOf<String, Int>()
+    private var dustCounter = 0
 
     // 巡逻 / 移动
     private var autoPatrol = true
@@ -396,25 +557,33 @@ class EngineSimulator(
     private var pathIndex = 0
     private var targetPoint: EnginePoint? = null
 
-    // 逻辑触发器
+    // 逻辑触发器：主单位与靶标各自一个 Runner，谁受伤谁触发自己的 tookDamage
     private val triggerSpecs: List<TriggerSpec> = try {
         TriggerParser.parse(spec.merged)
     } catch (_: Throwable) {
         emptyList()
     }
-    private val logicHost = SimLogicHost()
-    private val logicEvaluator = LogicEvaluator(logicHost)
-    private val triggerRunner = TriggerRunner(triggerSpecs, logicEvaluator, logicHost)
-    private var drainedTriggerLogs = 0
+    private val primaryMemory = linkedMapOf<String, String>()
+    private val dummyMemory = linkedMapOf<String, String>()
+    private val primaryHost = SimLogicHost("unit_0")
+    private val dummyHost = SimLogicHost("unit_1")
+    private val primaryRunner = TriggerRunner(triggerSpecs, LogicEvaluator(primaryHost), primaryHost)
+    private val dummyRunner = TriggerRunner(triggerSpecs, LogicEvaluator(dummyHost), dummyHost)
+    private var drainedPrimaryLogs = 0
+    private var drainedDummyLogs = 0
+    private var completeAndActiveFired = false
 
-    private class SimFlame(
+    private class SimEffect(
         val id: Int,
+        val kind: String, // flame / light / dust
         val x: Float,
         val y: Float,
         val rotationDeg: Float,
         var ageTicks: Int,
         val totalTicks: Int,
-        val shootFlame: String?
+        val ref: String?,
+        val color: Int?,
+        val size: Float
     )
 
     private class SimWreck(
@@ -426,32 +595,61 @@ class EngineSimulator(
         var ageTicks: Int
     )
 
-    private inner class SimLogicHost : LogicHost {
+    // ------------------------------------------------------------------
+    // 逻辑宿主
+    // ------------------------------------------------------------------
+
+    private inner class SimLogicHost(private val ownerId: String) : LogicHost {
+        private val isPrimary: Boolean get() = ownerId == "unit_0"
+        private val memory: MutableMap<String, String> get() = if (isPrimary) primaryMemory else dummyMemory
+        private val state: WeaponUnitState get() = if (isPrimary) primaryState else dummyState
+        private val px: Float get() = if (isPrimary) primaryMove.x else dummyX
+        private val py: Float get() = if (isPrimary) primaryMove.y else dummyY
+        private val prow: Float get() = if (isPrimary) primaryMove.headingDeg else dummyHeading
+
         override fun getMemoryNumber(name: String): Double? = memory[name]?.toDoubleOrNull()
         override fun getMemoryString(name: String): String? = memory[name]
         override fun setMemory(name: String, value: String) {
             memory[name] = value
         }
 
-        override fun getHp(): Double = primaryHp.toDouble()
+        override fun getHp(): Double = state.hp.toDouble()
         override fun getMaxHp(): Double = spec.maxHp.toDouble()
-        override fun getX(): Double = primaryMove.x.toDouble()
-        override fun getY(): Double = primaryMove.y.toDouble()
-        override fun getRotationDeg(): Double = primaryMove.headingDeg.toDouble()
-        override fun getTeamId(): Int = TEAM_PLAYER
+        override fun getX(): Double = px.toDouble()
+        override fun getY(): Double = py.toDouble()
+        override fun getRotationDeg(): Double = prow.toDouble()
+        override fun getTeamId(): Int = if (isPrimary) primaryTeam else TEAM_ENEMY
         override fun getTimeAliveTicks(): Int = tick.toInt()
-        override fun isAlive(): Boolean = primaryAlive
+        override fun isAlive(): Boolean = !state.dead
         override fun isCompleted(): Boolean = true
-        override fun isMoving(): Boolean = currentPath.isNotEmpty() && primaryMove.isMoving
-        override fun isAttacking(): Boolean = currentTarget() != null
-        override fun isOverWater(): Boolean = map?.groundKindAt(primaryMove.x, primaryMove.y) == GroundKind.WATER
-        override fun getEnergy(): Double = 0.0
-        override fun addActionCooldown(frames: Int, applyTo: String?): Boolean = false
-        override fun hostAction(actionKey: String, rawValue: String, params: Map<String, String>): Boolean = false
+        override fun isMoving(): Boolean = isPrimary && currentPath.isNotEmpty() && primaryMove.isMoving
+        override fun isAttacking(): Boolean = isPrimary && currentTarget() != null
+        override fun isOverWater(): Boolean = map?.groundKindAt(px, py) == GroundKind.WATER
+        override fun getEnergy(): Double = if (isPrimary) primaryEnergy else 0.0
+        override fun getMaxEnergy(): Double = spec.energyMax.toDouble()
+        override fun getShield(): Double = state.shield.toDouble()
+
+        override fun addActionCooldown(frames: Int, applyTo: String?): Boolean {
+            cooldownFrames[applyTo ?: "default"] = frames
+            return true
+        }
+
+        override fun hostAction(actionKey: String, rawValue: String, params: Map<String, String>): Boolean {
+            // 靶标在单单位场景内不挂真实动作（无独立宿主行为）；动作只作用于主单位。
+            if (!isPrimary) return false
+            return handleHostAction(actionKey, rawValue, params)
+        }
+
         override fun onUnsupported(reason: String) {
             if (unsupportedOnce.add(reason)) log("逻辑条件/动作未支持：$reason")
         }
     }
+
+    private val unsupportedOnce = mutableSetOf<String>()
+
+    // ------------------------------------------------------------------
+    // 武器参数映射（对齐 EngineWeapon 新 API 字段）
+    // ------------------------------------------------------------------
 
     private fun buildWeaponParams(): WeaponParams {
         val projMap = LinkedHashMap<Int, ProjectileParams>()
@@ -476,7 +674,29 @@ class EngineSimulator(
                 fullSplashDamage = p.fullSplashDamage,
                 splashRadiusBonus = p.splashRadiusBonus,
                 areaIgnoreUnitsCloserThan = p.areaIgnoreUnitsCloserThan,
-                friendlyFire = p.friendlyFire
+                friendlyFire = p.friendlyFire,
+                instant = p.instant,
+                delayedStartTimer = p.delayedStartTimer,
+                gravity = p.gravity,
+                trueGravity = p.trueGravity,
+                ballistic = p.ballistic,
+                explodesOnTimerEnd = p.explodesOnTimerEnd,
+                startZ = p.startZ,
+                velocityZ = p.velocityZ,
+                damageToBuildings = p.damageToBuildings,
+                damageToAir = p.damageToAir,
+                shieldDamageMultiplier = p.shieldDamageMultiplier,
+                shieldDeflectionMultiplier = p.shieldDeflectionMultiplier,
+                hullDamageMultiplier = p.hullDamageMultiplier,
+                armourIgnore = p.armourIgnore,
+                tags = p.tags,
+                shadowImage = p.shadowImage,
+                shadowFrame = p.shadowFrame,
+                color = p.color,
+                teamColorRatio = p.teamColorRatio,
+                lightSize = p.lightSize,
+                lightColor = p.lightColor,
+                trailEffect = p.trailEffect
             )
         }
         val turrets = spec.turrets.map { t ->
@@ -495,10 +715,13 @@ class EngineSimulator(
                 shootSound = t.shootSound,
                 idleDir = t.idleDir,
                 idleDirReversing = 0f,
-                limitingAngle = null,
+                limitingAngle = t.limitingAngle,
                 barrelX = t.barrelX,
                 barrelY = t.barrelY,
-                shootDelayTicks = if (t.shootDelayOverride > 0f) t.shootDelayOverride else -1f
+                shootDelayTicks = if (t.shootDelayOverride > 0f) t.shootDelayOverride else -1f,
+                canAttackMaxAngle = t.canAttackMaxAngle,
+                limitingRange = t.limitingRange,
+                limitingMinRange = t.limitingMinRange
             )
         }
         val hasWeapon = turrets.any { it.canShoot && spec.projectiles.isNotEmpty() && projMap.containsKey(it.projectileIndex) }
@@ -520,7 +743,7 @@ class EngineSimulator(
     }
 
     // ------------------------------------------------------------------
-    // 对外控制
+    // 对外控制（旧 API 保持兼容）
     // ------------------------------------------------------------------
 
     fun setMap(newMap: EngineMap?, label: String = "平地测试场") {
@@ -533,26 +756,43 @@ class EngineSimulator(
         autoPatrol = autoPatrolOn
         tick = 0L
         nextProjectileId = 1
-        nextFlameId = 1
+        nextEffectId = 1
         projectiles.clear()
-        flames.clear()
+        effects.clear()
         wrecks.clear()
         logList.clear()
-        memory.clear()
+        resources.clear()
+        cooldownFrames.clear()
         unsupportedOnce.clear()
-        triggerRunner.logs.clear()
-        drainedTriggerLogs = 0
+        dustCounter = 0
+        primaryMemory.clear()
+        dummyMemory.clear()
+        primaryRunner.logs.clear()
+        dummyRunner.logs.clear()
+        drainedPrimaryLogs = 0
+        drainedDummyLogs = 0
+        completeAndActiveFired = false
+        primaryTeam = TEAM_PLAYER
+        primaryPositionZ = 0f
+        primaryEnergy = 0.0
         for (i in turretStates.indices) {
             turretStates[i] = TurretState(angleDeg = 0f)
             turretShotCounts[i] = 0
+            recoilTicks[i] = -1f
         }
-        primaryHp = spec.maxHp
+        primaryState.hp = spec.maxHp
+        primaryState.dead = false
+        primaryState.wreckReady = false
+        primaryState.shield = spec.maxShield
         primaryAlive = true
+        primaryAction = "idle"
         primaryAnimTime = 0f
-        primaryAnimMoving = false
+        primaryPingPongDir = 1f
         cachedDisplayFrame = spec.graphics.defaultFrame.coerceIn(0, (spec.graphics.totalFrames - 1).coerceAtLeast(0))
-        dummyHp = spec.maxHp
-        dummyAlive = true
+        dummyState.hp = spec.maxHp
+        dummyState.dead = false
+        dummyState.wreckReady = false
+        dummyState.shield = spec.maxShield
         manualGoal = null
         currentPath = emptyList()
         pathIndex = 0
@@ -571,13 +811,11 @@ class EngineSimulator(
         if (spec.unsupportedKeys.isNotEmpty()) log("未模拟行为：${spec.unsupportedKeys.joinToString("、")}")
         spec.notes.forEach { log(it) }
 
-        // created 事件：原版在单位创建时触发一次（CustomUnit.java:1742）
-        try {
-            triggerRunner.onEvent(LogicEvent(eventName = "created", unitId = "unit_0", unitName = spec.title), 0)
-            drainTriggerLogs()
-        } catch (t: Throwable) {
-            log("事件触发异常：${t.javaClass.simpleName}: ${t.message}")
-        }
+        // created 事件：原版单位创建时触发一次（CustomUnit.java:1742）
+        dispatchEvent(primaryRunner, LogicEvent(eventName = "created", unitId = "unit_0", unitName = spec.title), 0)
+        // completeAndActive：建成可攻击后触发一次（CustomUnit 完成事件）
+        dispatchEvent(primaryRunner, LogicEvent(eventName = "completeandactive", unitId = "unit_0", unitName = spec.title), 0)
+        completeAndActiveFired = true
 
         if (autoPatrol) startPatrol()
     }
@@ -612,20 +850,33 @@ class EngineSimulator(
         pathIndex = 0
         targetPoint = EnginePoint(wx, wy)
         log("移动指令 → (${"%.0f".format(wx)}, ${"%.0f".format(wy)})，路径点 ${path.size} 个")
+        // newWaypointGivenByPlayer：玩家下达移动指令时触发
+        dispatchEvent(
+            primaryRunner,
+            LogicEvent(
+                eventName = "newwaypointgivenbyplayer",
+                unitId = "unit_0",
+                unitName = spec.title,
+                args = mapOf("x" to wx.toString(), "y" to wy.toString())
+            ),
+            tick.toInt()
+        )
     }
 
     /** 放置敌方靶标（用于索敌/开火/命中/残骸演示）。 */
     fun setEnemyAt(wx: Float, wy: Float) {
         dummyX = wx
         dummyY = wy
-        dummyHp = spec.maxHp
-        dummyAlive = true
+        dummyState.hp = spec.maxHp
+        dummyState.dead = false
+        dummyState.wreckReady = false
+        dummyState.shield = spec.maxShield
         log("敌方目标位置 → (${"%.0f".format(wx)}, ${"%.0f".format(wy)})")
     }
 
     /**
-     * 强制开火（调试/冒烟测试）：不依赖索敌与瞄准，直接用第 0 个可用炮塔朝当前目标/朝向发射；
-     * 冷却与弹药间隔语义仍由 WeaponSystem 管理。
+     * 手动开火（调试/冒烟测试）：与自动开火走同一瞄准校验（canFireAt/checkAim），
+     * 未通过 maxAttackAngle / limitingRange / limitingAngle / 阵营 / 类别校验则不开火、不重置冷却。
      */
     fun fire() {
         val turretIdx = weaponParams.turrets.indexOfFirst {
@@ -635,29 +886,46 @@ class EngineSimulator(
             log("该单位没有可开火的炮塔/投射物")
             return
         }
-        val t = weaponParams.turrets[turretIdx]
-        val tx = targetPoint?.x ?: (primaryMove.x + cos(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat() * 120f)
-        val ty = targetPoint?.y ?: (primaryMove.y + sin(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat() * 120f)
-        val state = turretStates[turretIdx]
-        val aim = headingTo(
-            turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y).first,
-            turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y).second,
-            tx, ty
-        )
-        state.angleDeg = aim
-        val p = weaponSystem.fire(state, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, tx, ty, "unit_0", tick)
-        if (p == null) {
-            log("开火失败：炮塔 #${t.index} 没有关联的投射物")
+        if (!primaryAlive) {
+            log("主单位已死亡，无法开火")
             return
         }
-        state.cooldownTicks = if (t.shootDelayTicks >= 0f) t.shootDelayTicks else weaponParams.shootDelayTicks.toFloat()
-        if (t.recoilOffset != 0f) state.recoil = 1f
+        val t = weaponParams.turrets[turretIdx]
+        val st = turretStates[turretIdx]
         val candidate = currentTarget()
-        if (candidate != null) p.targetId = candidate.id else if (t.projectileIndex >= 0) p.targetId = null
+        val tx = candidate?.x ?: targetPoint?.x
+            ?: (primaryMove.x + cos(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat() * 120f)
+        val ty = candidate?.y ?: targetPoint?.y
+            ?: (primaryMove.y + sin(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat() * 120f)
+
+        val (baseX, baseY) = turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y)
+        val aim = headingTo(baseX, baseY, tx, ty)
+        val check = weaponSystem.checkAim(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, tx, ty)
+        if (!check.ok) {
+            log("手动开火被瞄准校验拦截：${check.reason}（距离 ${"%.1f".format(check.distance)}，夹角 ${"%.1f".format(check.angleDiff)}）")
+            return
+        }
+        st.angleDeg = aim
+        val p = weaponSystem.fire(
+            st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, tx, ty,
+            "unit_0", tick, aimTarget = candidate, ownerTeam = primaryTeam
+        )
+        if (p == null) {
+            log("开火失败：炮塔 #${t.index} 校验未通过或未关联投射物")
+            return
+        }
+        if (candidate != null) p.targetId = candidate.id
         projectiles.add(p)
+        recoilTicks[turretIdx] = 0f
         turretShotCounts[turretIdx]++
-        spawnFlame(t, state.angleDeg)
+        spawnMuzzleEffects(t, st.angleDeg, p)
         log("开火（手动）：炮塔 #${t.index} 投射物 idx=${p.params.index}，速度 ${"%.1f".format(p.params.speed)} px/tick，寿命 ${p.params.lifeTicks} tick")
+    }
+
+    /** 测试/调试注入：直接给主单位造成伤害（不代表真实战斗；真实伤害由投射物链路产生）。 */
+    fun applyDamageToPrimary(amount: Float) {
+        log("测试注入：主单位受到 ${"%.1f".format(amount)} 伤害（非真实战斗链路）")
+        applyDamageTo("unit_0", amount, null)
     }
 
     // ------------------------------------------------------------------
@@ -667,15 +935,19 @@ class EngineSimulator(
     fun step(): SimSnapshot {
         tick++
         try {
-            triggerRunner.onTick(tick.toInt(), LogicContext(tick = tick.toInt()))
-            drainTriggerLogs()
+            primaryRunner.onTick(tick.toInt(), LogicContext(tick = tick.toInt()))
+            drainPrimaryLogs()
+            dummyRunner.onTick(tick.toInt(), LogicContext(tick = tick.toInt()))
+            drainDummyLogs()
         } catch (t: Throwable) {
             if (unsupportedOnce.add("trigger-ex:${t.javaClass.simpleName}")) {
                 log("触发器异常：${t.javaClass.simpleName}: ${t.message}")
             }
         }
         stepMovement()
-        cachedDisplayFrame = computeDisplayFrame(primaryAlive && currentPath.isNotEmpty() && primaryMove.isMoving)
+        val moving = primaryAlive && currentPath.isNotEmpty() && primaryMove.isMoving
+        val attacking = currentTarget() != null
+        cachedDisplayFrame = computeAnimationFrame(primaryAlive, moving, attacking)
         stepWeapons()
         stepProjectiles()
         stepEffects()
@@ -702,7 +974,7 @@ class EngineSimulator(
             onWaypointReached(isLast)
         }
         // 软碰撞：与敌方单位重叠时按原版公式推开（MovementModel.resolveSoftCollision）
-        if (dummyAlive) {
+        if (!dummyState.dead) {
             val overlap = hypot(primaryMove.x - dummyX, primaryMove.y - dummyY)
             val minDist = (spec.displayRadius + spec.displayRadius) * 0.5f
             if (overlap < minDist) {
@@ -712,6 +984,7 @@ class EngineSimulator(
                 dummyY = dummyState.y
             }
         }
+        spawnDustIfNeeded()
     }
 
     private fun onWaypointReached(isLast: Boolean) {
@@ -749,7 +1022,7 @@ class EngineSimulator(
         if (!primaryAlive) return null
         return try {
             val candidates = buildCandidates().filter { it.id != "unit_0" }
-            weaponSystem.pickTarget(primaryMove.x, primaryMove.y, TEAM_PLAYER, candidates)
+            weaponSystem.pickTarget(primaryMove.x, primaryMove.y, primaryTeam, candidates)
         } catch (_: Throwable) {
             null
         }
@@ -759,17 +1032,19 @@ class EngineSimulator(
         val list = ArrayList<TargetCandidate>(2)
         list.add(
             TargetCandidate(
-                id = "unit_0", x = primaryMove.x, y = primaryMove.y, team = TEAM_PLAYER,
+                id = "unit_0", x = primaryMove.x, y = primaryMove.y, team = primaryTeam,
                 isFlying = spec.movement.movementType == "AIR", isUnderwater = false,
-                radius = spec.radius, hp = if (primaryAlive) primaryHp else 0f
+                radius = spec.radius, hp = if (primaryAlive) primaryState.hp else 0f,
+                isBuilding = false, hasShield = primaryState.shield > 0f
             )
         )
-        if (dummyAlive) {
+        if (!dummyState.dead) {
             list.add(
                 TargetCandidate(
                     id = "unit_1", x = dummyX, y = dummyY, team = TEAM_ENEMY,
                     isFlying = spec.movement.movementType == "AIR", isUnderwater = false,
-                    radius = spec.radius, hp = dummyHp
+                    radius = spec.radius, hp = dummyState.hp,
+                    isBuilding = false, hasShield = dummyState.shield > 0f
                 )
             )
         }
@@ -786,49 +1061,33 @@ class EngineSimulator(
             val targetX = if (target != null && t.canShoot) target.x else null
             val targetY = if (target != null && t.canShoot) target.y else null
             stepTurret(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, targetX, targetY, 1f)
-            // 后坐力回弹（recoilOutTime / recoilReturnTime 简化：按 tick 衰减）
-            if (st.recoil > 0f) st.recoil = (st.recoil - 0.05f).coerceAtLeast(0f)
+            advanceRecoil(i)
+
             if (target == null || !weaponSystem.canFire(st, t)) continue
             if (!weaponParams.projectiles.containsKey(t.projectileIndex)) continue
 
-            // 瞄准角判定：TurretConfig.canAttackMaxAngle 默认 5°（TurretConfig.java:193）
-            val (baseX, baseY) = turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y)
-            val aim = headingTo(baseX, baseY, target.x, target.y)
-            val maxAngle = spec.turrets.getOrNull(i)?.canAttackMaxAngle ?: 5f
-            val diff = abs(normalizeAngle(aim - st.angleDeg))
-            if (diff > maxAngle) continue
+            val check = weaponSystem.checkAim(
+                st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, target.x, target.y
+            )
+            if (!check.ok) continue
 
-            // limitingRange 检查（TurretConfig.limitingRange 默认 99999）
-            val limitRange = spec.turrets.getOrNull(i)?.limitingRange ?: 99999f
-            if (hypot(target.x - baseX, target.y - baseY) > limitRange) continue
-
-            val p = weaponSystem.fire(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, target.x, target.y, "unit_0", tick)
+            val p = weaponSystem.fire(
+                st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, target.x, target.y,
+                "unit_0", tick, aimTarget = target, ownerTeam = primaryTeam
+            )
             if (p == null) continue
-            st.cooldownTicks = if (t.shootDelayTicks >= 0f) t.shootDelayTicks else weaponParams.shootDelayTicks.toFloat()
-            if (t.recoilOffset != 0f) st.recoil = 1f
             p.targetId = target.id
             projectiles.add(p)
+            recoilTicks[i] = 0f
             turretShotCounts[i]++
-            spawnFlame(t, st.angleDeg)
+            spawnMuzzleEffects(t, st.angleDeg, p)
             log("开火：炮塔 #${t.index} → 目标 ${target.id}，投射物 idx=${p.params.index}，冷却 ${st.cooldownTicks.toInt()} tick")
         }
-    }
-
-    private fun spawnFlame(t: TurretParams, angleDeg: Float) {
-        val flameRef = t.shootFlame ?: return
-        val (baseX, baseY) = turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y)
-        val barrel = if (t.barrelY != 0f) t.barrelY else weaponParams.turretSize
-        val c = cos(Math.toRadians(angleDeg.toDouble())).toFloat()
-        val s = sin(Math.toRadians(angleDeg.toDouble())).toFloat()
-        val fx = baseX + c * barrel - s * t.barrelX
-        val fy = baseY + s * barrel + c * t.barrelX
-        flames.add(SimFlame(nextFlameId++, fx, fy, angleDeg, 0, MAX_FLAME_TICKS, flameRef))
     }
 
     private fun stepProjectiles() {
         if (projectiles.isEmpty()) return
         val candidates = buildCandidates()
-        val events = mutableListOf<LogicEvent>()
         val it = projectiles.iterator()
         while (it.hasNext()) {
             val p = it.next()
@@ -841,72 +1100,484 @@ class EngineSimulator(
             }
             val hit = res.directHit
             if (hit != null) {
-                val dmg = res.directDamage
-                applyDamageTo(hit.id, dmg)
+                applyDamageTo(hit.id, res.directDamage, p)
                 for (a in res.areaHits) {
-                    applyDamageTo(a.id, res.areaDamage * ProjectileStepper.splashDamageFactor(p.params, hypot(p.x - a.x, p.y - a.y)))
+                    applyDamageTo(
+                        a.id,
+                        res.areaDamage * ProjectileStepper.splashDamageFactor(p.params, hypot(p.x - a.x, p.y - a.y)),
+                        p
+                    )
                 }
-                log("命中：${hit.id} 受到 ${"%.0f".format(dmg)} 伤害（HP ${"%.0f".format(if (hit.id == "unit_1") dummyHp else primaryHp)}）")
+                log("命中：${hit.id} 受到 ${"%.0f".format(res.directDamage)} 伤害（HP ${"%.0f".format(if (hit.id == "unit_1") dummyState.hp else primaryState.hp)}）")
             }
             if (p.dead) it.remove()
         }
-        events.forEach { ev ->
-            try {
-                triggerRunner.onEvent(ev, tick.toInt())
-            } catch (_: Throwable) {
-            }
-        }
-        drainTriggerLogs()
+        drainPrimaryLogs()
+        drainDummyLogs()
     }
 
-    private fun applyDamageTo(targetId: String, dmg: Float) {
+    private fun applyDamageTo(targetId: String, dmg: Float, projectile: WeaponProjectile?) {
         if (dmg <= 0f) return
-        if (targetId == "unit_1" && dummyAlive) {
-            dummyHp -= dmg
-            if (dummyHp <= 0f) {
-                dummyHp = 0f
-                dummyAlive = false
-                wrecks.add(SimWreck(wrecks.size + 1, TEAM_ENEMY, dummyX, dummyY, dummyHeading, 0))
-                log("击毁：敌方单位被摧毁，生成残骸（${spec.graphics.imageWreak ?: "无 image_wreak"}）")
-                try {
-                    triggerRunner.onEvent(LogicEvent(eventName = "killedAnyUnit", unitId = "unit_1", unitName = spec.title), tick.toInt())
-                } catch (_: Throwable) {
-                }
-            }
-        } else if (targetId == "unit_0" && primaryAlive) {
-            primaryHp -= dmg
-            if (primaryHp <= 0f) {
-                primaryHp = 0f
-                primaryAlive = false
+        val state = if (targetId == "unit_0") primaryState else dummyState
+        if (state.dead) return
+        val p = projectile?.params
+        val applied = state.applyDamage(
+            amount = dmg,
+            damageType = null,
+            armourIgnore = p?.armourIgnore ?: 0f,
+            buildingMult = p?.damageToBuildings ?: 1f,
+            airMult = p?.damageToAir ?: 1f,
+            shieldMult = p?.shieldDamageMultiplier ?: 1f,
+            shieldDeflectMult = p?.shieldDeflectionMultiplier ?: 1f,
+            hullMult = p?.hullDamageMultiplier ?: 1f
+        )
+        val victimTags = spec.tags + (p?.tags.splitTagListLocal())
+        val runner = if (targetId == "unit_0") primaryRunner else dummyRunner
+        dispatchEvent(
+            runner,
+            LogicEvent(
+                eventName = "tookdamage",
+                unitId = targetId,
+                unitName = spec.title,
+                tags = victimTags,
+                args = mapOf(
+                    "damage" to applied.toString(),
+                    "sourceId" to (projectile?.ownerId ?: ""),
+                    "sourceName" to spec.title
+                )
+            ),
+            tick.toInt()
+        )
+        if (state.dead) {
+            val heading = if (targetId == "unit_0") primaryMove.headingDeg else dummyHeading
+            val wx = if (targetId == "unit_0") primaryMove.x else dummyX
+            val wy = if (targetId == "unit_0") primaryMove.y else dummyY
+            if (targetId == "unit_0") primaryAlive = false
+            wrecks.add(SimWreck(wrecks.size + 1, if (targetId == "unit_0") primaryTeam else TEAM_ENEMY, wx, wy, heading, 0))
+            log(
+                if (targetId == "unit_0") "主单位被摧毁"
+                else "击毁：敌方单位被摧毁，生成残骸（${spec.graphics.imageWreak ?: "无 image_wreak"}）"
+            )
+            // destroyed：被摧毁单位自己触发
+            dispatchEvent(
+                runner,
+                LogicEvent(eventName = "destroyed", unitId = targetId, unitName = spec.title, tags = victimTags),
+                tick.toInt()
+            )
+            if (targetId == "unit_1") {
+                // killedAnyUnit：击杀者（主单位）触发，带受害者 tags
+                dispatchEvent(
+                    primaryRunner,
+                    LogicEvent(
+                        eventName = "killedanyunit",
+                        unitId = "unit_0",
+                        unitName = spec.title,
+                        tags = victimTags,
+                        args = mapOf("victim" to "unit_1")
+                    ),
+                    tick.toInt()
+                )
+            } else {
+                movementModel.stop(primaryMove)
                 currentPath = emptyList()
                 pathIndex = 0
                 targetPoint = null
-                movementModel.stop(primaryMove)
-                log("主单位被摧毁")
-                try {
-                    triggerRunner.onEvent(LogicEvent(eventName = "destroyed", unitId = "unit_0", unitName = spec.title), tick.toInt())
-                } catch (_: Throwable) {
-                }
             }
         }
     }
 
     private fun stepEffects() {
-        val fit = flames.iterator()
-        while (fit.hasNext()) {
-            val f = fit.next()
-            f.ageTicks++
-            if (f.ageTicks >= f.totalTicks) fit.remove()
+        val it = effects.iterator()
+        while (it.hasNext()) {
+            val e = it.next()
+            e.ageTicks++
+            if (e.ageTicks >= e.totalTicks) it.remove()
         }
         for (w in wrecks) w.ageTicks++
     }
 
-    private fun drainTriggerLogs() {
-        while (drainedTriggerLogs < triggerRunner.logs.size) {
-            val l = triggerRunner.logs[drainedTriggerLogs++]
-            val prefix = if (l.unsupported) "[${l.sectionName}] ${l.message}" else "[${l.sectionName}] ${l.message}"
+    // ------------------------------------------------------------------
+    // 特效 / 后坐力
+    // ------------------------------------------------------------------
+
+    private fun spawnMuzzleEffects(t: TurretParams, angleDeg: Float, p: WeaponProjectile?) {
+        val (baseX, baseY) = turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y)
+        val barrel = if (t.barrelY != 0f) t.barrelY else weaponParams.turretSize
+        val c = cos(Math.toRadians(angleDeg.toDouble())).toFloat()
+        val s = sin(Math.toRadians(angleDeg.toDouble())).toFloat()
+        val mx = baseX + c * barrel - s * t.barrelX
+        val my = baseY + s * barrel + c * t.barrelX
+        if (!t.shootFlame.isNullOrBlank()) {
+            effects.add(SimEffect(nextEffectId++, "flame", mx, my, angleDeg, 0, MAX_FLAME_TICKS, t.shootFlame, null, 1f))
+        }
+        if (!t.shootLight.isNullOrBlank()) {
+            val color = parseHexColor(t.shootLight)
+            val lightSize = p?.params?.lightSize ?: 0f
+            effects.add(SimEffect(nextEffectId++, "light", mx, my, angleDeg, 0, MAX_LIGHT_TICKS, null, color, lightSize))
+        }
+    }
+
+    private fun spawnDustIfNeeded() {
+        val g = spec.graphics
+        if (!g.dustEffect) return
+        if (map?.groundKindAt(primaryMove.x, primaryMove.y) == GroundKind.WATER) return
+        val moving = primaryMove.isMoving || primaryMove.isRotating
+        if (!moving) return
+        val rate = g.movementEffectRate.coerceAtLeast(DEFAULT_DUST_RATE)
+        dustCounter++
+        if (dustCounter < rate.toInt()) return
+        dustCounter = 0
+        val rear = normalizeAngle(primaryMove.headingDeg + 180f)
+        val c = cos(Math.toRadians(rear.toDouble())).toFloat()
+        val s = sin(Math.toRadians(rear.toDouble())).toFloat()
+        val dx = primaryMove.x + c * spec.radius * 0.5f
+        val dy = primaryMove.y + s * spec.radius * 0.5f
+        effects.add(SimEffect(nextEffectId++, "dust", dx, dy, rear, 0, MAX_DUST_TICKS, g.movementEffect ?: "dust", null, 1f))
+    }
+
+    /** 两段式后坐力曲线：OrderableUnit.java:4857-4878。符号由 recoilOffset 配置携带，渲染层不取反。 */
+    private fun advanceRecoil(i: Int) {
+        val t = recoilTicks[i]
+        if (t < 0f) return
+        val cfg = spec.turrets.getOrNull(i) ?: return
+        val outTime = cfg.recoilOutTime.coerceAtLeast(1f)
+        val returnTime = cfg.recoilReturnTime.coerceAtLeast(0f)
+        val next = t + 1f
+        recoilTicks[i] = next
+        if (next >= outTime + returnTime) recoilTicks[i] = -1f
+    }
+
+    private fun recoilValue(i: Int): Float {
+        val t = recoilTicks[i]
+        if (t < 0f) return 0f
+        val cfg = spec.turrets.getOrNull(i) ?: return 0f
+        val offset = cfg.recoilOffset
+        if (offset == 0f) return 0f
+        val outTime = cfg.recoilOutTime.coerceAtLeast(1f)
+        val returnTime = cfg.recoilReturnTime.coerceAtLeast(1f)
+        return when {
+            t < outTime -> (t / outTime) * offset
+            t < outTime + returnTime -> offset - ((t - outTime) / returnTime) * offset
+            else -> 0f
+        }
+    }
+
+    private fun recoilStage(i: Int): String {
+        val t = recoilTicks[i]
+        if (t < 0f) return "idle"
+        val cfg = spec.turrets.getOrNull(i) ?: return "idle"
+        val outTime = cfg.recoilOutTime.coerceAtLeast(1f)
+        val returnTime = cfg.recoilReturnTime.coerceAtLeast(1f)
+        return when {
+            t < outTime -> "out"
+            t < outTime + returnTime -> "return"
+            else -> "idle"
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // 动画帧（AnimationConfig / CustomUnitAnimationController 简化实现）
+    // ------------------------------------------------------------------
+
+    private fun computeAnimationFrame(alive: Boolean, moving: Boolean, attacking: Boolean): Int {
+        val g = spec.graphics
+        val action = when {
+            !alive -> "created"
+            attacking && g.animations["attack"]?.hasFrameAnimation == true -> "attack"
+            moving && g.hasMoveAnimation -> "moving"
+            g.hasIdleAnimation -> "idle"
+            else -> "created"
+        }
+        val cfg = g.animations[action]
+        if (cfg == null || !cfg.hasFrameAnimation) {
+            primaryAction = action
+            primaryAnimTime = 0f
+            return g.defaultFrame.coerceIn(0, g.totalFrames - 1)
+        }
+        if (action != primaryAction) {
+            primaryAction = action
+            primaryAnimTime = 0f
+            primaryPingPongDir = 1f
+        }
+        primaryAnimTime += 1f
+        val total = cfg.maxTime
+        var t = primaryAnimTime
+        if (cfg.pingPong) {
+            if (t > total) {
+                primaryPingPongDir = -1f
+                t = total
+            }
+            if (t < 0f) {
+                primaryPingPongDir = 1f
+                t = 0f
+            }
+            primaryAnimTime = t
+        } else {
+            if (t >= total) t %= total
+            if (t < 0f) t += total
+        }
+        val raw = cfg.start + (t / cfg.speed)
+        val frameIdx = floor(raw.toDouble()).toInt()
+        return frameIdx.coerceIn(minOf(cfg.start, cfg.end), maxOf(cfg.start, cfg.end)).coerceIn(0, g.totalFrames - 1)
+    }
+
+    // ------------------------------------------------------------------
+    // hostAction 落地（键名按 EngineLogic.KNOWN_ACTION_KEYS 归一化）
+    // ------------------------------------------------------------------
+
+    private fun handleHostAction(actionKey: String, rawValue: String, params: Map<String, String>): Boolean {
+        when (actionKey) {
+            "setunitstats" -> return applyUnitStats(rawValue)
+            "deleteself", "removeself" -> {
+                applyDamageTo("unit_0", primaryState.hp, null)
+                return true
+            }
+            "switchtoteam" -> {
+                primaryTeam = rawValue.trim().toIntOrNull() ?: 0
+                dispatchTeamChanged()
+                return true
+            }
+            "switchtoneutralteam" -> {
+                primaryTeam = -1
+                dispatchTeamChanged()
+                return true
+            }
+            "switchtoagressiveteam" -> {
+                primaryTeam = TEAM_ENEMY
+                dispatchTeamChanged()
+                return true
+            }
+            "teleportto" -> {
+                val xy = parsePair(rawValue) ?: return false
+                primaryMove.reset(xy.first, xy.second, primaryMove.headingDeg)
+                dispatchEvent(
+                    primaryRunner,
+                    LogicEvent(eventName = "teleported", unitId = "unit_0", unitName = spec.title),
+                    tick.toInt()
+                )
+                return true
+            }
+            "teleporttoactiontarget" -> {
+                val tgtUnit = currentTarget()
+                val tgtPoint = targetPoint
+                val px = tgtUnit?.x ?: tgtPoint?.x ?: primaryMove.x
+                val py = tgtUnit?.y ?: tgtPoint?.y ?: primaryMove.y
+                primaryMove.reset(px, py, primaryMove.headingDeg)
+                dispatchEvent(
+                    primaryRunner,
+                    LogicEvent(eventName = "teleported", unitId = "unit_0", unitName = spec.title),
+                    tick.toInt()
+                )
+                return true
+            }
+            "setbodyrotation" -> {
+                val v = rawValue.trim().toDoubleOrNull() ?: return false
+                primaryMove.headingDeg = v.toFloat()
+                return true
+            }
+            "setheight" -> {
+                val v = rawValue.trim().toDoubleOrNull() ?: return false
+                primaryPositionZ = v.toFloat()
+                return true
+            }
+            "fireturretxatground" -> {
+                val xy = parsePair(rawValue) ?: return false
+                fireAtGroundPoint(xy.first, xy.second)
+                return true
+            }
+            "playsound" -> {
+                log("播放音效（模拟环境无音频）：${rawValue.trim()}")
+                return true
+            }
+            "showmessagetoplayer", "showmessagetoallplayers", "showquickwarlogtoplayer", "debugmessage",
+            "sendmessageto", "sendmessagewithdata", "sendmessagewithtags" -> {
+                val tags = (params["tags"]?.splitTagListLocal() ?: params["__tags__"]?.splitTagListLocal()) ?: spec.tags
+                dispatchEvent(
+                    primaryRunner,
+                    LogicEvent(
+                        eventName = "newmessage",
+                        unitId = "unit_0",
+                        unitName = spec.title,
+                        tags = tags,
+                        message = rawValue.trim()
+                    ),
+                    tick.toInt()
+                )
+                log("消息：${rawValue.trim()}")
+                return true
+            }
+            "addglobalresource", "addresources" -> {
+                val (name, amount) = parseNameValue(rawValue) ?: return false
+                resources[name] = ((resources[name]?.toDoubleOrNull() ?: 0.0) + amount).toString()
+                return true
+            }
+            "setglobalresource" -> {
+                val (name, amount) = parseNameValue(rawValue) ?: return false
+                resources[name] = amount.toString()
+                return true
+            }
+            "addenergy" -> {
+                primaryEnergy += (rawValue.trim().toDoubleOrNull() ?: 0.0)
+                return true
+            }
+            "setenergy" -> {
+                primaryEnergy = rawValue.trim().toDoubleOrNull() ?: 0.0
+                return true
+            }
+            "addshield" -> {
+                primaryState.shield = (primaryState.shield + (rawValue.trim().toFloatOrNull() ?: 0f)).coerceAtLeast(0f)
+                return true
+            }
+            "setshield" -> {
+                primaryState.shield = (rawValue.trim().toFloatOrNull() ?: 0f).coerceAtLeast(0f)
+                return true
+            }
+            "addactioncooldowntime", "addactioncooldownfor", "addactioncooldownapplytoactions",
+            "addallactioncooldowntime", "addallactioncooldownsfor" -> {
+                val frames = rawValue.trim().toIntOrNull() ?: 0
+                val applyTo = params["applyto"] ?: params["action"]
+                cooldownFrames[applyTo ?: "default"] = frames
+                return true
+            }
+            "clearallactioncooldowns" -> {
+                cooldownFrames.clear()
+                return true
+            }
+            "setbuilt" -> return true
+            "setunittarget" -> {
+                val xy = parsePair(rawValue) ?: return false
+                setTarget(xy.first, xy.second)
+                return true
+            }
+            // 单单位场景未落地：spawnUnit/produceUnits/spawnUnits/convertTo/setAnimation/addWaypoint/Attachment 等
+            else -> return false
+        }
+    }
+
+    private fun dispatchTeamChanged() {
+        dispatchEvent(
+            primaryRunner,
+            LogicEvent(eventName = "teamchanged", unitId = "unit_0", unitName = spec.title, args = mapOf("team" to primaryTeam.toString())),
+            tick.toInt()
+        )
+    }
+
+    private fun applyUnitStats(rawValue: String): Boolean {
+        val pairs = splitOutsideComma(rawValue)
+        if (pairs.isEmpty()) return false
+        var ok = false
+        for (pair in pairs) {
+            val eq = pair.indexOf('=')
+            if (eq < 0) continue
+            val key = pair.substring(0, eq).trim().lowercase(Locale.ROOT)
+            val rawExpr = pair.substring(eq + 1).trim()
+            val op = when {
+                rawExpr.startsWith("+=") -> "+="
+                rawExpr.startsWith("-=") -> "-="
+                else -> "="
+            }
+            val expr = if (op == "=") rawExpr else rawExpr.substring(2).trim()
+            val num = expr.toDoubleOrNull() ?: continue
+            when (key) {
+                "hp", "currenthp" -> {
+                    primaryState.hp = applyStatOp(primaryState.hp, num, op).coerceIn(0f, spec.maxHp)
+                    ok = true
+                }
+                "maxhp" -> {
+                    primaryState.hp = applyStatOp(primaryState.hp, num, op).coerceAtLeast(0f)
+                    ok = true
+                }
+                "shield" -> {
+                    primaryState.shield = applyStatOp(primaryState.shield, num, op).coerceAtLeast(0f)
+                    ok = true
+                }
+                "maxshield" -> ok = true
+                "energy" -> {
+                    primaryEnergy = applyStatOp(primaryEnergy, num, op)
+                    ok = true
+                }
+                "armour" -> ok = true
+                else -> continue
+            }
+        }
+        return ok
+    }
+
+    private fun applyStatOp(current: Float, amount: Double, op: String): Float = when (op) {
+        "+=" -> current + amount.toFloat()
+        "-=" -> current - amount.toFloat()
+        else -> amount.toFloat()
+    }
+
+    private fun applyStatOp(current: Double, amount: Double, op: String): Double = when (op) {
+        "+=" -> current + amount
+        "-=" -> current - amount
+        else -> amount
+    }
+
+    private fun fireAtGroundPoint(wx: Float, wy: Float) {
+        val idx = weaponParams.turrets.indexOfFirst { it.canShoot && weaponParams.projectiles.containsKey(it.projectileIndex) }
+        if (idx < 0) {
+            log("fireTurretXAtGround：无可开火炮塔/投射物")
+            return
+        }
+        val t = weaponParams.turrets[idx]
+        val st = turretStates[idx]
+        val aim = headingTo(
+            turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y).first,
+            turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y).second,
+            wx, wy
+        )
+        val check = weaponSystem.checkAim(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, wx, wy)
+        if (!check.ok) {
+            log("fireTurretXAtGround 被瞄准校验拦截：${check.reason}（距离 ${"%.1f".format(check.distance)}，夹角 ${"%.1f".format(check.angleDiff)}）")
+            return
+        }
+        st.angleDeg = aim
+        val p = weaponSystem.fire(
+            st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, wx, wy, "unit_0", tick,
+            aimTarget = null, ownerTeam = primaryTeam
+        )
+        if (p == null) {
+            log("fireTurretXAtGround：开火失败")
+            return
+        }
+        projectiles.add(p)
+        recoilTicks[idx] = 0f
+        turretShotCounts[idx]++
+        spawnMuzzleEffects(t, st.angleDeg, p)
+        log("fireTurretXAtGround → (${"%.0f".format(wx)}, ${"%.0f".format(wy)})")
+    }
+
+    // ------------------------------------------------------------------
+    // 事件 / 日志
+    // ------------------------------------------------------------------
+
+    private fun dispatchEvent(runner: TriggerRunner, event: LogicEvent, tick: Int) {
+        try {
+            runner.onEvent(event, tick)
+            if (runner === primaryRunner) drainPrimaryLogs() else drainDummyLogs()
+        } catch (t: Throwable) {
+            if (unsupportedOnce.add("event-ex:${t.javaClass.simpleName}")) {
+                log("事件触发异常：${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
+    private fun drainPrimaryLogs() {
+        while (drainedPrimaryLogs < primaryRunner.logs.size) {
+            val l = primaryRunner.logs[drainedPrimaryLogs++]
             if (!l.unsupported || unsupportedOnce.add("trg:${l.sectionName}:${l.message}")) {
-                log(prefix)
+                log("[${l.sectionName}] ${l.message}")
+            }
+        }
+    }
+
+    private fun drainDummyLogs() {
+        while (drainedDummyLogs < dummyRunner.logs.size) {
+            val l = dummyRunner.logs[drainedDummyLogs++]
+            if (!l.unsupported || unsupportedOnce.add("trg:${l.sectionName}:${l.message}")) {
+                log("[${l.sectionName}] ${l.message}")
             }
         }
     }
@@ -941,7 +1612,8 @@ class EngineSimulator(
 
         // 敌方靶标：在主单位同类型可通行格上、朝右距离 min(maxAttackRange*0.6, 110) 附近
         val prefer = if (spec.maxAttackRange > 20f) (spec.maxAttackRange * 0.6f).coerceAtMost(110f) else 60f
-        val enemy = findPassableNear(m, sp.x + prefer, sp.y, maxDist = prefer + 80f) ?: findPassableNear(m, sp.x, sp.y + prefer, maxDist = prefer + 80f)
+        val enemy = findPassableNear(m, sp.x + prefer, sp.y, maxDist = prefer + 80f)
+            ?: findPassableNear(m, sp.x, sp.y + prefer, maxDist = prefer + 80f)
         if (enemy != null) {
             dummyX = enemy.x
             dummyY = enemy.y
@@ -1025,7 +1697,6 @@ class EngineSimulator(
         if (m == null) {
             b = EnginePoint(a.x + 180f, a.y)
         } else {
-            // 在地图上选一个约 8~12 格远的可通行点
             val candidates = ArrayList<EnginePoint>()
             val (cCol, cRow) = m.worldToTile(a.x, a.y)
             for (distTiles in intArrayOf(10, 8, 12, 6, 14, 5, 16)) {
@@ -1071,33 +1742,6 @@ class EngineSimulator(
     }
 
     // ------------------------------------------------------------------
-    // 动画帧（原版 AnimationConfig/Controller 简化实现）
-    // ------------------------------------------------------------------
-
-    private fun computeDisplayFrame(isMoving: Boolean): Int {
-        val g = spec.graphics
-        val useMove = isMoving && g.hasMoveAnimation
-        val useIdle = !isMoving && g.hasIdleAnimation
-        if (!useMove && !useIdle) return g.defaultFrame.coerceIn(0, g.totalFrames - 1)
-        if (useMove != primaryAnimMoving) {
-            primaryAnimMoving = isMoving
-            primaryAnimTime = 0f
-        }
-        primaryAnimTime += 1f
-        val start = if (useMove) g.animMoveStart else g.animIdleStart
-        val end = if (useMove) g.animMoveEnd else g.animIdleEnd
-        val speed = (if (useMove) g.animMoveSpeed else g.animIdleSpeed).coerceAtLeast(0.01f)
-        val span = (end - start + 1).coerceAtLeast(1)
-        val totalTime = speed * span
-        // 原版 keyframe 时间：start@0 → end+0.99@totalTime，循环
-        var t = primaryAnimTime % totalTime
-        if (t < 0f) t += totalTime
-        val raw = start + (t / speed)
-        val frameIdx = kotlin.math.floor(raw.toDouble()).toInt()
-        return frameIdx.coerceIn(minOf(start, end), maxOf(start, end)).coerceIn(0, g.totalFrames - 1)
-    }
-
-    // ------------------------------------------------------------------
     // 快照
     // ------------------------------------------------------------------
 
@@ -1105,45 +1749,87 @@ class EngineSimulator(
         val isMoving = primaryAlive && currentPath.isNotEmpty() && primaryMove.isMoving
         val frame = cachedDisplayFrame
         val attacking = currentTarget() != null
-        val primaryTurrets = buildTurretsRender(primaryMove.x, primaryMove.y, primaryMove.headingDeg)
-        val dummyTurrets = if (spec.hasTurret && dummyAlive) buildDummyTurrets() else emptyList()
+        val primaryTurrets = buildTurretsRender(primaryMove.x, primaryMove.y, primaryMove.headingDeg, primaryState)
+        val dummyTurrets = if (spec.hasTurret && !dummyState.dead) buildDummyTurrets() else emptyList()
 
         val primaryRender = SimUnitRender(
-            id = 0, team = TEAM_PLAYER, isPrimary = true,
+            id = 0, team = primaryTeam, isPrimary = true,
             x = primaryMove.x, y = primaryMove.y, headingDeg = primaryMove.headingDeg,
             throttle = primaryMove.throttle,
-            hp = primaryHp, maxHp = spec.maxHp, shield = 0f,
+            hp = primaryState.hp, maxHp = spec.maxHp, shield = primaryState.shield,
             alive = primaryAlive, displayFrame = frame,
             isMoving = isMoving, isAttacking = attacking,
             turrets = primaryTurrets,
             radius = spec.radius, displayRadius = spec.displayRadius, mass = movementParams.mass,
-            movementType = spec.movement.movementType
+            movementType = spec.movement.movementType,
+            actionName = primaryAction,
+            armour = primaryState.armour,
+            maxShield = primaryState.maxShield,
+            tags = spec.tags,
+            imageRefs = buildImageRefs(),
+            drawLayer = spec.graphics.drawLayer ?: "ground",
+            drawOrder = 2,
+            isDead = !primaryAlive
         )
         val enemyRender = SimUnitRender(
             id = 1, team = TEAM_ENEMY, isPrimary = false,
             x = dummyX, y = dummyY, headingDeg = dummyHeading,
             throttle = 0f,
-            hp = dummyHp, maxHp = spec.maxHp, shield = 0f,
-            alive = dummyAlive, displayFrame = spec.graphics.defaultFrame,
+            hp = dummyState.hp, maxHp = spec.maxHp, shield = dummyState.shield,
+            alive = !dummyState.dead, displayFrame = spec.graphics.defaultFrame,
             isMoving = false, isAttacking = false,
             turrets = dummyTurrets,
             radius = spec.radius, displayRadius = spec.displayRadius, mass = movementParams.mass,
-            movementType = spec.movement.movementType
+            movementType = spec.movement.movementType,
+            actionName = "idle",
+            armour = dummyState.armour,
+            maxShield = dummyState.maxShield,
+            tags = spec.tags,
+            imageRefs = buildImageRefs(),
+            drawLayer = spec.graphics.drawLayer ?: "ground",
+            drawOrder = 2,
+            isDead = dummyState.dead
         )
 
         val projRender = projectiles.map { p ->
+            val frameIndex = if (p.params.image != null) 0 else p.params.frame
             SimProjectileRender(
                 id = p.id, x = p.x, y = p.y, rotationDeg = p.rotationDeg,
                 image = p.params.image, frame = p.params.frame, drawSize = p.params.drawSize,
                 remainingTicks = p.lifeTicks,
-                team = TEAM_PLAYER
+                team = primaryTeam,
+                frameIndex = frameIndex,
+                scale = p.params.drawSize,
+                z = p.posZ,
+                drawLayer = "projectiles",
+                shadowImage = p.params.shadowImage,
+                shadowFrame = p.params.shadowFrame,
+                color = p.params.color,
+                teamColorRatio = p.params.teamColorRatio,
+                tags = p.params.tags.splitTagListLocal(),
+                instant = p.params.instant
             )
         }
-        val flameRender = flames.map {
-            SimFlameRender(it.id, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.shootFlame)
+        val flameRender = effects.filter { it.kind == "flame" }.map {
+            SimFlameRender(it.id, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref)
+        }
+        val effectRender = effects.map {
+            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
+        }
+        val lightRender = effects.filter { it.kind == "light" }.map {
+            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
+        }
+        val dustRender = effects.filter { it.kind == "dust" }.map {
+            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
         }
         val wreckRender = wrecks.map {
-            SimWreckRender(it.id, it.team, it.x, it.y, it.headingDeg, it.ageTicks, spec.graphics.defaultFrame)
+            SimWreckRender(
+                it.id, it.team, it.x, it.y, it.headingDeg, it.ageTicks,
+                spec.graphics.defaultFrame,
+                imageRef = spec.graphics.imageWreak,
+                drawLayer = "wreaks",
+                drawOrder = 0
+            )
         }
         val triggerInfos = triggerSpecs.map { ts ->
             SimTriggerInfo(
@@ -1169,16 +1855,39 @@ class EngineSimulator(
             targetPoint = targetPoint,
             patrolEnabled = autoPatrol,
             logs = logList.toList(),
-            memory = memory.toMap(),
+            memory = primaryMemory.toMap(),
             triggers = triggerInfos,
             mapLabel = mapLabel,
             unitSpec = spec,
             unitFile = unitFile,
-            unitKey = unitKey
+            unitKey = unitKey,
+            lights = lightRender,
+            dusts = dustRender,
+            effects = effectRender,
+            resources = resources.toMap(),
+            primaryTeam = primaryTeam
         )
     }
 
-    private fun buildTurretsRender(ux: Float, uy: Float, headingDeg: Float): List<SimTurretRender> {
+    private fun buildImageRefs(): SimImageRefs {
+        val g = spec.graphics
+        return SimImageRefs(
+            image = g.image,
+            imageTurret = g.imageTurret,
+            imageBack = g.imageBack,
+            imageShadow = g.imageShadow,
+            imageShield = g.imageShield,
+            imageWreak = g.imageWreak,
+            iconBuild = g.iconBuild,
+            imageOffsetX = g.imageOffsetX,
+            imageOffsetY = g.imageOffsetY,
+            imageOffsetH = g.imageOffsetH,
+            shadowOffsetX = g.shadowOffsetX,
+            shadowOffsetY = g.shadowOffsetY
+        )
+    }
+
+    private fun buildTurretsRender(ux: Float, uy: Float, headingDeg: Float, state: WeaponUnitState): List<SimTurretRender> {
         val out = ArrayList<SimTurretRender>(turretStates.size)
         for (i in turretStates.indices) {
             val t = weaponParams.turrets[i]
@@ -1187,17 +1896,37 @@ class EngineSimulator(
             val barrel = if (t.barrelY != 0f) t.barrelY else weaponParams.turretSize
             val c = cos(Math.toRadians(st.angleDeg.toDouble())).toFloat()
             val s = sin(Math.toRadians(st.angleDeg.toDouble())).toFloat()
-            val recoilShift = -(if (t.recoilOffset != 0f) t.recoilOffset * st.recoil else 0f)
-            val ex = bx + c * (barrel + recoilShift) - s * t.barrelX
-            val ey = by + s * (barrel + recoilShift) + c * t.barrelX
+            val recoilValue = recoilValue(i)
+            val recoilX = c * recoilValue
+            val recoilY = s * recoilValue
+            val ex = bx + c * (barrel + recoilValue) - s * t.barrelX
+            val ey = by + s * (barrel + recoilValue) + c * t.barrelX
+            val cfg = spec.turrets.getOrNull(i)
             out.add(
                 SimTurretRender(
                     index = i, angleDeg = st.angleDeg, worldX = bx, worldY = by,
                     barrelWorldX = ex, barrelWorldY = ey,
-                    recoil = st.recoil, cooldownTicks = st.cooldownTicks,
+                    recoil = recoilValue, cooldownTicks = st.cooldownTicks,
                     canShoot = t.canShoot,
-                    image = spec.turrets.getOrNull(i)?.image ?: spec.graphics.imageTurret,
-                    shotCount = turretShotCounts[i]
+                    image = cfg?.image ?: spec.graphics.imageTurret,
+                    shotCount = turretShotCounts[i],
+                    recoilX = recoilX,
+                    recoilY = recoilY,
+                    recoilValue = recoilValue,
+                    recoilT = maxOf(0f, recoilTicks[i]),
+                    recoilStage = recoilStage(i),
+                    attachedTo = cfg?.attachedTo,
+                    slave = cfg?.slave ?: false,
+                    linkedTurretRef = cfg?.linkedTurretRef,
+                    invisible = cfg?.invisible ?: false,
+                    warmupTicks = cfg?.warmupTicks ?: 0f,
+                    chargeEffectImage = cfg?.chargeEffectImage,
+                    idleSpin = cfg?.idleSpin ?: 0f,
+                    idleDir = t.idleDir,
+                    limitingAngle = t.limitingAngle,
+                    canAttackMaxAngle = t.canAttackMaxAngle,
+                    limitingRange = t.limitingRange,
+                    limitingMinRange = t.limitingMinRange
                 )
             )
         }
@@ -1205,7 +1934,7 @@ class EngineSimulator(
     }
 
     private fun buildDummyTurrets(): List<SimTurretRender> {
-        val out = ArrayList<SimTurretRender>(turretStates.size)
+        val out = ArrayList<SimTurretRender>(spec.turrets.size)
         for (i in spec.turrets.indices) {
             val t = spec.turrets[i]
             val (bx, by) = turretWorldPos(dummyX, dummyY, dummyHeading, t.x, t.y)
@@ -1215,10 +1944,106 @@ class EngineSimulator(
                     index = i, angleDeg = angle, worldX = bx, worldY = by,
                     barrelWorldX = bx, barrelWorldY = by,
                     recoil = 0f, cooldownTicks = 0f, canShoot = t.canShoot,
-                    image = t.image ?: spec.graphics.imageTurret, shotCount = 0
+                    image = t.image ?: spec.graphics.imageTurret, shotCount = 0,
+                    attachedTo = t.attachedTo,
+                    slave = t.slave,
+                    linkedTurretRef = t.linkedTurretRef,
+                    invisible = t.invisible,
+                    warmupTicks = t.warmupTicks,
+                    chargeEffectImage = t.chargeEffectImage,
+                    idleSpin = t.idleSpin,
+                    idleDir = t.idleDir,
+                    limitingAngle = t.limitingAngle,
+                    canAttackMaxAngle = t.canAttackMaxAngle,
+                    limitingRange = t.limitingRange,
+                    limitingMinRange = t.limitingMinRange
                 )
             )
         }
         return out
+    }
+
+    // ------------------------------------------------------------------
+    // 数值 / 几何辅助
+    // ------------------------------------------------------------------
+
+    private fun parsePair(raw: String): Pair<Float, Float>? {
+        val cleaned = raw.trim().trim('(', ')')
+        val parts = cleaned.split(Regex("[,\\s]+")).filter { it.isNotEmpty() }
+        if (parts.size < 2) return null
+        val x = parts[0].toFloatOrNull() ?: return null
+        val y = parts[1].toFloatOrNull() ?: return null
+        return x to y
+    }
+
+    private fun parseNameValue(raw: String): Pair<String, Double>? {
+        val cleaned = raw.trim().trim('(', ')')
+        val eq = cleaned.indexOf('=')
+        if (eq < 0) return null
+        val name = cleaned.substring(0, eq).trim().trim('"', '\'')
+        val amount = cleaned.substring(eq + 1).trim().toDoubleOrNull() ?: return null
+        return name to amount
+    }
+
+    private fun splitOutsideComma(raw: String): List<String> {
+        val out = ArrayList<String>()
+        val sb = StringBuilder()
+        var depth = 0
+        for (ch in raw) {
+            when (ch) {
+                '(' -> depth++
+                ')' -> depth = maxOf(0, depth - 1)
+                ',' -> {
+                    if (depth == 0) {
+                        out.add(sb.toString().trim())
+                        sb.clear()
+                    } else sb.append(ch)
+                }
+                else -> sb.append(ch)
+            }
+        }
+        if (sb.isNotEmpty()) out.add(sb.toString().trim())
+        return out
+    }
+
+    private fun parseHexColor(raw: String?): Int? {
+        val r = raw?.trim() ?: return null
+        if (!r.startsWith("#")) return null
+        return try {
+            val hex = r.substring(1)
+            when (hex.length) {
+                6 -> ("FF$hex").toLong(16).toInt()
+                8 -> hex.toLong(16).toInt()
+                else -> null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun String?.splitTagListLocal(): List<String> {
+        if (this.isNullOrBlank()) return emptyList()
+        return this.split(',').map { it.trim().lowercase(Locale.ROOT) }.filter { it.isNotEmpty() }
+    }
+
+    private fun normalizeAngle(a: Float): Float {
+        var v = a % 360f
+        if (v > 180f) v -= 360f
+        if (v < -180f) v += 360f
+        return v
+    }
+
+    private fun headingTo(x1: Float, y1: Float, x2: Float, y2: Float): Float {
+        return Math.toDegrees(kotlin.math.atan2((y2 - y1).toDouble(), (x2 - x1).toDouble())).toFloat()
+    }
+
+    private fun turretWorldPos(
+        unitX: Float, unitY: Float, unitHeadingDeg: Float, turretX: Float, turretY: Float
+    ): Pair<Float, Float> {
+        val c = cos(Math.toRadians(unitHeadingDeg.toDouble())).toFloat()
+        val s = sin(Math.toRadians(unitHeadingDeg.toDouble())).toFloat()
+        val wx = unitX + c * turretY - s * turretX
+        val wy = unitY + s * turretY + c * turretX
+        return wx to wy
     }
 }

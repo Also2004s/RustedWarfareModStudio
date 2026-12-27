@@ -188,6 +188,211 @@ class EngineMapTest {
 
     // endregion
 
+    // region clearance 图与半径通行
+
+    /** 构造一张全陆地 + 一整行硬阻挡的小地图（w×h），阻挡位于 blockerRow。 */
+    private fun buildClearanceMap(w: Int, h: Int, blockerRow: Int, groundGid: Int = 1, blockGid: Int = 2): EngineMap {
+        val ground = IntArray(w * h)
+        for (row in 0 until h) {
+            for (col in 0 until w) {
+                ground[row * w + col] = if (row == blockerRow) blockGid else groundGid
+            }
+        }
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="$w" height="$h" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="TestLand" tilewidth="20" tileheight="20">
+              <image source="bitmaps/land.png" width="60" height="60"/>
+              <tile id="0"><properties></properties></tile>
+              <tile id="1"><properties><property name="block-land" value=""/></properties></tile>
+             </tileset>
+             <layer name="Ground" width="$w" height="$h">
+              <data encoding="base64" compression="gzip">${encodeGzipBase64(ground)}</data>
+             </layer>
+             <layer name="Items" width="$w" height="$h">
+              <data encoding="base64" compression="gzip">${encodeGzipBase64(IntArray(w * h))}</data>
+             </layer>
+            </map>
+        """.trimIndent()
+        return EngineMapLoader.parse(tmx, null, null).map
+    }
+
+    @Test
+    fun clearance_chebyshevDistanceToBlockerMatchesSource() {
+        val map = buildClearanceMap(w = 10, h = 10, blockerRow = 5)
+        // 阻挡行 clearance=0；上下相邻 1、再远 2、再远 3（对齐 PathCostMap.calculateClearanceAt 208-236）。
+        assertEquals(0, map.clearanceAt(5, 5, "LAND"))
+        assertEquals(1, map.clearanceAt(5, 4, "LAND"))
+        assertEquals(1, map.clearanceAt(5, 6, "LAND"))
+        assertEquals(2, map.clearanceAt(5, 3, "LAND"))
+        assertEquals(2, map.clearanceAt(5, 7, "LAND"))
+        assertEquals(3, map.clearanceAt(5, 2, "LAND"))
+    }
+
+    @Test
+    fun clearance_radiusPassingUsesClearanceNotChebyshevRing() {
+        val map = buildClearanceMap(w = 10, h = 10, blockerRow = 5)
+        // tank radius=11 → 11/20 ≈ 0.55 格，ceil=1；clearance≥1 的格可通行。
+        val near = map.tileCenter(5, 4) // clearance 1
+        assertTrue(map.isPassableAt(near.x, near.y, "LAND", radius = 11f), "贴阻挡格 clearance=1，半径 11 应可通行")
+        val blocker = map.tileCenter(5, 5) // clearance 0
+        assertFalse(map.isPassableAt(blocker.x, blocker.y, "LAND", radius = 11f))
+
+        // 半径 25 → ceil(25/20)=2；clearance=1 的贴墙格不再可通行，clearance=2 的格可通行。
+        assertFalse(map.isPassableAt(near.x, near.y, "LAND", radius = 25f), "半径 25 需要 clearance≥2，贴墙格应不可通行")
+        val twoAway = map.tileCenter(5, 3) // clearance 2
+        assertTrue(map.isPassableAt(twoAway.x, twoAway.y, "LAND", radius = 25f))
+    }
+
+    @Test
+    fun clearance_oldChebyshevRingWouldOverBlockDiagonalCase() {
+        // 对照例：中心格本身自由，仅对角格为阻挡；旧版 Chebyshev 环扫描会因邻格阻挡判中心不可通行，
+        // 新版 clearance 只看中心格到阻挡的 Chebyshev 距离（对角=1），半径 11（tileR=1）可通行。
+        val w = 5
+        val h = 5
+        val ground = IntArray(w * h) { 1 }
+        ground[1 * w + 2] = 2 // 中心 (2,2) 正上方 (1,2) 阻挡；中心格本身自由
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="$w" height="$h" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="TestLand" tilewidth="20" tileheight="20">
+              <image source="bitmaps/land.png" width="60" height="60"/>
+              <tile id="0"><properties></properties></tile>
+              <tile id="1"><properties><property name="block-land" value=""/></properties></tile>
+             </tileset>
+             <layer name="Ground" width="$w" height="$h">
+              <data encoding="base64" compression="gzip">${encodeGzipBase64(ground)}</data>
+             </layer>
+             <layer name="Items" width="$w" height="$h">
+              <data encoding="base64" compression="gzip">${encodeGzipBase64(IntArray(w * h))}</data>
+             </layer>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+        assertEquals(1, map.clearanceAt(2, 2, "LAND"))
+        val center = map.tileCenter(2, 2)
+        assertTrue(map.isPassableAt(center.x, center.y, "LAND", radius = 11f))
+    }
+
+    // endregion
+
+    // region gid 翻转位
+
+    @Test
+    fun gid_flipBitsRetainedAndCleanGidResolves() {
+        val w = 3
+        val h = 3
+        // 0x40000000 = 水平翻转；低 29 位 = 1（对齐 Tiled / MapLayer.java:482-485）。
+        val flipped = 0x40000000 or 1
+        val ground = IntArray(w * h) { flipped }
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="$w" height="$h" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="TestLand" tilewidth="20" tileheight="20">
+              <image source="bitmaps/land.png" width="60" height="60"/>
+              <tile id="1"><properties></properties></tile>
+             </tileset>
+             <layer name="Ground" width="$w" height="$h">
+              <data encoding="base64" compression="gzip">${encodeGzipBase64(ground)}</data>
+             </layer>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+        val info = map.gidInfoAt(map.groundLayer, 1, 1)
+        assertTrue(info != null)
+        assertEquals(flipped, info!!.rawGid)
+        assertEquals(1, info.cleanGid)
+        assertTrue(info.flipX)
+        assertFalse(info.flipY)
+        assertFalse(info.flipDiagonal)
+        // 清洗后 gid 仍可解析到 tileset（通行/属性不受翻转位破坏）。
+        assertTrue(map.resolveGid(info.cleanGid) != null)
+
+        // 对角线翻转 0x80000000 + 垂直翻转 0x20000000
+        val diag = Int.MIN_VALUE or 0x20000000 or 7
+        val diagInfo = map.resolveGidInfo(diag)
+        assertTrue(diagInfo!!.flipDiagonal)
+        assertFalse(diagInfo.flipX)
+        assertTrue(diagInfo.flipY)
+        assertEquals(7, diagInfo.cleanGid)
+    }
+
+    // endregion
+
+    // region 对象 / Triggers 加载
+
+    @Test
+    fun objects_parsedIntoTypedStructure() {
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="10" height="10" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="TestLand" tilewidth="20" tileheight="20">
+              <image source="bitmaps/land.png" width="60" height="60"/>
+             </tileset>
+             <layer name="Ground" width="10" height="10">
+              <data encoding="csv">${"1,".repeat(100).trimEnd(',')}</data>
+             </layer>
+             <objectgroup name="Triggers" width="10" height="10">
+              <object name="map_info" x="35" y="61" width="203" height="122">
+               <properties>
+                <property name="type" value="challenge"/>
+                <property name="winCondition" value="mainBuilings"/>
+                <property name="fog" value="map"/>
+               </properties>
+              </object>
+              <object name="team_0_info" type="team_info" x="54" y="224" width="173" height="154">
+               <properties>
+                <property name="allyGroup" value="0"/>
+                <property name="credits" value="4000"/>
+                <property name="team" value="0"/>
+               </properties>
+              </object>
+              <object name="team_1_info" type="team_info" x="62" y="433" width="173" height="154">
+               <properties>
+                <property name="team" value="1"/>
+                <property name="credits" value="3000"/>
+               </properties>
+              </object>
+              <object name="obj1" type="objective" x="100" y="100" width="20" height="20">
+               <properties><property name="text" value="Defend the base"/></properties>
+              </object>
+             </objectgroup>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+
+        val info = map.mapInfo
+        assertTrue(info != null, "应存在 map_info")
+        assertEquals("challenge", info!!.prop("type"))
+        assertEquals("mainBuilings", info.prop("winCondition"))
+
+        assertEquals(2, map.teamInfos.size)
+        assertEquals("0", map.teamInfos[0].prop("team"))
+        assertEquals("4000", map.teamInfos[0].prop("credits"))
+        assertEquals("1", map.teamInfos[1].prop("team"))
+
+        assertEquals(1, map.triggers.size)
+        assertEquals("objective", map.triggers[0].type)
+        assertEquals("Defend the base", map.triggers[0].prop("text"))
+
+        val found = map.findObject("MAP_INFO")
+        assertTrue(found != null, "大小写不敏感按名查找")
+        assertEquals("Triggers", found!!.layerName)
+    }
+
+    @Test
+    fun vanillaMap_objectsAndTeamsLoaded() {
+        val f = File(vanillaMapsRoot, "challenge/1v3 Island.tmx")
+        if (!f.isFile) return
+        val map = EngineMapLoader.parse(f.readText(), f.parentFile, vanillaTilesetDir).map
+        assertTrue(map.mapInfo != null, "原版地图应有 map_info")
+        assertEquals("challenge", map.mapInfo!!.prop("type")?.lowercase())
+        assertTrue(map.teamInfos.size >= 3, "应至少有 3 个 team_info，实际 ${map.teamInfos.size}")
+        assertTrue(map.objects.size == map.objectInfos.size)
+    }
+
+    // endregion
+
     // region 寻路
 
     @Test

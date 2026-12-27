@@ -5,10 +5,11 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.atan2
 import kotlin.math.sqrt
+import kotlin.math.max
 import kotlin.math.PI
 
 /**
- * 线路 C：武器 / 炮塔 / 投射物 / 命中 / 残骸。
+ * 线路 W：武器 / 炮塔 / 投射物 / 命中 / 伤害 / 瞄准 / 残骸。
  *
  * 角度约定（对齐 RWX 逆向源码与契约更正）：
  * - 标准数学角（y 向下），0° = 朝右(+X)，顺时针为正；angle = atan2(dy, dx) 的度数；
@@ -18,6 +19,12 @@ import kotlin.math.PI
  * - 炮塔贴图绘制时的 +90° 旋转换算属于渲染层，本模拟器不做（见 GameViewUtils.drawUnitEffect）。
  *
  * 本文件不依赖 Android / Context / Bitmap，纯 JVM 可单测。
+ *
+ * 源码索引（逆向真值）：
+ * - `game/Projectile.java`（实例：生命周期、运动、命中、伤害结算、弹道）
+ * - `game/ProjectileTemplate.java` / `game/units/custom/CustomProjectileTemplate.java`（模板字段与 ini 键）
+ * - `game/units/BaseUnit.java`（护盾/血量扣减）、`game/units/custom/CustomUnit.java`（护甲抵扣、模板→实例映射）
+ * - `game/units/custom/TurretConfig.java`、`game/units/OrderableUnit.java`（瞄准角/范围校验）
  */
 
 // ---------------------------------------------------------------------------
@@ -26,9 +33,13 @@ import kotlin.math.PI
 
 /**
  * 索敌与命中用的目标描述。
- * 阵营判定简化：源码 `OrderableUnit.isValidAttackTarget`（OrderableUnit.java:3499-3513）
+ * 阵营判定：源码 `OrderableUnit.isValidAttackTarget`（OrderableUnit.java:3499-3513）
  * 除阵营外还检查 `attackMode`、运输容器、`canAttackUnitType`、`canBeAttackedBy` 等；
- * 本模拟器只保留阵营 + 类别（飞行/水下/陆地）+ 距离过滤，其余由上层规则补充。
+ * 本模拟器只保留阵营（可配置谓词）+ 类别（飞行/水下/陆地）+ 距离过滤，其余由上层规则补充。
+ *
+ * @param isBuilding 目标是否为建筑（命中半径系数 0.8、最小 6；建筑伤害倍率）。源码判定 `instanceof BaseBuilding`
+ *                   （Projectile.java:870, 891）。
+ * @param hasShield  目标是否带盾（命中半径系数 1.1）。源码判定 `shield > 10.0f + damage`（Projectile.java:871, 892）。
  */
 data class TargetCandidate(
     val id: String,
@@ -38,7 +49,9 @@ data class TargetCandidate(
     val isFlying: Boolean = false,
     val isUnderwater: Boolean = false,
     val radius: Float = 6f,
-    val hp: Float = 0f
+    val hp: Float = 0f,
+    val isBuilding: Boolean = false,
+    val hasShield: Boolean = false
 )
 
 // ---------------------------------------------------------------------------
@@ -60,8 +73,13 @@ data class TargetCandidate(
  * - `barrelX` / `barrelY`(=`size`/`barrelY`，默认继承攻击级 `turretSize`)（TurretConfig.java:501-512）
  * - `delay`（炮塔独立开火间隔，TurretConfig.java:377-383）；-1 回退攻击级 `shootDelay`
  *
- * 说明：RWX 没有 `minAngle` / `maxAngle` 两个键；源码锥角限制是单侧 `limitingAngle`
- * （TurretConfig.java:516, 233），本类以 `limitingAngle` 表达，不臆造 min/maxAngle。
+ * 瞄准校验字段（本线路补齐）：
+ * - `canAttackMaxAngle` 炮塔朝向夹角容差，默认 5°（TurretConfig.java:215；OrderableUnit.java:3230,3242）
+ * - `limitingRange`      最大攻击距离，默认 99999（TurretConfig.java:227,515；CustomUnit.java:1314,1337）
+ * - `limitingMinRange`   最小攻击距离，-1 = 关闭（TurretConfig.java:229,517；CustomUnit.java:1321,1337）
+ * - `limitingAngle`      车体朝向 + idleDir 的单侧扇区限制，-1 = 关闭（TurretConfig.java:233,516；CustomUnit.java:1344-1353）
+ *
+ * 说明：RWX 没有 `minAngle` / `maxAngle` 两个键；源码锥角限制是单侧 `limitingAngle`，本类不臆造 min/maxAngle。
  */
 data class TurretParams(
     val index: Int,
@@ -81,13 +99,17 @@ data class TurretParams(
     val limitingAngle: Float? = null,
     val barrelX: Float = 0f,
     val barrelY: Float = 0f,
-    val shootDelayTicks: Float = -1f
+    val shootDelayTicks: Float = -1f,
+    val canAttackMaxAngle: Float = 5f,
+    val limitingRange: Float = 99999f,
+    val limitingMinRange: Float = -1f
 )
 
 /**
  * 投射物参数。键名对齐 `CustomProjectileTemplate.load`
  *（game/units/custom/CustomProjectileTemplate.java:43-338）与 `ProjectileTemplate`（game/ProjectileTemplate.java）。
  *
+ * 既有字段：
  * - `directDamage` / `areaDamage` / `areaRadius`（模板:44-56；areaRadius 默认 35，ProjectileTemplate.java:126）
  * - `life`：单位 tick，`lifeTimer` 每 tick 按 moveTowardsZero 递减（Projectile.java:803）
  * - `speed`：px/tick，默认 5（ProjectileTemplate.java:150；模板:78）
@@ -100,6 +122,22 @@ data class TurretParams(
  * - 范围伤害开关：`fullSplashDamage`（ini `areaDamageNoFalloff`，模板:58）、
  *   `splashRadiusBonus`（ini `areaRadiusFromEdge`，模板:60）、
  *   `areaIgnoreUnitsCloserThan`（模板:59）、`friendlyFire`（模板:61-69）
+ *
+ * 本线路补齐字段（全部带默认值，保旧调用）：
+ * - `instant`               瞬发（模板:121；Projectile.java:75,1086-1089,1133-1143）：不位移，直接命中活动目标
+ * - `delayedStartTimer`     延迟启动 tick（模板:77；Projectile.java:39,787-792）：倒计时期间不移动/转向/扣寿命
+ * - `gravity`               模板 `gravity`（模板:119；Projectile.java:956-959）：posZ 直接递减
+ * - `trueGravity`           模板 `trueGravity`（模板:120；Projectile.java:960-962）：velocityZ 递减
+ * - `ballistic`             弹道导弹标记（模板:142；Projectile.java:188,974-995,1537）
+ * - `explodesOnTimerEnd`    寿命结束爆炸（模板:227；Projectile.java:135,1090）
+ * - `startZ` / `velocityZ` 初始高度 / 初始竖向速度（Projectile.java:67,1498；模板:116）
+ * - `damageToBuildings`     建筑伤害倍率（Projectile.java:141,324-326；映射模板 buildingDamageMultiplier，CustomUnit.java:1504）
+ * - `damageToAir`           飞行伤害倍率（Projectile.java:143,327-329；模板无直连 ini 键，默认 1）
+ * - `shieldDamageMultiplier`      护盾受击倍率（Projectile.java:145,1612；映射模板 shieldDamageMultiplier，CustomUnit.java:1505）
+ * - `shieldDeflectionMultiplier`  护盾溢出/衰减倍率（Projectile.java:147,1614,1622；映射模板 shieldDeflectionMultiplier，CustomUnit.java:1506）
+ * - `hullDamageMultiplier`        血量(船体)倍率（Projectile.java:149,1626；映射模板 hullDamageMultiplier，CustomUnit.java:1507）
+ * - `armourIgnore`          穿甲值（Projectile.java:151,4365；模板:235；CustomUnit.java:1508）
+ * - `tags`                  投射物标签（Projectile.java:1575；模板:252），供拦截匹配；拦截本体未实现（见文件末「未支持项」）
  */
 data class ProjectileParams(
     val index: Int,
@@ -121,7 +159,30 @@ data class ProjectileParams(
     val fullSplashDamage: Boolean = false,
     val splashRadiusBonus: Boolean = false,
     val areaIgnoreUnitsCloserThan: Float = -1f,
-    val friendlyFire: Boolean = false
+    val friendlyFire: Boolean = false,
+    val instant: Boolean = false,
+    val delayedStartTimer: Float = 0f,
+    val gravity: Float = 0f,
+    val trueGravity: Float = 0f,
+    val ballistic: Boolean = false,
+    val explodesOnTimerEnd: Boolean = false,
+    val startZ: Float = 0f,
+    val velocityZ: Float = 0f,
+    val damageToBuildings: Float = 1f,
+    val damageToAir: Float = 1f,
+    val shieldDamageMultiplier: Float = 1f,
+    val shieldDeflectionMultiplier: Float = 1f,
+    val hullDamageMultiplier: Float = 1f,
+    val armourIgnore: Float = 0f,
+    val tags: String? = null,
+    // 视觉字段（CPT:81-220）：投射物影子 / 染色 / 光照 / 拖尾
+    val shadowImage: String? = null,
+    val shadowFrame: Int = -1,
+    val color: Int? = null,
+    val teamColorRatio: Float = 0f,
+    val lightSize: Float = 0f,
+    val lightColor: Int? = null,
+    val trailEffect: String? = null
 )
 
 /**
@@ -285,17 +346,36 @@ fun stepTurret(
 }
 
 // ---------------------------------------------------------------------------
-// 武器系统（索敌 / 开火 / 冷却）
+// 武器系统（索敌 / 瞄准 / 开火 / 冷却）
 // ---------------------------------------------------------------------------
 
 /**
- * 武器系统：索敌、可否开火、开火生成投射物、冷却递减。
+ * 瞄准校验结果。`ok=false` 时 `reason` 给出源码对应规则（供模拟器日志/UI 展示，不做兜底开火）。
+ *
+ * @param distance 到目标距离（px）
+ * @param angleDiff 炮塔朝向与目标方向的夹角（度），limitingAngle 失败时为扇区夹角
+ */
+data class AimCheck(
+    val ok: Boolean,
+    val reason: String? = null,
+    val distance: Float = 0f,
+    val angleDiff: Float = 0f
+)
+
+/**
+ * 武器系统：索敌、瞄准校验、可否开火、开火生成投射物、冷却递减。
  * 依据：`OrderableUnit.updateAttackTargeting`（3168-3281）、`advanceMovementLevelTowardTarget`（3288-3336）、
  * `CustomUnit.fireTurretAt`（1386-1406）、`CustomUnit.fireTurretProjectile`（1595-1686）。
+ *
+ * @param isEnemy 敌我判定谓词，默认 `a != b`（保旧行为）。源码 `PlayerTeam.isEnemyTeam`（PlayerTeam.java:1328-1330）
+ * 同 teamColorId 不算敌人、TEAM_ALL 为共享；本模拟器无 teamColorId/TEAM_ALL 概念，由上层按需注入谓词。
  */
-class WeaponSystem(val params: WeaponParams) {
+class WeaponSystem(
+    val params: WeaponParams,
+    val isEnemy: (Int, Int) -> Boolean = { a, b -> a != b }
+) {
 
-    /** 索敌：阵营不同 + 类别可攻击 + 在 maxAttackRange 内，返回最近目标；无则 null。 */
+    /** 索敌：阵营不同 + 类别可攻击 + 在 maxAttackRange 内，返回最近目标；无则 null。旧签名保留。 */
     fun pickTarget(
         selfX: Float,
         selfY: Float,
@@ -306,7 +386,7 @@ class WeaponSystem(val params: WeaponParams) {
         var best: TargetCandidate? = null
         var bestSq = params.maxAttackRange * params.maxAttackRange
         for (c in candidates) {
-            if (c.team == selfTeam) continue // 源码为 isEnemyTeam；同盟/中立简化为非同阵营即敌人，注释见 TargetCandidate
+            if (!isEnemy(selfTeam, c.team)) continue // 源码为 isEnemyTeam；同盟/中立简化由谓词决定
             if (!canHitCategory(c)) continue
             val sq = distanceSq(selfX, selfY, c.x, c.y)
             if (sq <= bestSq) {
@@ -322,6 +402,73 @@ class WeaponSystem(val params: WeaponParams) {
         if (c.isUnderwater) return params.canAttackUnderwaterUnits
         if (c.isFlying) return params.canAttackFlyingUnits
         return params.canAttackLandUnits
+    }
+
+    /**
+     * 瞄准校验：距离窗（limitingRange / limitingMinRange）+ 车体扇区（limitingAngle）+ 炮塔夹角（canAttackMaxAngle）。
+     * 供自动开火与手动开火共用；校验不过不开火（不在 fire 内部做静默兜底）。
+     *
+     * 依据：
+     * - 距离：`CustomUnit.canTurretAttackLocation`（CustomUnit.java:1313-1327）、`canTurretAttackTarget`（1336-1339）
+     * - 扇区：`CustomUnit.canTurretAttackTarget`（1344-1353），基准 = 车体朝向 + idleDir（联动炮塔除外）
+     * - 夹角：`OrderableUnit` 仅当剩余转角 < `canAttackMaxAngle` 才激活炮塔（OrderableUnit.java:3230, 3242；默认 5°，TurretConfig.java:215）
+     */
+    fun checkAim(
+        state: TurretState,
+        turret: TurretParams,
+        selfX: Float,
+        selfY: Float,
+        selfHeadingDeg: Float,
+        targetX: Float,
+        targetY: Float
+    ): AimCheck {
+        val dist = sqrt(distanceSq(selfX, selfY, targetX, targetY))
+
+        if (turret.limitingRange < 99999f && dist > turret.limitingRange) {
+            return AimCheck(false, "超出 limitingRange", dist)
+        }
+        if (turret.limitingMinRange > 0f && dist < turret.limitingMinRange) {
+            return AimCheck(false, "小于 limitingMinRange", dist)
+        }
+
+        val aimAngle = angleBetweenPoints(selfX, selfY, targetX, targetY)
+
+        // limitingAngle：车体朝向 + idleDir 的单侧扇区（-1 / null = 关闭）
+        val sectorLimit = turret.limitingAngle
+        if (sectorLimit != null && sectorLimit >= 0f) {
+            val sectorBase = normalizeAngleDeg(selfHeadingDeg + turret.idleDir)
+            val sectorDiff = abs(rotateTowardsAngle(sectorBase, aimAngle, 360f))
+            if (sectorDiff > sectorLimit) {
+                return AimCheck(false, "超出 limitingAngle 扇区", dist, sectorDiff)
+            }
+        }
+
+        val angleDiff = abs(normalizeAngleDeg(aimAngle - state.angleDeg))
+        if (angleDiff > turret.canAttackMaxAngle) {
+            return AimCheck(false, "炮塔未对准（canAttackMaxAngle）", dist, angleDiff)
+        }
+        return AimCheck(true, distance = dist, angleDiff = angleDiff)
+    }
+
+    /**
+     * 开火前综合校验：武器/炮塔可用、阵营为敌、类别可攻击、攻击距离内、瞄准通过。
+     * 手动指令与自动索敌走同一入口，避免手动 fire 绕过瞄准。
+     */
+    fun canFireAt(
+        state: TurretState,
+        turret: TurretParams,
+        selfX: Float,
+        selfY: Float,
+        selfHeadingDeg: Float,
+        selfTeam: Int,
+        target: TargetCandidate
+    ): Boolean {
+        if (!params.canAttack || !turret.canShoot) return false
+        if (!isEnemy(selfTeam, target.team)) return false
+        if (!canHitCategory(target)) return false
+        val rangeSq = distanceSq(selfX, selfY, target.x, target.y)
+        if (rangeSq > params.maxAttackRange * params.maxAttackRange) return false
+        return checkAim(state, turret, selfX, selfY, selfHeadingDeg, target.x, target.y).ok
     }
 
     /** 是否可开火：武器可攻击、炮塔可射击、冷却归零。冷却语义见 advanceMovementLevelTowardTarget:3308。 */
@@ -344,7 +491,9 @@ class WeaponSystem(val params: WeaponParams) {
      * 炮塔未单独给 barrelY 时，使用攻击级 `turretSize`（TurretConfig.java:363, 501-511）。
      *
      * @param tick 当前 tick（仅记录到投射物，源码无显式 tick 字段，保留给上层日志）。
-     * @return 生成的投射物；炮塔未关联到有效投射物时返回 null（不臆造默认弹道）。
+     * @param aimTarget 若提供，开火前必须通过 `canFireAt` 瞄准/阵营/类别/距离校验，不过则返回 null（不绕过瞄准）。
+     * @param ownerTeam 仅在 `aimTarget` 提供时用于阵营校验。
+     * @return 生成的投射物；炮塔未关联到有效投射物、或瞄准未通过时返回 null（不臆造默认弹道）。
      */
     fun fire(
         state: TurretState,
@@ -355,8 +504,13 @@ class WeaponSystem(val params: WeaponParams) {
         targetX: Float,
         targetY: Float,
         ownerId: String,
-        tick: Long
+        tick: Long,
+        aimTarget: TargetCandidate? = null,
+        ownerTeam: Int = Int.MIN_VALUE
     ): WeaponProjectile? {
+        if (aimTarget != null) {
+            if (!canFireAt(state, turret, unitX, unitY, unitHeadingDeg, ownerTeam, aimTarget)) return null
+        }
         val projectile = params.projectiles[turret.projectileIndex] ?: return null
         val barrelY = if (turret.barrelY != 0f) turret.barrelY else params.turretSize
 
@@ -366,7 +520,7 @@ class WeaponSystem(val params: WeaponParams) {
         val muzzleX = baseX + c * barrelY - s * turret.barrelX
         val muzzleY = baseY + s * barrelY + c * turret.barrelX
 
-        // 冷却重置（首發：初始 cooldown=0 可立即开火，开火后进入完整冷却）
+        // 冷却重置（首发：初始 cooldown=0 可立即开火，开火后进入完整冷却）
         val delay = if (turret.shootDelayTicks >= 0f) turret.shootDelayTicks else params.shootDelayTicks.toFloat()
         state.cooldownTicks = delay
 
@@ -390,7 +544,10 @@ class WeaponSystem(val params: WeaponParams) {
             rotationDeg = angle,
             targetX = targetX,
             targetY = targetY,
-            fliesToPosition = projectile.targetGround
+            fliesToPosition = projectile.targetGround,
+            posZ = projectile.startZ,
+            velocityZ = projectile.velocityZ,
+            delayTimer = projectile.delayedStartTimer
         )
     }
 
@@ -398,7 +555,7 @@ class WeaponSystem(val params: WeaponParams) {
     fun stepCooldowns(states: List<TurretState>, dt: Float = 1f) {
         for (state in states) {
             if (state.cooldownTicks != 0f) {
-                state.cooldownTicks = kotlin.math.max(0f, moveTowards(0f, state.cooldownTicks, dt))
+                state.cooldownTicks = max(0f, moveTowards(0f, state.cooldownTicks, dt))
             }
         }
     }
@@ -412,6 +569,8 @@ class WeaponSystem(val params: WeaponParams) {
  * 投射物运行时实例。字段对齐 `Projectile`（game/Projectile.java:36-165）。
  * - `lifeTicks`  ← lifeTimer；`traveled` 累计行程；`rotationDeg` ← angle
  * - `targetX/Y` + `fliesToPosition` ← fliesToPosition / targetX/Y（地面目标）
+ * - `posZ` / `velocityZ` ← posZ / velocityZ（Projectile.java:67,199-201）
+ * - `delayTimer` ← initialDelay（Projectile.java:39,787-792）
  */
 data class WeaponProjectile(
     val id: Int,
@@ -430,7 +589,10 @@ data class WeaponProjectile(
     var targetX: Float,
     var targetY: Float,
     var fliesToPosition: Boolean = false,
-    var dead: Boolean = false
+    var dead: Boolean = false,
+    var posZ: Float = 0f,
+    var velocityZ: Float = 0f,
+    var delayTimer: Float = 0f
 )
 
 /** 单步推进结果：直接命中目标与伤害、范围命中列表、是否爆炸/寿命耗尽。 */
@@ -441,22 +603,25 @@ data class WeaponProjectileStep(
     val areaHits: List<TargetCandidate> = emptyList(),
     val areaDamage: Float = 0f,
     val exploded: Boolean = false,
-    val expired: Boolean = false
+    val expired: Boolean = false,
+    val delayedActive: Boolean = false
 )
 
 /** 投射物碰撞半径（源码 `Projectile.update` 命中判定默认 f34=6.0f，Projectile.java:1068）。 */
 const val PROJECTILE_HIT_RADIUS = 6f
 
 /**
- * 投射物步进器：追踪转向 / 速度收敛 / 位移 / 命中判定 / 范围伤害 / 寿命结束。
+ * 投射物步进器：延迟启动 / 追踪转向 / 速度收敛 / 位移（扫掠命中）/ 命中判定 / 范围伤害 / 寿命结束。
  * 依据：`Projectile.update`（Projectile.java:766-1127）、`applySplashDamageToUnit`（1568-1616）、
  * `damageUnitWithSplash`（1619-1636）。
  *
  * 简化点（注释标明）：
- * - 弹道/高度（posZ/velocityZ/gravity/ballistic）不模拟，只做水平面运动；
- * - 命中目标半径按「目标 radius + PROJECTILE_HIT_RADIUS」判定；源码对建筑(0.8r, 最小 6)、
- *   带盾目标(1.1r) 有不同系数（Projectile.java:1069-1077），本模拟器未区分；
- * - 范围伤害衰减公式保留源码的 `(1 - dist/explosionRadius) + 0.1`，封顶 1；`fullSplashDamage` 时全额；
+ * - 弹道顶点/高低空交错（ballistic minHeight/maxHeight/reachedApex，Projectile.java:964-995）不模拟；
+ *   仅保留 posZ/velocityZ/gravity/trueGravity 的竖向积分。
+ * - 高度命中过滤（f4 = 目标 posZ - 投射物 posZ，Projectile.java:1082, 1591-1600）在 2D 模拟器中不判定。
+ * - 源码命中判定本身是「当前点 → 目标圆」判定（Projectile.java:1082）；本模拟器额外用「上一位置→新位置」线段
+ *   与目标圆求最近距离（扫掠），防止高速投射物单 tick 穿透目标。
+ * - 范围伤害衰减公式保留源码的 `(1 - dist/explosionRadius) + 0.1`，封顶 1；`fullSplashDamage` 时全额。
  * - 不做掩体/地形碰撞、拦截、命中单位去重表之外的扩展规则。
  */
 object ProjectileStepper {
@@ -470,8 +635,17 @@ object ProjectileStepper {
             return WeaponProjectileStep(p, expired = true)
         }
 
+        // 延迟启动（Projectile.java:787-792）：倒计时期间提前返回，不移动/不转向/不扣寿命；
+        // 结束后才进入主流程（源码 797-802 的 onCreate 派生投射物不模拟）。
+        if (p.delayTimer > 0f) {
+            p.delayTimer = max(0f, moveTowards(0f, p.delayTimer, dt))
+            if (p.delayTimer > 0f) {
+                return WeaponProjectileStep(p, delayedActive = true)
+            }
+        }
+
         // 寿命递减（Projectile.java:803）
-        p.lifeTicks = kotlin.math.max(0f, moveTowards(0f, p.lifeTicks, dt))
+        p.lifeTicks = max(0f, moveTowards(0f, p.lifeTicks, dt))
 
         // 追踪目标定位：优先活动目标，否则飞向固定点
         val activeTarget = targets.firstOrNull { it.id == p.targetId && it.hp > 0f }
@@ -512,27 +686,47 @@ object ProjectileStepper {
         p.vx = c * speed
         p.vy = s * speed
 
+        val prevX = p.x
+        val prevY = p.y
         val stepLen = speed * dt
-        p.x += p.vx * dt
-        p.y += p.vy * dt
-        p.traveled += stepLen
 
-        // 命中判定：直接命中（活动目标或固定目标点附近的单位）
-        val directHit = findDirectHit(p, targets)
+        // 瞬发（Projectile.java:948, 1086-1089, 1133-1143）：不做水平位移；命中在当前位置结算。
+        if (!p.params.instant) {
+            p.x += p.vx * dt
+            p.y += p.vy * dt
+            p.traveled += stepLen
+
+            // 竖向积分（Projectile.java:951-962）：velocityZ 初速；gravity 直接递减 posZ；trueGravity 递减 velocityZ。
+            if (p.velocityZ != 0f) {
+                p.posZ += p.velocityZ * dt
+            }
+            if (p.posZ > 0f) {
+                if (p.params.gravity != 0f) p.posZ -= p.params.gravity * dt
+                if (p.params.trueGravity != 0f) p.velocityZ -= p.params.trueGravity * dt
+            }
+        }
+
+        // 命中判定：瞬发直接命中活动目标；普通投射物按扫掠线段判定
+        val directHit = if (p.params.instant) {
+            findInstantHit(p, targets)
+        } else {
+            findSweptHit(p, prevX, prevY, targets)
+        }
+
         var directDamage = 0f
         val areaHits = mutableListOf<TargetCandidate>()
         var areaDamage = 0f
         var exploded = false
 
         if (directHit != null) {
-            directDamage = p.params.directDamage
+            directDamage = effectiveDirectDamage(p, directHit)
             exploded = true
             p.dead = true
             // 范围伤害：直接命中目标之外的其他单位
             if (p.params.areaRadius > 0f && p.params.areaDamage != 0f) {
                 for (c in targets) {
                     if (c.id == directHit.id) continue
-    // 阵营/友军火力（Projectile.java:1578-1589）
+                    // 阵营/友军火力（Projectile.java:1578-1589）
                     if (!p.params.friendlyFire && c.team == ownerTeamOf(p, targets)) continue
                     if (c.hp <= 0f) continue
                     val dist = sqrt(distanceSq(p.x, p.y, c.x, c.y))
@@ -544,7 +738,10 @@ object ProjectileStepper {
             }
         } else if (p.lifeTicks <= 0f) {
             // 寿命耗尽：若配置了终点爆炸则触发范围伤害（Projectile.java:1090-1092，explodeOnEndOfLife）
-            if (p.params.areaRadius > 0f && p.params.areaDamage != 0f && p.params.targetGround) {
+            // 既有实现保留 targetGround 终点爆炸；源码字段为 explodesOnTimerEnd，二者任一满足即爆炸。
+            if (p.params.areaRadius > 0f && p.params.areaDamage != 0f &&
+                (p.params.targetGround || p.params.explodesOnTimerEnd)
+            ) {
                 exploded = true
                 for (c in targets) {
                     if (c.hp <= 0f) continue
@@ -568,14 +765,33 @@ object ProjectileStepper {
         )
     }
 
-    /** 直接命中：距离 ≤ 目标 radius + 投射物碰撞半径（Projectile.java:1068-1082）。 */
-    private fun findDirectHit(p: WeaponProjectile, targets: List<TargetCandidate>): TargetCandidate? {
+    /** 命中半径（Projectile.java:1068-1077）：默认 6；建筑 max(6, 0.8r)；带盾 1.1r（盾条件覆盖建筑）。 */
+    private fun hitRadius(c: TargetCandidate): Float {
+        return when {
+            c.hasShield -> c.radius * 1.1f
+            c.isBuilding -> max(PROJECTILE_HIT_RADIUS, c.radius * 0.8f)
+            else -> PROJECTILE_HIT_RADIUS
+        }
+    }
+
+    /**
+     * 扫掠命中：线段 (prevX,prevY) → (x,y) 与目标圆求最近距离，≤ 半径即命中（防高速穿透）。
+     * 源码本身为当前点判定（Projectile.java:1082）；线段扫掠为本模拟器的增强实现。
+     * 返回距离最近的存活目标。
+     */
+    private fun findSweptHit(
+        p: WeaponProjectile,
+        prevX: Float,
+        prevY: Float,
+        targets: List<TargetCandidate>
+    ): TargetCandidate? {
         var best: TargetCandidate? = null
         var bestSq = Float.MAX_VALUE
         for (c in targets) {
             if (c.hp <= 0f) continue
-            val radius = c.radius + PROJECTILE_HIT_RADIUS
-            val sq = distanceSq(p.x, p.y, c.x, c.y)
+            val radius = hitRadius(c)
+            val near = nearestOnSegment(prevX, prevY, p.x, p.y, c.x, c.y)
+            val sq = distanceSq(near.first, near.second, c.x, c.y)
             if (sq <= radius * radius && sq < bestSq) {
                 bestSq = sq
                 best = c
@@ -584,9 +800,35 @@ object ProjectileStepper {
         return best
     }
 
+    /** 瞬发命中：源码直接命中 targetUnit（Projectile.java:1086-1089）；固定点瞬发不主动选单位（1134-1138 仅记落点）。 */
+    private fun findInstantHit(p: WeaponProjectile, targets: List<TargetCandidate>): TargetCandidate? {
+        if (p.targetId == null) return null
+        return targets.firstOrNull { it.id == p.targetId && it.hp > 0f }
+    }
+
+    /** 直接命中伤害倍率（Projectile.java:324-329）：建筑/飞行类别倍率相乘。 */
+    private fun effectiveDirectDamage(p: WeaponProjectile, target: TargetCandidate): Float {
+        var d = p.params.directDamage
+        if (target.isBuilding) d *= p.params.damageToBuildings
+        if (target.isFlying) d *= p.params.damageToAir
+        return d
+    }
+
+    /** 线段上离圆心最近的点，返回 (x, y)。 */
+    private fun nearestOnSegment(
+        ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float
+    ): Pair<Float, Float> {
+        val dx = bx - ax
+        val dy = by - ay
+        val lenSq = dx * dx + dy * dy
+        var t = if (lenSq <= 1e-9f) 0f else ((cx - ax) * dx + (cy - ay) * dy) / lenSq
+        t = t.coerceIn(0f, 1f)
+        return ax + dx * t to ay + dy * t
+    }
+
     /** 范围半径判定（含 splashRadiusBonus 从边缘起算、areaIgnoreUnitsCloserThan 最近忽略距离）。 */
     private fun inAreaRadius(params: ProjectileParams, dist: Float, target: TargetCandidate): Boolean {
-    // splashRadiusBonus：从目标边缘起算半径（Projectile.java:1605-1611）
+        // splashRadiusBonus：从目标边缘起算半径（Projectile.java:1605-1611）
         val effDist = if (params.splashRadiusBonus) (dist - target.radius).coerceAtLeast(0f) else dist
         if (effDist > params.areaRadius) return false
         if (params.areaIgnoreUnitsCloserThan >= 0f && effDist < params.areaIgnoreUnitsCloserThan) return false
@@ -607,24 +849,93 @@ object ProjectileStepper {
 }
 
 // ---------------------------------------------------------------------------
-// 单位武器状态（血量 / 残骸）
+// 单位武器状态（血量 / 护盾 / 护甲 / 残骸）
 // ---------------------------------------------------------------------------
 
 /**
- * 单位武器侧运行状态：炮塔列表 + 血量 + 死亡/残骸标记。
+ * 单位武器侧运行状态：炮塔列表 + 血量 + 护盾 + 护甲 + 死亡/残骸标记。
  * 残骸语义：hp ≤ 0 → dead=true 且 wreckReady=true；视觉层随后换 `image_wreak`，本模拟器不持有图片。
+ *
+ * 伤害结算顺序（对齐源码）：
+ * 1. 护甲抵扣（`CustomUnit.applyDamage`，CustomUnit.java:4362-4374）：armour - armourIgnore，保底 armourMinDamageToKeep；
+ * 2. 护盾吸收（`BaseUnit.applyDamage`，BaseUnit.java:1611-1624）：护盾先按 shieldDamageMultiplier 承伤，
+ *    溢出部分按 shieldDeflectionMultiplier 衰减后交给血量；
+ * 3. 血量扣除（BaseUnit.java:1625-1637）：剩余伤害乘 hullDamageMultiplier 后扣 currentHealth。
+ *
+ * 未复刻：源码护盾仅在 `energy == 0` 时吸收（BaseUnit.java:1611），本模拟器无能量模型，shield>0 即吸收；
+ * 源码护甲/护盾/血量的类型倍率走 `DamageRegistry`（mod 注册表，不在本次逆向树内），此处暴露的是模板直连字段。
  */
 data class WeaponUnitState(
     val turrets: List<TurretState>,
     var hp: Float,
     var dead: Boolean = false,
-    var wreckReady: Boolean = false
+    var wreckReady: Boolean = false,
+    var maxShield: Float = 0f,
+    var shield: Float = 0f,
+    var armour: Float = 0f,
+    var armourMinDamageToKeep: Float = 1f
 ) {
-    /** 承受伤害，返回本次实际扣除的血量；血量耗尽时标记死亡并生成残骸。 */
-    fun applyDamage(amount: Float): Float {
+    /** 承受伤害（旧重载，无类型/护甲上下文），返回本次实际扣除的血量。 */
+    fun applyDamage(amount: Float): Float = applyDamage(
+        amount = amount,
+        damageType = null,
+        armourIgnore = 0f,
+        buildingMult = 1f,
+        airMult = 1f,
+        shieldMult = 1f,
+        shieldDeflectMult = 1f,
+        hullMult = 1f
+    )
+
+    /**
+     * 承受伤害（带类型/护甲上下文）。
+     *
+     * @param damageType 预留伤害类型标识；本次逆向树内无伤害类型枚举（类型倍率在 DamageRegistry，未随附），保留参数供上层扩展。
+     * @param armourIgnore 穿甲值（投射物 armourIgnore，Projectile.java:151；CustomUnit.java:1508）。
+     * @param buildingMult / airMult 建筑/飞行伤害倍率（Projectile.java:324-329）。
+     * @param shieldMult 护盾承伤倍率（Projectile.java:145,1612）。
+     * @param shieldDeflectMult 护盾溢出/衰减倍率（Projectile.java:147,1614,1622）。
+     * @param hullMult 血量(船体)倍率（Projectile.java:149,1626）。
+     * @return 本次实际扣除的血量；护盾吸收部分不计入返回值（对齐旧重载语义）。
+     */
+    fun applyDamage(
+        amount: Float,
+        damageType: String? = null,
+        armourIgnore: Float = 0f,
+        buildingMult: Float = 1f,
+        airMult: Float = 1f,
+        shieldMult: Float = 1f,
+        shieldDeflectMult: Float = 1f,
+        hullMult: Float = 1f
+    ): Float {
         if (dead || amount <= 0f) return 0f
-    // 源码血量扣除在 BaseUnit.applyDamage（含护甲/护盾），本模拟器只做裸生命值扣减。
-        val applied = amount.coerceAtMost(hp)
+
+        var f = amount * buildingMult * airMult
+        if (f <= 0f) return 0f
+
+        // 护甲抵扣（CustomUnit.java:4362-4374）
+        if (armour > 0f && f > armourMinDamageToKeep) {
+            val armourEffective = (armour - armourIgnore).coerceAtLeast(0f)
+            f -= armourEffective
+            if (f < armourMinDamageToKeep) f = armourMinDamageToKeep
+        }
+
+        // 护盾先吸收（BaseUnit.java:1611-1624）
+        if (shield > 0f) {
+            val shieldHit = f * shieldMult
+            if (shield < shieldHit) {
+                f -= shield * shieldDeflectMult
+                shield = 0f
+            } else {
+                shield -= shieldHit
+                f -= f * shieldDeflectMult
+            }
+            if (f < 0f) f = 0f
+        }
+
+        // 扣血（BaseUnit.java:1625-1637）
+        val hull = f * hullMult
+        val applied = hull.coerceAtMost(hp)
         hp -= applied
         if (hp <= 0f) {
             hp = 0f

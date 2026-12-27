@@ -4,10 +4,11 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertNotNull
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 线路 C 测试：武器 / 炮塔 / 投射物 / 命中 / 残骸。
+ * 线路 W 测试：武器 / 炮塔 / 投射物 / 命中 / 伤害 / 瞄准 / 残骸。
  * 基线数值取自原版 `D:\ALSO2004\Rusted Warfare\assets\units\tanks\tank.ini`：
  * maxAttackRange 130、shootDelay 75、turretTurnSpeed 4、turretSize 20、
  * projectile directDamage 25 / life 60 / speed 5。
@@ -133,7 +134,7 @@ class EngineWeaponTest {
     }
 
     // ------------------------------------------------------------------
-    // 3. 投射物寿命：life 60 tick、speed 5，走完寿命后消失
+    // 3. 投射物寿命：life 60 tick、 speed 5，走完寿命后消失
     // ------------------------------------------------------------------
 
     @Test
@@ -298,5 +299,292 @@ class EngineWeaponTest {
         val state = TurretState(angleDeg = 0f)
         val shot = weapon.fire(state, weapon.params.turrets[0], 0f, 0f, 0f, 50f, 0f, "self", 0)
         assertEquals(null, shot)
+    }
+
+    // ==================================================================
+    // 线路 W 新增：延迟启动 / 瞬发 / 扫掠命中 / 半径系数 / 护盾 / 护甲 / 阵营 / 瞄准校验
+    // ==================================================================
+
+    // ------------------------------------------------------------------
+    // 9. 延迟启动：倒计时期间不移动/不转向/不扣寿命，结束后才开始飞行
+    //    依据：Projectile.java:787-792（initialDelay>0 时递减并提前 return）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `delayed start waits before moving and draining life`() {
+        val params = tankProjectile(speed = 5f, life = 60).copy(delayedStartTimer = 3f)
+        val p = WeaponProjectile(
+            id = 0, ownerId = "self",
+            x = 0f, y = 0f, vx = 5f, vy = 0f,
+            lifeTicks = 60f, traveled = 0f,
+            params = params, targetId = null,
+            sourceX = 0f, sourceY = 0f,
+            rotationDeg = 0f, targetX = 0f, targetY = 0f,
+            delayTimer = 3f
+        )
+
+        // 前 2 tick：延迟中，位置不动
+        repeat(2) {
+            val r = ProjectileStepper.stepProjectile(p, dt = 1f, targets = emptyList())
+            assertTrue(r.delayedActive, "应仍在延迟启动中")
+            assertEquals(0f, p.x, 0.001f)
+            assertEquals(0f, p.y, 0.001f)
+        }
+        // 第 3 tick：倒计时结束，本 tick 开始移动
+        val r3 = ProjectileStepper.stepProjectile(p, dt = 1f, targets = emptyList())
+        assertFalse(r3.delayedActive)
+        assertEquals(5f, p.x, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 10. 瞬发：不位移，直接命中活动目标，首 tick 即结算
+    //     依据：Projectile.java:948, 1086-1089, 1133-1143
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `instant projectile hits target without moving`() {
+        val params = tankProjectile(directDamage = 25f, speed = 5f).copy(instant = true)
+        val p = WeaponProjectile(
+            id = 1, ownerId = "self",
+            x = 0f, y = 0f, vx = 5f, vy = 0f,
+            lifeTicks = 60f, traveled = 0f,
+            params = params, targetId = "t",
+            sourceX = 0f, sourceY = 0f,
+            rotationDeg = 0f, targetX = 5f, targetY = 0f
+        )
+        val target = TargetCandidate("t", 5f, 0f, team = 1, radius = 6f, hp = 25f)
+
+        val result = ProjectileStepper.stepProjectile(p, dt = 1f, targets = listOf(target))
+        assertNotNull(result.directHit)
+        assertEquals("t", result.directHit!!.id)
+        assertEquals(25f, result.directDamage, 0.001f)
+        assertEquals(0f, p.x, 0.001f, "瞬发不应位移")
+        assertEquals(0f, p.y, 0.001f)
+        assertTrue(p.dead)
+    }
+
+    // ------------------------------------------------------------------
+    // 11. 扫掠命中：高速投射物单 tick 穿透点位置，但线段穿过目标圆仍命中
+    //     （源码本身为点判定 Projectile.java:1082；线段扫掠为本模拟器防穿透增强）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `swept hit prevents fast projectile passing through target`() {
+        val params = ProjectileParams(index = 1, directDamage = 10f, speed = 30f, lifeTicks = 60)
+        val p = WeaponProjectile(
+            id = 3, ownerId = "self",
+            x = 0f, y = 0f, vx = 30f, vy = 0f,
+            lifeTicks = 60f, traveled = 0f,
+            params = params, targetId = "t",
+            sourceX = 0f, sourceY = 0f,
+            rotationDeg = 0f, targetX = 10f, targetY = 0f
+        )
+        // 目标半径 6；端点 (30,0) 距目标 20（点判定会漏），线段 0→30 穿过圆心
+        val target = TargetCandidate("t", 10f, 0f, team = 1, radius = 6f, hp = 30f)
+
+        val result = ProjectileStepper.stepProjectile(p, dt = 1f, targets = listOf(target))
+        assertNotNull(result.directHit, "扫掠命中应拦截高速投射物")
+        assertEquals("t", result.directHit!!.id)
+    }
+
+    // ------------------------------------------------------------------
+    // 12. 命中半径系数：建筑 0.8r（最小 6）；带盾 1.1r；普通 6
+    //     依据：Projectile.java:1068-1077
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `building hit radius is 0_8r with minimum 6`() {
+        // 建筑 r=10 → R=max(6, 0.8*10)=8；目标在 14：超出 R=8，未命中
+        val buildingFar = TargetCandidate("b1", 14f, 0f, team = 1, radius = 10f, isBuilding = true, hp = 30f)
+        val pFar = stationaryProjectile(target = buildingFar)
+        assertNull(ProjectileStepper.stepProjectile(pFar, 1f, listOf(buildingFar)).directHit)
+
+        // 建筑 r=5 → R=max(6, 0.8*5)=6（最小半径 6）；目标在 5.5：命中
+        val buildingSmall = TargetCandidate("b2", 5.5f, 0f, team = 1, radius = 5f, isBuilding = true, hp = 30f)
+        val pSmall = stationaryProjectile(target = buildingSmall)
+        assertNotNull(ProjectileStepper.stepProjectile(pSmall, 1f, listOf(buildingSmall)).directHit)
+    }
+
+    @Test
+    fun `plain unit hit radius is 6 fixed`() {
+        // 普通单位 r=10 → R=6（固定，不加目标 radius）；目标在 7：未命中
+        val plain = TargetCandidate("p", 7f, 0f, team = 1, radius = 10f, hp = 30f)
+        val p = stationaryProjectile(target = plain)
+        assertNull(ProjectileStepper.stepProjectile(p, 1f, listOf(plain)).directHit)
+
+        // 目标在 5：命中
+        val plainClose = TargetCandidate("p2", 5f, 0f, team = 1, radius = 10f, hp = 30f)
+        val pClose = stationaryProjectile(target = plainClose)
+        assertNotNull(ProjectileStepper.stepProjectile(pClose, 1f, listOf(plainClose)).directHit)
+    }
+
+    @Test
+    fun `shielded unit hit radius is 1_1r`() {
+        // 带盾 r=10 → R=1.1*10=11；目标在 10.5：命中
+        val shieldedNear = TargetCandidate("s1", 10.5f, 0f, team = 1, radius = 10f, hasShield = true, hp = 30f)
+        val pNear = stationaryProjectile(target = shieldedNear)
+        assertNotNull(ProjectileStepper.stepProjectile(pNear, 1f, listOf(shieldedNear)).directHit)
+
+        // 目标在 11.5：超出 R=11，未命中
+        val shieldedFar = TargetCandidate("s2", 11.5f, 0f, team = 1, radius = 10f, hasShield = true, hp = 30f)
+        val pFar = stationaryProjectile(target = shieldedFar)
+        assertNull(ProjectileStepper.stepProjectile(pFar, 1f, listOf(shieldedFar)).directHit)
+    }
+
+    // ------------------------------------------------------------------
+    // 13. 护盾吸收：护盾先承伤，溢出部分才扣血；护盾耗尽后全额扣血
+    //     依据：BaseUnit.java:1611-1624
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `shield absorbs damage before hull`() {
+        val unit = WeaponUnitState(turrets = emptyList(), hp = 25f, maxShield = 10f, shield = 10f)
+
+        val applied1 = unit.applyDamage(15f)
+        assertEquals(0f, unit.shield, 0.001f, "15 伤害应先吃光 10 护盾")
+        assertEquals(20f, unit.hp, 0.001f, "溢出 5 点扣血")
+        assertEquals(5f, applied1, 0.001f, "返回值为实际扣血量")
+
+        val applied2 = unit.applyDamage(15f)
+        assertEquals(5f, unit.hp, 0.001f)
+        assertEquals(15f, applied2, 0.001f)
+    }
+
+    @Test
+    fun `armor subtracts armor minus armourIgnore, floor at min keep`() {
+        // 护甲 5、穿甲 0、保底 1：10 伤害 → 抵扣 5，扣血 5
+        val armored = WeaponUnitState(
+            turrets = emptyList(), hp = 30f,
+            armour = 5f, armourMinDamageToKeep = 1f
+        )
+        armored.applyDamage(10f)
+        assertEquals(25f, armored.hp, 0.001f)
+
+        // 穿甲 5：抵扣 0，全额扣血
+        val pierced = WeaponUnitState(
+            turrets = emptyList(), hp = 30f,
+            armour = 5f, armourMinDamageToKeep = 1f
+        )
+        pierced.applyDamage(10f, armourIgnore = 5f)
+        assertEquals(20f, pierced.hp, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 14. 建筑/飞行伤害倍率：直接命中伤害按类别倍率相乘
+    //     依据：Projectile.java:324-329, 1504-1507
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `building damage multiplier applies to direct hit`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 25f, speed = 5f, lifeTicks = 60,
+            damageToBuildings = 0.5f
+        )
+        val p = WeaponProjectile(
+            id = 4, ownerId = "self",
+            x = 0f, y = 0f, vx = 5f, vy = 0f,
+            lifeTicks = 60f, traveled = 0f,
+            params = params, targetId = "b",
+            sourceX = 0f, sourceY = 0f,
+            rotationDeg = 0f, targetX = 10f, targetY = 0f
+        )
+        val building = TargetCandidate("b", 10f, 0f, team = 1, radius = 6f, isBuilding = true, hp = 30f)
+        val result = ProjectileStepper.stepProjectile(p, 1f, listOf(building))
+        assertNotNull(result.directHit)
+        assertEquals(12.5f, result.directDamage, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 15. 敌我判定可配置：自定义谓词下不同阵营也不算敌人
+    //     依据：PlayerTeam.isEnemyTeam（PlayerTeam.java:1328-1330）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `enemy predicate is configurable`() {
+        val neutral = WeaponSystem(tankWeapon().params, isEnemy = { _, _ -> false })
+        val enemy = TargetCandidate("e", 50f, 0f, team = 1, hp = 30f)
+        assertNull(neutral.pickTarget(0f, 0f, selfTeam = 0, candidates = listOf(enemy)))
+
+        // 默认谓词 a != b 仍为旧行为
+        val default = tankWeapon()
+        assertNotNull(default.pickTarget(0f, 0f, selfTeam = 0, candidates = listOf(enemy)))
+    }
+
+    // ------------------------------------------------------------------
+    // 16. 瞄准校验：夹角超限不开火；距离窗超限不开火；手动 fire 走同一入口不绕过
+    //     依据：OrderableUnit.java:3230,3242；CustomUnit.java:1313-1339
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `check aim fails when turret angle outside max angle`() {
+        val weapon = tankWeapon()
+        val turret = weapon.params.turrets[0].copy(canAttackMaxAngle = 5f)
+        val state = TurretState(angleDeg = 0f)
+        // 目标位于 90° 方向，炮塔朝向 0°，夹角 90 > 5
+        val target = TargetCandidate("t", 0f, 90f, team = 1, radius = 6f, hp = 30f)
+
+        val check = weapon.checkAim(state, turret, 0f, 0f, 0f, target.x, target.y)
+        assertFalse(check.ok)
+        assertFalse(weapon.canFireAt(state, turret, 0f, 0f, 0f, 0, target))
+
+        // 手动 fire 传入 aimTarget 时同样被拦截，返回 null（不绕过瞄准）
+        val shot = weapon.fire(
+            state, turret, 0f, 0f, 0f, target.x, target.y,
+            ownerId = "self", tick = 0, aimTarget = target, ownerTeam = 0
+        )
+        assertNull(shot)
+    }
+
+    @Test
+    fun `check aim passes when aligned and in range`() {
+        val weapon = tankWeapon()
+        val turret = weapon.params.turrets[0].copy(canAttackMaxAngle = 5f)
+        val state = TurretState(angleDeg = 0f)
+        val target = TargetCandidate("t", 50f, 0f, team = 1, radius = 6f, hp = 30f)
+
+        val check = weapon.checkAim(state, turret, 0f, 0f, 0f, target.x, target.y)
+        assertTrue(check.ok)
+        assertTrue(weapon.canFireAt(state, turret, 0f, 0f, 0f, 0, target))
+
+        val shot = weapon.fire(
+            state, turret, 0f, 0f, 0f, target.x, target.y,
+            ownerId = "self", tick = 0, aimTarget = target, ownerTeam = 0
+        )
+        assertNotNull(shot)
+    }
+
+    @Test
+    fun `limiting range and min range gate aim`() {
+        val weapon = tankWeapon()
+
+        val farTarget = TargetCandidate("far", 150f, 0f, team = 1, radius = 6f, hp = 30f)
+        val rangeTurret = weapon.params.turrets[0].copy(limitingRange = 100f)
+        val rangeState = TurretState(angleDeg = 0f)
+        assertFalse(weapon.checkAim(rangeState, rangeTurret, 0f, 0f, 0f, farTarget.x, farTarget.y).ok)
+
+        val closeTarget = TargetCandidate("close", 5f, 0f, team = 1, radius = 6f, hp = 30f)
+        val minTurret = weapon.params.turrets[0].copy(limitingMinRange = 10f)
+        val minState = TurretState(angleDeg = 0f)
+        assertFalse(weapon.checkAim(minState, minTurret, 0f, 0f, 0f, closeTarget.x, closeTarget.y).ok)
+    }
+
+    // ------------------------------------------------------------------
+    // 辅助：静止在原点的投射物（速度 0，单 tick 不位移）。
+    // 命中判定按源码点判定（Projectile.java:1082）：以投射物当前位置（原点）到目标圆心的距离
+    // 与 hitRadius 比较；用于验证半径系数（普通 6 / 建筑 max(6,0.8r) / 带盾 1.1r）。
+    // 注意：半径系数用例不能让投射物沿 +X 一次越过目标——扫掠线段穿过圆心会使最近距离为 0，
+    // 半径无法约束纵向距离（见下方 fastProjectile 扫掠用例）。
+    // ------------------------------------------------------------------
+
+    private fun stationaryProjectile(target: TargetCandidate): WeaponProjectile {
+        val params = ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60)
+        return WeaponProjectile(
+            id = 99, ownerId = "self",
+            x = 0f, y = 0f, vx = 0f, vy = 0f,
+            lifeTicks = 60f, traveled = 0f,
+            params = params, targetId = target.id,
+            sourceX = 0f, sourceY = 0f,
+            rotationDeg = 0f, targetX = target.x, targetY = target.y
+        )
     }
 }

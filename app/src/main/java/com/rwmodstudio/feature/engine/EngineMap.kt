@@ -86,7 +86,23 @@ data class MapTileRef(
     val row: Int,
 )
 
-/** 一层 tile 数据；tiles 为行-major（row * width + col）的 gid 数组。 */
+/**
+ * Tiled gid 解析结果（对齐 MapLayer.parseTileDataStream 477-485 行）。
+ * 位语义（Tiled 规范）：
+ *  - 0x80000000 对角线翻转（swap x/y）
+ *  - 0x40000000 水平翻转（flipX）
+ *  - 0x20000000 垂直翻转（flipY）
+ *  - 低 29 位（0x1FFFFFFF）为清洗后 gid（cleanGid），用于 tileset 匹配。
+ */
+data class GidInfo(
+    val rawGid: Int,
+    val cleanGid: Int,
+    val flipX: Boolean,
+    val flipY: Boolean,
+    val flipDiagonal: Boolean,
+)
+
+/** 一层 tile 数据；tiles 为行-major（row * width + col）的清洗后 gid 数组；rawTiles 保留原始 gid（含翻转位）。 */
 data class MapLayerData(
     val name: String,
     val width: Int,
@@ -96,6 +112,8 @@ data class MapLayerData(
     val isItemsLayer: Boolean,
     val isUnitsLayer: Boolean,
     val isSetLayer: Boolean,
+    /** 原始 gid（含翻转位）；空数组表示与 tiles 一致（旧数据兼容）。 */
+    val rawTiles: IntArray = IntArray(0),
 )
 
 /** 单位出生点（来自 Units 层 tile 属性或 objectgroup 单位对象）。 */
@@ -111,7 +129,7 @@ data class MapUnitSpawn(
     val worldY: Float,
 )
 
-/** objectgroup 中的普通对象（Triggers / map_info / team_info 等）。 */
+/** objectgroup 中的普通对象（Triggers / map_info / team_info 等匿名结构，向后兼容保留）。 */
 data class MapObject(
     val name: String,
     val type: String?,
@@ -121,6 +139,41 @@ data class MapObject(
     val height: Float,
     val props: Map<String, String>,
 )
+
+/**
+ * 对象类别（对齐 MissionEngine/TileMap 对 objectgroup 对象的分类，MissionEngine.java:419-439 / 320-396）。
+ * - MAP_INFO：name="map_info"，地图类型/雾/胜利条件/introText 等。
+ * - TEAM_INFO：type="team_info"，队伍编号/初始资金/AI 等。
+ * - UNIT：properties 含 unit/customUnit（单位出生点）。
+ * - TRIGGER：其余触发器/标记对象（point、camera_pan、camera_start、attack_point、objective、rotate、fall、set_team 等）。
+ * - OTHER：无法归类。
+ */
+enum class MapObjectKind { MAP_INFO, TEAM_INFO, UNIT, TRIGGER, OTHER }
+
+/**
+ * 有类型的地图对象（对齐 MapObject.java 字段：name/normalizedName/type/x/y/width/height/rotation/properties/gid）。
+ * 坐标为 TMX 原始像素坐标（源码 MapObject.java:101-111）；不执行触发器脚本，仅加载与暴露结构。
+ */
+data class MapObjectInfo(
+    val index: Int,
+    val name: String,
+    val normalizedName: String,
+    val type: String?,
+    val layerName: String,
+    val x: Float,
+    val y: Float,
+    val width: Float,
+    val height: Float,
+    val rotation: Float,
+    val properties: Map<String, String>,
+    /** 对象自带 gid（Tiled tile 对象）；无 gid 为 -1。 */
+    val gid: Int,
+    val kind: MapObjectKind,
+) {
+    /** 大小写不敏感取属性。 */
+    fun prop(key: String): String? =
+        properties[key] ?: properties.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+}
 
 /** 寻路途经点（世界坐标，像素）。 */
 data class EnginePoint(val x: Float, val y: Float)
@@ -146,6 +199,8 @@ class EngineMap(
     val layers: List<MapLayerData>,
     val units: List<MapUnitSpawn>,
     val objects: List<MapObject>,
+    /** 有类型的对象（map_info / team_info / trigger / unit），对齐源码 MapObject 字段。 */
+    val objectInfos: List<MapObjectInfo> = emptyList(),
     val mapDir: File?,
     val tilesetDir: File?,
 ) {
@@ -153,14 +208,34 @@ class EngineMap(
     val itemsLayer: MapLayerData? = layers.firstOrNull { it.isItemsLayer }
     val unitsLayer: MapLayerData? = layers.firstOrNull { it.isUnitsLayer }
 
+    /** name="map_info" 对象（MissionEngine.java:325）。 */
+    val mapInfo: MapObjectInfo? get() = objectInfos.firstOrNull { it.kind == MapObjectKind.MAP_INFO }
+
+    /** type="team_info" 对象列表（MissionEngine.java:420）。 */
+    val teamInfos: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.TEAM_INFO }
+
+    /** 触发器/标记对象（不含 map_info/team_info/单位出生点）。 */
+    val triggers: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.TRIGGER }
+
+    /** 大小写不敏感按名称查找对象（对齐 MapObjectLayer.findObjectByName 32-40）。 */
+    fun findObject(name: String): MapObjectInfo? =
+        objectInfos.firstOrNull { it.name.equals(name, ignoreCase = true) }
+
     /** tileset 顺序即 tmx 文件顺序；lastGid = 下一 tileset.firstGid - 1，末尾为 Int.MAX_VALUE（对齐 Tileset.lastGid）。 */
     private val lastGids: IntArray = IntArray(tilesets.size) { i ->
         if (i + 1 < tilesets.size) tilesets[i + 1].firstGid - 1 else Int.MAX_VALUE
     }
 
+    /**
+     * 按 movementType 惰性缓存的 clearance 图（对齐 PathCostMap.buildClearanceCost / calculateClearanceAt）。
+     * 值 = 到最近硬阻挡格（或地图边界）的 Chebyshev 格距，阻挡格为 0，普通格上限 4。
+     * 软阻挡（movementBlockLevel=40，small-rock）不计入阻挡（源码 PathCostMap.d/e 仅 == -1 才算阻挡，PathCostMap.java:93-98/210-235）。
+     */
+    private val clearanceCache = HashMap<String, IntArray>()
+
     fun inBounds(col: Int, row: Int): Boolean = col >= 0 && row >= 0 && col < widthTiles && row < heightTiles
 
-    /** gid 解析到 tileset 下标与 localId；gid==0 或未命中返回 null。 */
+    /** gid 解析到 tileset 下标与 localId；gid==0 或未命中返回 null。入参应为清洗后 gid（低 29 位）。 */
     fun resolveGid(gid: Int): Pair<Int, Int>? {
         if (gid == 0) return null
         for (i in tilesets.indices) {
@@ -170,6 +245,29 @@ class EngineMap(
         }
         return null
     }
+
+    /** 从原始 gid（含翻转位）提取翻转标志与清洗后 gid（MapLayer.java:482-485）。 */
+    fun resolveGidInfo(rawGid: Int): GidInfo? {
+        if (rawGid == 0) return null
+        val flipDiagonal = (rawGid and Int.MIN_VALUE) != 0
+        val flipX = (rawGid and 0x40000000) != 0
+        val flipY = (rawGid and 0x20000000) != 0
+        val clean = rawGid and 0x1FFFFFFF
+        if (clean == 0) return null
+        return GidInfo(rawGid, clean, flipX, flipY, flipDiagonal)
+    }
+
+    /** 某格原始 gid（含翻转位）；无图层/出界返回 0。 */
+    fun rawGidAt(layer: MapLayerData?, col: Int, row: Int): Int {
+        if (layer == null || !inBounds(col, row)) return 0
+        val idx = row * layer.width + col
+        if (layer.rawTiles.isNotEmpty() && idx in layer.rawTiles.indices) return layer.rawTiles[idx]
+        return layer.tiles.getOrElse(idx) { 0 }
+    }
+
+    /** 某格 gid 解析信息（含翻转标志）；无 tileset 命中返回 null。 */
+    fun gidInfoAt(layer: MapLayerData?, col: Int, row: Int): GidInfo? =
+        resolveGidInfo(rawGidAt(layer, col, row))
 
     private fun layerGid(layer: MapLayerData?, col: Int, row: Int): Int {
         if (layer == null || !inBounds(col, row)) return 0
@@ -221,6 +319,22 @@ class EngineMap(
         return isTilePassable(col, row, movementType.uppercase(), radius)
     }
 
+    /** 圆形 footprint 通行判定（契约别名）：中心格地形可通行且 clearance 满足半径外延。语义同 isPassableAt。 */
+    fun isCirclePassable(worldX: Float, worldY: Float, movementType: String, radius: Float): Boolean =
+        isPassableAt(worldX, worldY, movementType, radius)
+
+    /**
+     * clearance 图查询（对齐 PathEngine.getClearanceAt，PathEngine.java:140-151）。
+     * 出界返回 -1；AIR 恒返回 4；普通格返回到最近硬阻挡/边界的 Chebyshev 格距（上限 4）。
+     */
+    fun clearanceAt(col: Int, row: Int, movementType: String = "LAND"): Int {
+        if (!inBounds(col, row)) return -1
+        val type = movementType.uppercase()
+        if (type == "AIR") return 4
+        val map = clearanceMapFor(type)
+        return map[row * widthTiles + col]
+    }
+
     private fun isTilePassable(col: Int, row: Int, type: String, radius: Float): Boolean {
         if (!inBounds(col, row)) return false
         if (type == "AIR") return true
@@ -230,26 +344,81 @@ class EngineMap(
         val override = overridePropsAt(col, row)
         if (terrainBlocked(type, ground, override)) return false
 
-        // 半径简化检查：要求半径覆盖到的 Chebyshev 环内格子均可通行。
-        // 原版使用 clearance 图（Chebyshev 到阻挡格的距离，PathCostMap.buildClearanceCost），
-        // 这里按半径换算成格数做保守检查；大单位的精细 clearance 由总控运动层结合 footprint 处理。
+        // 半径 clearance 判定（对齐源码 clearance 图，而非旧版 Chebyshev 环扫描）：
+        // 源码运行时位移阻挡只查目标格（OrderableUnit.applyPositionChange 992 行），
+        // clearance 图用于寻路/目标点可到达性判定（PathfindingUtils.findPathObstacle 45 行）。
+        // 这里按像素半径换算成格距（Chebyshev 口径与 clearance 图一致），要求中心格 clearance 达标。
         if (radius > 0f) {
-            val ring = kotlin.math.ceil(radius / minOf(tileWidth, tileHeight).toFloat()).toInt()
-            if (ring > 0) {
-                for (dc in -ring..ring) {
-                    for (dr in -ring..ring) {
-                        if (dc == 0 && dr == 0) continue
-                        val nc = col + dc
-                        val nr = row + dr
-                        if (!inBounds(nc, nr)) return false
-                        val p = groundPropsAt(nc, nr) ?: TileProps()
-                        val o = overridePropsAt(nc, nr)
-                        if (terrainBlocked(type, p, o)) return false
+            val tileRadius = kotlin.math.ceil(radius / minOf(tileWidth, tileHeight).toFloat()).toInt()
+            if (tileRadius > 0 && clearanceAt(col, row, type) < tileRadius) return false
+        }
+        return true
+    }
+
+    /** 该格是否为硬阻挡（clearance 图用）：仅地形硬阻挡；软阻挡 40 不算（PathCostMap.buildTerrainCost 366-372）。 */
+    private fun isHardBlockedTile(col: Int, row: Int, type: String): Boolean {
+        if (!inBounds(col, row)) return true
+        if (type == "AIR" || type == "NONE") return false
+        val ground = groundPropsAt(col, row) ?: TileProps()
+        val override = overridePropsAt(col, row)
+        return terrainBlocked(type, ground, override)
+    }
+
+    /** 惰性构建 clearance 图（8 邻域 Chebyshev 多源 BFS，上限 4；边界按阻挡处理，PathCostMap.java:106-120/208-236）。 */
+    private fun clearanceMapFor(type: String): IntArray {
+        clearanceCache[type]?.let { return it }
+        val n = widthTiles * heightTiles
+        val blocked = BooleanArray(n)
+        for (row in 0 until heightTiles) {
+            for (col in 0 until widthTiles) {
+                blocked[row * widthTiles + col] = isHardBlockedTile(col, row, type)
+            }
+        }
+        val clear = IntArray(n) { i -> if (blocked[i]) 0 else 4 }
+        val queue = ArrayDeque<Int>()
+        for (i in 0 until n) if (blocked[i]) queue.add(i)
+        val dirs = arrayOf(-1, 0, 1)
+        while (queue.isNotEmpty()) {
+            val cur = queue.removeFirst()
+            val c = cur % widthTiles
+            val r = cur / widthTiles
+            val nd = clear[cur] + 1
+            for (dc in dirs) {
+                for (dr in dirs) {
+                    if (dc == 0 && dr == 0) continue
+                    val nc = c + dc
+                    val nr = r + dr
+                    if (!inBounds(nc, nr)) continue
+                    val ni = nr * widthTiles + nc
+                    if (blocked[ni]) continue
+                    if (nd < clear[ni]) {
+                        clear[ni] = nd
+                        queue.add(ni)
                     }
                 }
             }
         }
-        return true
+        // 地图外按阻挡处理（PathCostMap.java:113-120 在 -1 / w+1 处 fillClearanceAround；
+        // 出界格距 = col+1 / row+1 / w-col / h-row，对齐 calculateClearanceAt 217-233 的出界判定）。
+        for (row in 0 until heightTiles) {
+            for (col in 0 until widthTiles) {
+                val boundaryDist = minOf(col + 1, row + 1, widthTiles - col, heightTiles - row)
+                val i = row * widthTiles + col
+                if (boundaryDist < clear[i]) clear[i] = boundaryDist
+            }
+        }
+        clearanceCache[type] = clear
+        return clear
+    }
+
+    /** 软阻挡通行代价（0 或 small-rock=40）；硬阻挡返回 -1（PathCostMap.buildTerrainCost 366-372）。 */
+    private fun tileCost(type: String, col: Int, row: Int): Float {
+        if (!inBounds(col, row)) return -1f
+        val ground = groundPropsAt(col, row) ?: TileProps()
+        val override = overridePropsAt(col, row)
+        var cost = ground.movementBlockLevel.coerceAtLeast(0)
+        if (override != null) cost += override.movementBlockLevel.coerceAtLeast(0)
+        return cost.toFloat()
     }
 
     /** 纯地形阻挡规则（对齐 PathCostMap.buildTerrainCost 336-372 行）。 */
@@ -363,7 +532,9 @@ class EngineMap(
                     if (!isTilePassable(cur.col, nr, type, radius) || !isTilePassable(nc, cur.row, type, radius)) continue
                 }
                 if (!isTilePassable(nc, nr, type, radius)) continue
-                val stepCost = if (diagonal) 14f else 10f
+                // 地形代价（对齐 PathEngine.getTileCost 125-137 / PathSolver.getTileScore）：
+                // 软阻挡等级（small-rock=40）增加通行代价，不硬挡；硬阻挡已在上面拦截。
+                val stepCost = (if (diagonal) 14f else 10f) + tileCost(type, nc, nr)
                 val ng = curG + stepCost
                 val nKey = key(nc, nr)
                 if (ng < (gScore[nKey] ?: Float.MAX_VALUE)) {
@@ -473,41 +644,46 @@ object EngineMapLoader {
             }
         }
 
-        // 3) objectgroups
+        // 3) objectgroups（对齐 TileMap 1135-1140 / MapObjectLayer 44-68）
         val objects = ArrayList<MapObject>()
+        val objectInfos = ArrayList<MapObjectInfo>()
         val objGroupEls = mapEl.getElementsByTagName("objectgroup")
         for (i in 0 until objGroupEls.length) {
             val groupEl = objGroupEls.item(i) as Element
+            val layerName = groupEl.getAttribute("name")
             val objEls = groupEl.getElementsByTagName("object")
             for (j in 0 until objEls.length) {
-                objects.add(parseObject(objEls.item(j) as Element))
-            }
-        }
-        // objectgroup 里的单位对象（带 unit/customUnit + team）也记入出生列表。
-        for (obj in objects) {
-            val unit = obj.props["unit"]
-            val custom = obj.props["customUnit"]
-            if (unit != null || custom != null) {
-                val team = parseTeam(obj.props["team"])
-                if (team == TeamMissing) {
-                    warnings.add("单位对象缺少 team: ${obj.name}")
-                    continue
-                }
-                val tileX = (obj.x / tileWidth).toInt()
-                val tileY = (obj.y / tileHeight).toInt()
-                units.add(
-                    MapUnitSpawn(
-                        unitName = unit,
-                        customUnit = custom,
-                        team = team,
-                        type = obj.props["type"],
-                        tileX = tileX,
-                        tileY = tileY,
-                        worldX = obj.x,
-                        worldY = obj.y,
-                    )
+                val info = parseObject(objEls.item(j) as Element, layerName, j)
+                objectInfos.add(info)
+                objects.add(
+                    MapObject(info.name, info.type, info.x, info.y, info.width, info.height, info.properties)
                 )
             }
+        }
+        // objectgroup 里的单位对象（带 unit/customUnit + team）也记入出生列表（MapObject.java:155-225）。
+        for (obj in objectInfos) {
+            val unit = obj.prop("unit")
+            val custom = obj.prop("customUnit")
+            if (unit == null && custom == null) continue
+            val team = parseTeam(obj.prop("team"))
+            if (team == TeamMissing) {
+                warnings.add("单位对象缺少 team: ${obj.name}")
+                continue
+            }
+            val tileX = (obj.x / tileWidth).toInt()
+            val tileY = (obj.y / tileHeight).toInt()
+            units.add(
+                MapUnitSpawn(
+                    unitName = unit,
+                    customUnit = custom,
+                    team = team,
+                    type = obj.prop("type"),
+                    tileX = tileX,
+                    tileY = tileY,
+                    worldX = obj.x,
+                    worldY = obj.y,
+                )
+            )
         }
 
         val map = EngineMap(
@@ -519,6 +695,7 @@ object EngineMapLoader {
             layers = layers,
             units = units,
             objects = objects,
+            objectInfos = objectInfos,
             mapDir = mapDir,
             tilesetDir = tilesetDir,
         )
@@ -642,10 +819,11 @@ object EngineMapLoader {
         val isSet = lower == "set" || lower == "set-disabled" || opacity == 0f
 
         val tiles = IntArray(width * height)
+        val rawTiles = IntArray(width * height)
         val dataEl = layerEl.getElementsByTagName("data").item(0) as? Element
         if (dataEl != null) {
             try {
-                decodeLayerData(dataEl, width, height, tiles)
+                decodeLayerData(dataEl, width, height, tiles, rawTiles)
             } catch (e: Exception) {
                 warnings.add("层 [$name] 数据解码失败: ${e.message}")
             }
@@ -662,11 +840,12 @@ object EngineMapLoader {
             isItemsLayer = isItems,
             isUnitsLayer = isUnits,
             isSetLayer = isSet,
+            rawTiles = rawTiles,
         )
     }
 
     /** 解码层数据：base64(+gzip/zlib/无压缩)、CSV、XML tile 节点（对齐 MapLayer.decodeCompressedBase64Stream）。 */
-    private fun decodeLayerData(dataEl: Element, width: Int, height: Int, tiles: IntArray) {
+    private fun decodeLayerData(dataEl: Element, width: Int, height: Int, tiles: IntArray, rawTiles: IntArray) {
         val encoding = dataEl.getAttribute("encoding").lowercase()
         val compression = dataEl.getAttribute("compression").lowercase()
         val text = dataEl.textContent.trim()
@@ -690,6 +869,7 @@ object EngineMapLoader {
                             ((bytes[o + 2].toInt() and 255) shl 16) or
                             ((bytes[o + 3].toInt() and 255) shl 24)
                     } else 0
+                    rawTiles[i] = gid
                     tiles[i] = gid and 0x1FFFFFFF // 去翻转标志位（MapLayer.parseTileDataStream 485 行）
                 }
             }
@@ -697,7 +877,9 @@ object EngineMapLoader {
                 if (encoding == "csv") {
                     val parts = text.split(",")
                     for (i in tiles.indices) {
-                        tiles[i] = parts.getOrNull(i)?.trim()?.toIntOrNull()?.and(0x1FFFFFFF) ?: 0
+                        val gid = parts.getOrNull(i)?.trim()?.toIntOrNull() ?: 0
+                        rawTiles[i] = gid
+                        tiles[i] = gid and 0x1FFFFFFF
                     }
                 } else {
                     // XML tile 节点：<tile x=".." y=".." gid=".."/>
@@ -706,8 +888,11 @@ object EngineMapLoader {
                         val t = tileEls.item(j) as Element
                         val x = t.intAttr("x", 0)
                         val y = t.intAttr("y", 0)
-                        val gid = t.intAttr("gid", 0).and(0x1FFFFFFF)
-                        if (x in 0 until width && y in 0 until height) tiles[y * width + x] = gid
+                        val gid = t.intAttr("gid", 0)
+                        if (x in 0 until width && y in 0 until height) {
+                            rawTiles[y * width + x] = gid
+                            tiles[y * width + x] = gid and 0x1FFFFFFF
+                        }
                     }
                 }
             }
@@ -763,14 +948,40 @@ object EngineMapLoader {
         return null
     }
 
-    private fun parseObject(objEl: Element): MapObject {
+    /** 解析单个 TMX 对象（对齐 MapObject.java:89-140），并按源码分类为 MapObjectKind。 */
+    private fun parseObject(objEl: Element, layerName: String, index: Int): MapObjectInfo {
         val name = objEl.getAttribute("name")
         val type = objEl.getAttribute("type").ifEmpty { null }
         val x = objEl.floatAttr("x", 0f)
         val y = objEl.floatAttr("y", 0f)
         val width = objEl.floatAttr("width", 0f)
         val height = objEl.floatAttr("height", 0f)
-        return MapObject(name, type, x, y, width, height, parseProperties(objEl))
+        // 源码 103-105 行：rotation 属性读入后减 90°；这里保留原始角度供调用方换算。
+        val rotation = objEl.floatAttr("rotation", 0f)
+        val props = parseProperties(objEl)
+        val gid = if (objEl.hasAttribute("gid")) objEl.intAttr("gid", -1) else -1
+
+        val kind = when {
+            name.equals("map_info", ignoreCase = true) -> MapObjectKind.MAP_INFO
+            type != null && type.equals("team_info", ignoreCase = true) -> MapObjectKind.TEAM_INFO
+            props.containsKey("unit") || props.containsKey("customUnit") -> MapObjectKind.UNIT
+            else -> MapObjectKind.TRIGGER
+        }
+        return MapObjectInfo(
+            index = index,
+            name = name,
+            normalizedName = name.trim().lowercase(),
+            type = type,
+            layerName = layerName,
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            rotation = rotation,
+            properties = props,
+            gid = gid,
+            kind = kind,
+        )
     }
 
     // endregion

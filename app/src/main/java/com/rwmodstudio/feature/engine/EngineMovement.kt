@@ -59,6 +59,14 @@ data class MovementParams(
     val softCollisionOnAll: Int = 0,
     /** 对应 ignoreMoveOrders（CustomUnitConfigParser:1961-1974）；建筑单位为 true。 */
     val ignoreMoveOrders: Boolean = false,
+    /** 攻击移动行为（UnitBehaviorType：normal/strafing/moveaway/bomber），CustomUnitConfigParser:2016-2026。 */
+    val attackMovementType: String = "normal",
+    /** 攻击移动速度倍率（attackMovementSpeed，CustomUnitConfigParser:2030，默认 1.0）。 */
+    val attackMovementSpeed: Float = 1f,
+    /** 环绕/保持距离的散布幅度（attackMovementSpread，CustomUnitConfigParser:2031，默认 1.0）。 */
+    val attackMovementSpread: Float = 1f,
+    /** 软碰撞分组（BaseUnit.updateCollisionGroup 959-973：1 陆地 / 2 水下 / 3 空中 / -1 运输或死亡）。 */
+    val collisionGroup: Int = 1,
 )
 
 /**
@@ -71,6 +79,12 @@ interface MovementWorld {
 
     /** 阻挡等级（0 = 可通行；参照 MapTile movementBlockLevel）。 */
     fun blockLevelAt(x: Float, y: Float): Int
+
+    /** 地形格子宽度（像素），默认 20（原版 tileWorldSizeX）。 */
+    fun tileWidth(): Float = 20f
+
+    /** 地形格子高度（像素），默认 20。 */
+    fun tileHeight(): Float = 20f
 }
 
 /**
@@ -121,6 +135,23 @@ sealed class MoveTarget {
 
     object Stop : MoveTarget()
 }
+
+/**
+ * 软碰撞参与单位（对齐 OrderableUnit.updateAllUnitCollisions 476-535 与 resolveSoftCollisionWithUnit 1080-1241）。
+ *
+ * @param state 单位位置/油门状态
+ * @param params 运动参数（radius/mass/softCollisionOnAll/collisionGroup 等）
+ * @param collisionGroup 软碰撞分组；仅同组单位互相推开（OrderableUnit.java:1085）
+ * @param sameTeam 是否同队；同队才应用 1.7 静止单位质量倍率（1180-1207）
+ * @param isTargetPair 互为攻击目标时不互相推开（OrderableUnit.java:1085 targetUnit 互指）
+ */
+data class SoftCollisionUnit(
+    val state: MovementState,
+    val params: MovementParams,
+    val collisionGroup: Int = params.collisionGroup,
+    val sameTeam: Boolean = true,
+    val isTargetPair: Boolean = false,
+)
 
 /** 角度归一化到 (-180, 180]，对齐 `Utility.rotateTowardsAngle`（Utility.java:358-367）。 */
 fun normalizeAngle(deg: Float): Float {
@@ -395,10 +426,11 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
     }
 
     /**
-     * 墙体阻挡（`applyPositionChange` 978-1049 简化版）。
-     * 原版：目标格阻挡时先尝试两个对角替代格，再用 PathfindingUtils.findBlockingEdgePoint 求边缘点；
-     * 本模型：先整体移动；不可通行则沿 x 轴滑一步、再沿 y 轴滑一步；都不行则原地不动。
-     * 不允许把单位放进不可通行区。
+     * 墙体阻挡（对齐 `OrderableUnit.applyPositionChange` 978-1049 + `PathfindingUtils.findBlockingEdgePoint` 103-148）。
+     * 流程：目标格阻挡时，先按对角移动检查两个正交替代格；两正交格均阻挡则原地不动；
+     * 否则按阻挡矩形与位移线段的相交边求边缘点并钳制到墙边（±0.01 格）。
+     * 未复刻：blockedRecoveryTime/blockedRecoveryMisses 计时（1031-1039）、建筑忽略阻挡分支（1020 z3）、
+     * 运输单位 spawnExitLockTimer（992）。
      */
     private fun applyPositionChange(state: MovementState, stepX: Float, stepY: Float) {
         val worldRef = world
@@ -407,38 +439,237 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             state.y += stepY
             return
         }
-        val nx = state.x + stepX
-        val ny = state.y + stepY
-        if (worldRef.isPassableAt(nx, ny, params.movementType, params.radius)) {
-            state.x = nx
-            state.y = ny
+        val tw = worldRef.tileWidth()
+        val th = worldRef.tileHeight()
+        val fromX = state.x
+        val fromY = state.y
+        var targetX = fromX + stepX
+        var targetY = fromY + stepY
+
+        if (worldRef.isPassableAt(targetX, targetY, params.movementType, params.radius)) {
+            state.x = targetX
+            state.y = targetY
             return
         }
-        // 沿轴滑动（对应 994-1006 的两个替代格尝试）
-        if (worldRef.isPassableAt(nx, state.y, params.movementType, params.radius)) {
-            state.x = nx
-            return
+
+        val cx = (fromX / tw).toInt()
+        val cy = (fromY / th).toInt()
+        val nx = (targetX / tw).toInt()
+        val ny = (targetY / th).toInt()
+
+        if (cx != nx && cy != ny) {
+            // 对角移动：先查两个正交替代格（applyPositionChange 993-1006）
+            val orthoAX = fromX
+            val orthoAY = targetY
+            val orthoBX = targetX
+            val orthoBY = fromY
+            val aBlocked = !worldRef.isPassableAt(orthoAX, orthoAY, params.movementType, params.radius)
+            val bBlocked = !worldRef.isPassableAt(orthoBX, orthoBY, params.movementType, params.radius)
+            if (aBlocked && bBlocked) {
+                return // 两侧都堵：原地不动
+            }
+            if (!aBlocked) {
+                targetX = orthoAX
+                targetY = orthoAY
+            } else {
+                targetX = orthoBX
+                targetY = orthoBY
+            }
         }
-        if (worldRef.isPassableAt(state.x, ny, params.movementType, params.radius)) {
-            state.y = ny
-            return
+
+        // 边缘点钳制（findBlockingEdgePoint）；求不到则保持正交滑动后的坐标，仍不可通行就原地不动。
+        val edge = findBlockingEdgePoint(worldRef, fromX, fromY, targetX, targetY, nx, ny, tw, th)
+        if (edge != null) {
+            targetX = edge.first
+            targetY = edge.second
         }
-        // 完全阻挡：原地不动（原版 blockedRecoveryTime 分支不模拟）
+        if (!worldRef.isPassableAt(targetX, targetY, params.movementType, params.radius)) return
+        state.x = targetX
+        state.y = targetY
+    }
+
+    /**
+     * 端口 `PathfindingUtils.findBlockingEdgePoint`（103-148）：返回阻挡格矩形与位移线段相交边上的钳制点（世界坐标）。
+     * 线段/矩形坐标先换算到格坐标；邻居格阻挡则该边不可作为滑动边（115/119/124/128 行的 z 判定）。
+     */
+    private fun findBlockingEdgePoint(
+        worldRef: MovementWorld,
+        fromX: Float,
+        fromY: Float,
+        toX: Float,
+        toY: Float,
+        tileX: Int,
+        tileY: Int,
+        tw: Float,
+        th: Float,
+    ): Pair<Float, Float>? {
+        val fx = fromX / tw
+        val fy = fromY / th
+        val ex = toX / tw
+        val ey = toY / th
+        // 矩形四边（格坐标）
+        val topA = floatArrayOf(tileX.toFloat(), tileY.toFloat())
+        val topB = floatArrayOf(tileX + 1f, tileY.toFloat())
+        val botA = floatArrayOf(tileX.toFloat(), tileY + 1f)
+        val botB = floatArrayOf(tileX + 1f, tileY + 1f)
+        val leftA = floatArrayOf(tileX.toFloat(), tileY.toFloat())
+        val leftB = floatArrayOf(tileX.toFloat(), tileY + 1f)
+        val rightA = floatArrayOf(tileX + 1f, tileY.toFloat())
+        val rightB = floatArrayOf(tileX + 1f, tileY + 1f)
+
+        fun neighborBlocked(col: Int, row: Int): Boolean {
+            val wx = col * tw + tw / 2f
+            val wy = row * th + th / 2f
+            return !worldRef.isPassableAt(wx, wy, params.movementType, params.radius)
+        }
+
+        var side = -1
+        if (fy < ey) {
+            if (!neighborBlocked(tileX, tileY - 1) && segIntersect(fx, fy, ex, ey, topA[0], topA[1], topB[0], topB[1])) side = 3
+        } else {
+            if (!neighborBlocked(tileX, tileY + 1) && segIntersect(fx, fy, ex, ey, botA[0], botA[1], botB[0], botB[1])) side = 1
+        }
+        if (fx < ex) {
+            if (!neighborBlocked(tileX - 1, tileY) && segIntersect(fx, fy, ex, ey, leftA[0], leftA[1], leftB[0], leftB[1])) side = 2
+        } else {
+            if (!neighborBlocked(tileX + 1, tileY) && segIntersect(fx, fy, ex, ey, rightA[0], rightA[1], rightB[0], rightB[1])) side = 0
+        }
+        if (side == -1) return null
+
+        var cx = ex
+        var cy = ey
+        when (side) {
+            0 -> cx = tileX + 1f + 0.01f
+            2 -> cx = tileX - 0.01f
+            1 -> cy = tileY + 1f + 0.01f
+            3 -> cy = tileY - 0.01f
+        }
+        return cx * tw to cy * th
+    }
+
+    /** 线段 p1-p2 与 p3-p4 是否相交（含共线触边判定，Orient 叉积方向法）。 */
+    private fun segIntersect(
+        p1x: Float, p1y: Float, p2x: Float, p2y: Float,
+        p3x: Float, p3y: Float, p4x: Float, p4y: Float,
+    ): Boolean {
+        fun orient(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Float =
+            (bx - ax) * (cy - ay) - (by - ay) * (cx - ax)
+        val d1 = orient(p3x, p3y, p4x, p4y, p1x, p1y)
+        val d2 = orient(p3x, p3y, p4x, p4y, p2x, p2y)
+        val d3 = orient(p1x, p1y, p2x, p2y, p3x, p3y)
+        val d4 = orient(p1x, p1y, p2x, p2y, p4x, p4y)
+        if ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) {
+            if ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0)) return true
+        }
+        // 共线/端点触边：退化到包围盒包含判定
+        fun onSegment(ax: Float, ay: Float, bx: Float, by: Float, cx: Float, cy: Float): Boolean =
+            cx in minOf(ax, bx)..maxOf(ax, bx) && cy in minOf(ay, by)..maxOf(ay, by)
+        if (d1 == 0f && onSegment(p3x, p3y, p4x, p4y, p1x, p1y)) return true
+        if (d2 == 0f && onSegment(p3x, p3y, p4x, p4y, p2x, p2y)) return true
+        if (d3 == 0f && onSegment(p1x, p1y, p2x, p2y, p3x, p3y)) return true
+        if (d4 == 0f && onSegment(p1x, p1y, p2x, p2y, p4x, p4y)) return true
+        return false
+    }
+
+    /**
+     * 攻击移动单步（对齐 UnitBehaviorType：normal/strafing/moveaway/bomber；UnitBehaviorType.java:5-10）。
+     * 在保持既有转向/油门/位移管线的前提下，按行为计算本 tick 的期望朝向与油门：
+     * - normal：进入交战距离即停车（OrderableUnit.updateAttackTargetState 1980-1991）。
+     * - strafing：交战距离内切向环绕，过远接近、过近外扩（切线方向 ±90°）。
+     * - moveaway：进入交战距离后直接后撤，否则接近。
+     * - bomber：俯冲接近目标；投弹/脱离航线逻辑未复刻（updateAttackCommand 2020-2038）。
+     *
+     * @param engagementRange 交战距离（像素）
+     * @param behavior 行为名；缺省取 params.attackMovementType
+     * @param clockwise strafing 环绕方向（true 顺时针）
+     */
+    fun stepAttackMovement(
+        state: MovementState,
+        targetX: Float,
+        targetY: Float,
+        engagementRange: Float,
+        behavior: String = params.attackMovementType,
+        dt: Float = 1f,
+        clockwise: Boolean = true,
+    ) {
+        val dx = targetX - state.x
+        val dy = targetY - state.y
+        val dist = sqrt(dx * dx + dy * dy)
+        val toTarget = headingTo(state.x, state.y, targetX, targetY)
+        val spread = params.attackMovementSpread * 10f
+        val desiredHeading: Float
+        var throttle = 1f
+        when (behavior.lowercase()) {
+            "strafing" -> {
+                val tangent = toTarget + (if (clockwise) 90f else -90f)
+                desiredHeading = when {
+                    dist > engagementRange + spread -> toTarget
+                    dist < engagementRange - spread -> toTarget + 180f
+                    else -> tangent
+                }
+            }
+            "moveaway" -> {
+                desiredHeading = if (dist < engagementRange) toTarget + 180f else toTarget
+            }
+            "bomber" -> {
+                // 俯冲接近目标；投弹与投弹后脱离航线未复刻（OrderableUnit.updateAttackCommand 2020-2038）。
+                desiredHeading = toTarget
+            }
+            else -> {
+                desiredHeading = toTarget
+                if (dist <= engagementRange) throttle = 0f
+            }
+        }
+        if (throttle != 0f) throttle *= params.attackMovementSpeed.coerceAtLeast(0f)
+        val remaining = rotateToward(state, desiredHeading, dt)
+        // 对齐 applyMovementToward 2965-2990 的对准门槛：未在角度阈值内先不给油门，原地转向，
+        // 避免边转边冲导致环绕漂移（阈值 f4 随距离平方分档 20/46/89，与 computeThrottleTarget 一致）。
+        if (throttle != 0f) {
+            val distSq = dx * dx + dy * dy
+            var align = 20f
+            if (distSq > 361f) align = 46f
+            if (distSq > 3600f) align = 89f
+            if (abs(remaining) > align) throttle = 0f
+        }
+        applyThrottle(state, throttle, dt)
+        state.isMoving = throttle != 0f
+        state.isRotating = false
+        integrateVelocity(state, dt)
     }
 
     companion object {
+        /**
+         * 多单位软碰撞（对齐 OrderableUnit.updateAllUnitCollisions 476-535 的两阶段：邻近登记 → 实际推开）。
+         * 这里用 O(n²) 两两遍历替代空间索引 nearbyUnits（源码 507-511 收集邻近单位、529-531 二次遍历推开）。
+         * 分组过滤（collisionGroup 相同，1085）、互为攻击目标不推（1085）、同队静止单位 1.7 倍质量（1180-1207）按源码。
+         * 未复刻：nearbyUnits 最近 10 单位链表、5.0 倍 pathRetryTimer 质量倍率（1185-1187）、onCollision 回调、
+         * 运输挂载重质量倍率（1188-1200）、单位邻近代价图 f （PathCostMap.buildUnitProximityCost 447-496）。
+         */
+        fun resolveSoftCollisions(units: List<SoftCollisionUnit>, dt: Float = 1f) {
+            for (i in units.indices) {
+                val a = units[i]
+                for (j in i + 1 until units.size) {
+                    val b = units[j]
+                    if (a.collisionGroup != b.collisionGroup) continue
+                    if (a.isTargetPair || b.isTargetPair) continue
+                    // 同队质量倍率：静止一方（moveThrottle==0）推重质量 ×1.7（1201-1205）。
+                    var massA = a.params.mass
+                    var massB = b.params.mass
+                    if (a.sameTeam && b.sameTeam) {
+                        if (a.state.throttle == 0f && b.state.throttle != 0f) massA *= 1.7f
+                        else if (b.state.throttle == 0f && a.state.throttle != 0f) massB *= 1.7f
+                    }
+                    resolvePair(a.state, b.state, a.params, b.params, dt, massA, massB)
+                }
+            }
+        }
+
         /**
          * 软碰撞推开：对齐 `OrderableUnit.resolveSoftCollisionWithUnit`（1080-1241）。
          *
          * 重叠量 = (radiusA + radiusB) - 距离；按 softCollisionOnAll 较大值作除数减速；
          * 推开距离 f9 经过 0.95 与 1/3/6/10 档位的衰减；按质量比 f10 = massA/(massA+massB)
          * 把 b 沿连线推 f9*f10、把 a 反方向推 f9*(1-f10)。
-         *
-         * 简化点（与源码差异）：
-         * - 不检查 collisionGroup、targetUnit 互指、destroyed、onCollision 回调；
-         * - 运输挂载 / 静止单位的 1.7、5.0 倍质量倍率（1180-1207）不模拟；
-         * - 邻近单位链表（nearbyUnits 排序）不模拟；
-         * - 推开直接落到 state 坐标上（原版先写 worldX/worldY，下一 tick 并入 posX）。
          */
         fun resolveSoftCollision(
             a: MovementState,
@@ -446,6 +677,19 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             paramsA: MovementParams,
             paramsB: MovementParams,
             dt: Float = 1f,
+        ) {
+            resolvePair(a, b, paramsA, paramsB, dt, paramsA.mass, paramsB.mass)
+        }
+
+        /** 两两推开的内部实现（质量由调用方按源码倍率换算后传入）。 */
+        private fun resolvePair(
+            a: MovementState,
+            b: MovementState,
+            paramsA: MovementParams,
+            paramsB: MovementParams,
+            dt: Float,
+            massA: Float,
+            massB: Float,
         ) {
             val dx = b.x - a.x
             val dy = b.y - a.y
@@ -472,8 +716,8 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             if (f9 > 6f) f9 = 6f + (f9 - 6f) * 0.7f
             if (f9 > 10f) f9 = 10f + (f9 - 10f) * 0.7f
 
-            // 1173-1212：质量分配（baseUnit 为可移动单位时）
-            val f10 = paramsA.mass / (paramsA.mass + paramsB.mass)
+            // 1173-1212：质量分配（massA/massB 已含同队静止倍率）
+            val f10 = massA / (massA + massB)
             val f12 = 1f - f10
 
             val angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()

@@ -8,9 +8,15 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 线路 D 测试：autoTrigger 条件 / 事件 / 动作语义。
- * 覆盖契约 D 章节要求的 6 类场景：created 事件、timeAlive 求值、Unsupported 不静默、事件匹配、
- * 真实节解析、alsoTriggerAction 链式；另加冷却与事件+条件组合。
+ * 线路 G 测试：autoTrigger 条件 / 事件 / 动作语义模拟器。
+ *
+ * 覆盖：
+ * - created 事件触发；timeAlive/lastConverted/customTimer/hasTakenDamage 求值；
+ * - 单位级共享 autoTrigger 冷却（周期型共享、事件型绕过）；
+ * - requireConditional 与 autoTrigger 条件相互独立；
+ * - 18 个事件名与参数白名单（withTag/withProjectileTag/withActionTag）；
+ * - 常见 self.* 函数与参数；setUnitMemory/updateUnitMemory/alsoTriggerAction(repeat/chain)/addActionCooldownTime；
+ * - 未知函数 / 动作返回 Unsupported（带原因），不静默。
  */
 class EngineLogicTest {
 
@@ -29,6 +35,11 @@ class EngineLogicTest {
         var attacking: Boolean = false,
         var overWater: Boolean = false,
         var energyField: Double = 50.0,
+        var maxEnergyField: Double = 60.0,
+        var shieldField: Double = 10.0,
+        var lastConvertedTicksField: Int = 0,
+        var customTimerTicksField: Int = 0,
+        var takenDamage: Boolean = false,
     ) : LogicHost {
         val memory: HashMap<String, String> = HashMap()
         val unsupported: ArrayList<String> = ArrayList()
@@ -57,6 +68,11 @@ class EngineLogicTest {
         override fun isAttacking(): Boolean = attacking
         override fun isOverWater(): Boolean = overWater
         override fun getEnergy(): Double = energyField
+        override fun getMaxEnergy(): Double = maxEnergyField
+        override fun getShield(): Double = shieldField
+        override fun getLastConvertedTicks(): Int = lastConvertedTicksField
+        override fun getCustomTimerTicks(): Int = customTimerTicksField
+        override fun hasTakenDamage(): Boolean = takenDamage
 
         override fun addActionCooldown(frames: Int, applyTo: String?): Boolean {
             cooldowns.add(frames to applyTo)
@@ -122,7 +138,7 @@ class EngineLogicTest {
     }
 
     // -------------------------------------------------------------------------
-    // 2. self.timeAlive 求值（laterThanSeconds；laterThanTicks 源码不支持）
+    // 2. self.timeAlive / lastConverted / customTimer / hasTakenDamage 求值
     // -------------------------------------------------------------------------
 
     @Test
@@ -165,6 +181,16 @@ class EngineLogicTest {
         val result = ev.evaluateBoolean("self.timeAlive(withinSeconds=1)", ctx(tick = 120))
 
         assertEquals(LogicResult.False, result)
+    }
+
+    @Test
+    fun `lastConverted customTimer and hasTakenDamage evaluate from host`() {
+        val host = FakeHost(lastConvertedTicksField = 120, customTimerTicksField = 60, takenDamage = true)
+        val ev = evaluator(host)
+
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.lastConverted(laterThanSeconds=1)", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.customTimer(laterThanSeconds=2)", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasTakenDamage()", ctx()))
     }
 
     // -------------------------------------------------------------------------
@@ -213,8 +239,19 @@ class EngineLogicTest {
         assertTrue(runner.logs.any { it.unsupported && it.message.contains("条件未支持") })
     }
 
+    @Test
+    fun `distance number function unsupported with reason`() {
+        val host = FakeHost()
+        val ev = evaluator(host)
+
+        val result = ev.evaluateNumber("self.distance(self.x, self.y)", ctx())
+
+        assertTrue(result is NumberResult.Unsupported)
+        assertTrue((result as NumberResult.Unsupported).reason.contains("distance"))
+    }
+
     // -------------------------------------------------------------------------
-    // 4. 事件匹配：事件名 / 标签 / 不支持参数
+    // 4. 事件匹配：事件名 / 标签 / 白名单参数
     // -------------------------------------------------------------------------
 
     @Test
@@ -229,11 +266,42 @@ class EngineLogicTest {
     }
 
     @Test
-    fun `tookDamage matches withTag when tag present`() {
-        val trigger = EngineEvents.parseEventTrigger("tookDamage(withTag='attachmentChange')").first()
+    fun `tookDamage matches withTag and withProjectileTag`() {
+        val tagTrigger = EngineEvents.parseEventTrigger("tookDamage(withTag='attachmentChange')").first()
+        assertTrue(
+            EngineEvents.matches(tagTrigger, LogicEvent("tookDamage", tags = listOf("attachmentChange")))
+                is EventMatch.Matched
+        )
 
-        val hit = EngineEvents.matches(trigger, LogicEvent("tookDamage", tags = listOf("attachmentChange")))
-        assertTrue(hit is EventMatch.Matched)
+        val projTrigger = EngineEvents.parseEventTrigger("tookDamage(withProjectileTag='bullet')").first()
+        assertTrue(
+            EngineEvents.matches(projTrigger, LogicEvent("tookDamage", tags = listOf("bullet")))
+                is EventMatch.Matched
+        )
+    }
+
+    @Test
+    fun `withTag rejected on queueItemAdded per source whitelist`() {
+        val trigger = EngineEvents.parseEventTrigger("queueItemAdded(withTag='x')").first()
+        val miss = EngineEvents.matches(trigger, LogicEvent("queueItemAdded", tags = listOf("x")))
+        assertTrue(miss is EventMatch.Mismatch)
+        assertTrue((miss as EventMatch.Mismatch).reason.contains("withTag") || miss.reason.contains("withtag"))
+    }
+
+    @Test
+    fun `withActionTag rejected on tookDamage per source whitelist`() {
+        val trigger = EngineEvents.parseEventTrigger("tookDamage(withActionTag='x')").first()
+        val miss = EngineEvents.matches(trigger, LogicEvent("tookDamage", tags = listOf("x")))
+        assertTrue(miss is EventMatch.Mismatch)
+    }
+
+    @Test
+    fun `newMessage matches withTag`() {
+        val trigger = EngineEvents.parseEventTrigger("newMessage(withTag='chat')").first()
+        assertTrue(
+            EngineEvents.matches(trigger, LogicEvent("newMessage", tags = listOf("chat"), message = "hi"))
+                is EventMatch.Matched
+        )
     }
 
     @Test
@@ -263,6 +331,8 @@ class EngineLogicTest {
         assertTrue(EngineEvents.EVENT_NAMES.contains("killedanyunit"))
         assertTrue(EngineEvents.EVENT_NAMES.contains("newmessage"))
         assertTrue(EngineEvents.EVENT_NAMES.contains("attachmentremoved"))
+        assertTrue(EngineEvents.EVENT_NAMES.contains("completeandactive"))
+        assertTrue(EngineEvents.EVENT_NAMES.contains("tookdamage"))
     }
 
     // -------------------------------------------------------------------------
@@ -276,7 +346,7 @@ class EngineLogicTest {
                 "action_oncreated" to mapOf(
                     "autotrigger" to "if self.timeAlive(laterThanSeconds=0)",
                     "autotriggeronevent" to "created()",
-                    "autotriggercooldowntime" to "1",
+                    "autotriggercooldowntime" to "1s",
                     "setunitmemory" to "started = 1",
                 )
             )
@@ -288,7 +358,7 @@ class EngineLogicTest {
         assertEquals("if self.timeAlive(laterThanSeconds=0)", spec.condition)
         assertEquals(1, spec.eventTriggers.size)
         assertEquals("created", spec.eventTriggers.first().eventName)
-        assertEquals(60, spec.cooldownTicks) // 1 秒 × 60 tick
+        assertEquals(60, spec.cooldownTicks) // 1s × 60 帧（IniFile.parseUnitValue 761-779 行）
         assertEquals(1, spec.actions.size)
         assertEquals("setunitmemory", spec.actions.first().rawKey)
         assertEquals("started = 1", spec.actions.first().rawValue)
@@ -313,7 +383,7 @@ class EngineLogicTest {
     }
 
     @Test
-    fun `parses real hiddenAction section with requireConditional event and control keys`() {
+    fun `requireConditional parsed independently from autoTrigger condition`() {
         // 对应 common_slot.ini [hiddenAction_convertOnDeath]：
         // autoTriggerOnEvent: tookDamage / requireConditional: if self.hp(lessThan=1) / convertTo / setBuilt / alsoTriggerAction / tags
         val specs = TriggerParser.parse(
@@ -331,7 +401,10 @@ class EngineLogicTest {
 
         assertEquals(1, specs.size)
         val spec = specs.first()
-        assertEquals("if self.hp(lessThan=1)", spec.condition)
+        // 语义变更（源码 CustomUnitConfigParser 2739 / CustomUnit.java 3256）：
+        // requireConditional 是动作执行门槛，独立于周期条件 autoTrigger；本周期条件字段应为 null。
+        assertNull(spec.condition)
+        assertEquals("if self.hp(lessThan=1)", spec.requireConditional)
         assertEquals("tookdamage", spec.eventTriggers.first().eventName)
         // tags 是动作节标签（控制键），不应成为执行动作
         assertFalse(spec.actions.any { it.rawKey == "tags" })
@@ -360,6 +433,30 @@ class EngineLogicTest {
     }
 
     @Test
+    fun `requireConditional true but periodic condition false does not fire on tick`() {
+        // 周期型规则由 autoTrigger 条件把关；requireConditional 通过也不能让条件为假的周期规则触发。
+        val host = FakeHost(hpField = 90.0) // 不满足 lessThan=50
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_lowhp" to mapOf(
+                    "autotrigger" to "self.hp(lessThan=50)",
+                    "requireconditional" to "true",
+                    "setunitmemory" to "lowHp = 1",
+                )
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onTick(1, ctx(1))
+
+        assertNull(host.memory["lowHp"])
+    }
+
+    // -------------------------------------------------------------------------
+    // 6. alsoTriggerAction：联动、repeat、链式
+    // -------------------------------------------------------------------------
+
+    @Test
     fun `alsoTriggerAction chains into other action section`() {
         val host = FakeHost(hpField = 80.0)
         val specs = TriggerParser.parse(
@@ -382,6 +479,52 @@ class EngineLogicTest {
     }
 
     @Test
+    fun `alsoTriggerAction repeat fires target action repeat times`() {
+        val host = FakeHost()
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotriggeronevent" to "created()",
+                    "alsotriggeraction" to "action_b",
+                    "alsotriggeractionrepeat" to "3",
+                ),
+                "action_b" to mapOf(
+                    "setunitmemory" to "hits = self.memory(hits, default=0) + 1",
+                ),
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onEvent(LogicEvent("created"), tick = 0)
+
+        assertEquals("3", host.memory["hits"])
+    }
+
+    @Test
+    fun `alsoTriggerAction chains through second section`() {
+        val host = FakeHost()
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotriggeronevent" to "created()",
+                    "alsotriggeraction" to "action_b",
+                ),
+                "action_b" to mapOf(
+                    "alsotriggeraction" to "action_c",
+                ),
+                "action_c" to mapOf(
+                    "setunitmemory" to "reached = 1",
+                ),
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onEvent(LogicEvent("created"), tick = 0)
+
+        assertEquals("1", host.memory["reached"])
+    }
+
+    @Test
     fun `alsoTriggerAction missing target reports unsupported`() {
         val host = FakeHost()
         val specs = TriggerParser.parse(
@@ -401,17 +544,17 @@ class EngineLogicTest {
     }
 
     // -------------------------------------------------------------------------
-    // 7. 事件 + 条件组合：事件匹配但条件 False 时不执行
+    // 7. 事件 + 条件组合：源码语义
     // -------------------------------------------------------------------------
 
     @Test
-    fun `event matched but condition false does not fire`() {
-        val host = FakeHost(aliveTicks = 0) // 刚创建，timeAlive 不满足
+    fun `event matched and requireConditional false does not fire`() {
+        val host = FakeHost(aliveTicks = 0)
         val specs = TriggerParser.parse(
             mapOf(
                 "action_delayed" to mapOf(
                     "autotriggeronevent" to "created()",
-                    "autotrigger" to "self.timeAlive(laterThanSeconds=2)",
+                    "requireconditional" to "self.timeAlive(laterThanSeconds=2)",
                     "setunitmemory" to "started = 1",
                 )
             )
@@ -424,7 +567,7 @@ class EngineLogicTest {
     }
 
     // -------------------------------------------------------------------------
-    // 8. 冷却：触发后冷却期内不再触发
+    // 8. 冷却：单位级共享；事件型绕过冷却
     // -------------------------------------------------------------------------
 
     @Test
@@ -434,7 +577,7 @@ class EngineLogicTest {
             mapOf(
                 "action_lowhp" to mapOf(
                     "autotrigger" to "self.hp(lessThan=50)",
-                    "autotriggercooldowntime" to "1", // 60 tick 冷却
+                    "autotriggercooldowntime" to "1s", // 60 tick 冷却
                     "setunitmemory" to "fires = self.memory(count, default=0) + 1",
                 )
             )
@@ -448,8 +591,216 @@ class EngineLogicTest {
         assertEquals(1, fireLogs.size)
     }
 
+    @Test
+    fun `shared cooldown suppresses other periodic rule in same unit`() {
+        // 源码 CustomUnit.autoTriggerCooldownTimer 是单位级单一计时器（120 行），任一周期条件触发后重置；
+        // 冷却期内同单位的其它周期规则也被跳过（updateAutoTriggers 4508-4514）。
+        val host = FakeHost(hpField = 10.0, aliveTicks = 120)
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotrigger" to "self.hp(lessThan=50)",
+                    "autotriggercooldowntime" to "1s",
+                    "setunitmemory" to "aFired = 1",
+                ),
+                "action_b" to mapOf(
+                    "autotrigger" to "self.timeAlive(laterThanSeconds=0)",
+                    "setunitmemory" to "bFired = 1",
+                ),
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onTick(0, ctx(0))
+        runner.onTick(1, ctx(1)) // 冷却期内：action_b 也被共享冷却压制
+
+        assertEquals("1", host.memory["aFired"])
+        assertNull(host.memory["bFired"])
+    }
+
+    @Test
+    fun `event action bypasses periodic cooldown`() {
+        // 源码事件绑定在 triggerUnitEvent 直接入队执行（4435-4459），不经过 autoTriggerCooldownTimer。
+        val host = FakeHost(hpField = 10.0)
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_periodic" to mapOf(
+                    "autotrigger" to "self.hp(lessThan=50)",
+                    "autotriggercooldowntime" to "1s",
+                    "setunitmemory" to "periodic = 1",
+                ),
+                "action_onhit" to mapOf(
+                    "autotriggeronevent" to "tookDamage",
+                    "setunitmemory" to "hit = 1",
+                ),
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onTick(0, ctx(0)) // 周期规则触发并进入冷却
+        runner.onEvent(LogicEvent("tookDamage"), tick = 1) // 事件型不受冷却影响
+
+        assertEquals("1", host.memory["periodic"])
+        assertEquals("1", host.memory["hit"])
+    }
+
     // -------------------------------------------------------------------------
-    // 9. 未模拟动作：经 hostAction 回调；未被宿主处理时记 Unsupported
+    // 9. 动作：setUnitMemory / updateUnitMemory / addActionCooldownTime
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `setUnitMemory writes number expression and string literal`() {
+        val host = FakeHost(hpField = 42.0, xPos = 13.0)
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotrigger" to "true",
+                    "setunitmemory" to "hpNow = self.hp",
+                    "setunitmemory2" to "tag = 'front'",
+                )
+            )
+        )
+        // 注意：第二个 setUnitMemory2 不是已知动作键，走 hostAction；仅验证已知键 setUnitMemory
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onTick(0, ctx(0))
+
+        assertEquals("42", host.memory["hpNow"])
+    }
+
+    @Test
+    fun `updateUnitMemory writes memory like setUnitMemory`() {
+        val host = FakeHost(hpField = 77.0)
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotriggeronevent" to "created()",
+                    "updateunitmemory" to "hpSaved = self.hp",
+                )
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onEvent(LogicEvent("created"), tick = 0)
+
+        assertEquals("77", host.memory["hpSaved"])
+    }
+
+    @Test
+    fun `addActionCooldownTime records frames and applyTo`() {
+        val host = FakeHost()
+        val specs = TriggerParser.parse(
+            mapOf(
+                "action_a" to mapOf(
+                    "autotrigger" to "true",
+                    "addactioncooldowntime" to "30",
+                    "addactioncooldownapplytoactions" to "action_b, action_c",
+                )
+            )
+        )
+        val runner = TriggerRunner(specs, evaluator(host), host)
+
+        runner.onTick(0, ctx(0))
+
+        assertEquals(30, host.cooldowns.first { it.second == null }.first)
+        assertEquals("action_b, action_c", host.cooldowns.last { it.second != null }.second)
+    }
+
+    // -------------------------------------------------------------------------
+    // 10. 常见 self.* 函数与参数、逻辑链
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `self property reads and comparison parameters`() {
+        val host = FakeHost(
+            hpField = 40.0, maxHpField = 100.0, energyField = 55.0,
+            xPos = 120.0, yPos = 80.0, rotation = 90.0, teamIdField = 2,
+            completed = true, moving = true, attacking = false, overWater = false,
+        )
+        val ev = evaluator(host)
+
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hp(lessThan=50)", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.maxHp() == 100", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.energy(greaterThan=50)", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.x == 120", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.dir == 90", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.teamId == 2", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.completed", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isMoving", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.isAttacking", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.overWater", ctx()))
+
+        assertEquals(40.0, (ev.evaluateNumber("self.hp", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(120.0, (ev.evaluateNumber("self.x", ctx()) as NumberResult.Ok).value, 1.0E-9)
+    }
+
+    @Test
+    fun `bare property and paren property evaluate equivalently`() {
+        val host = FakeHost(hpField = 40.0, completed = true, moving = true)
+        val ev = evaluator(host)
+
+        // 无括号与带括号写法等价（源码注册名见 LogicCatalog）
+        assertEquals(ev.evaluateBoolean("self.completed", ctx()), ev.evaluateBoolean("self.completed()", ctx()))
+        assertEquals(ev.evaluateBoolean("self.isMoving", ctx()), ev.evaluateBoolean("self.isMoving()", ctx()))
+        assertEquals(ev.evaluateBoolean("self.hp", ctx()), ev.evaluateBoolean("self.hp()", ctx()))
+
+        // 数值路径无括号取值
+        assertEquals(40.0, (ev.evaluateNumber("self.hp", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(100.0, (ev.evaluateNumber("self.maxHp", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(1.0, (ev.evaluateNumber("self.completed", ctx()) as NumberResult.Ok).value, 1.0E-9)
+    }
+
+    @Test
+    fun `and or not and brace chain evaluate`() {
+        val host = FakeHost(hpField = 10.0, moving = true)
+        val ev = evaluator(host)
+
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hp(lessThan=50) and self.isMoving", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hp(greaterThan=90) or self.isMoving", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("not self.isMoving", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("{ self.hp(lessThan=50) and self.isMoving }", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("always", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("never", ctx()))
+    }
+
+    @Test
+    fun `max min and memory default number functions`() {
+        val host = FakeHost()
+        host.memory["saved"] = "7"
+        val ev = evaluator(host)
+
+        assertEquals(10.0, (ev.evaluateNumber("max(7, 10)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(7.0, (ev.evaluateNumber("min(7, 10)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(7.0, (ev.evaluateNumber("memory(saved)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("memory(missing, default=3)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+    }
+
+    // -------------------------------------------------------------------------
+    // 11. LogicCatalog 导出
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `catalog exposes events boolean functions number functions and action keys`() {
+        assertEquals(18, LogicCatalog.eventNames.size)
+        assertTrue(LogicCatalog.booleanFunctions.containsKey("hp"))
+        assertTrue(LogicCatalog.booleanFunctions.containsKey("timealive"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("memory"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("max"))
+        assertTrue(LogicCatalog.actionKeys.contains("setunitmemory"))
+        assertTrue(LogicCatalog.actionKeys.contains("alsotriggeraction"))
+        assertTrue(LogicCatalog.actionKeys.contains("addactioncooldowntime"))
+
+        val hpArgs = LogicCatalog.booleanFunctions.getValue("hp").argNames
+        assertTrue(hpArgs.contains("greaterThan"))
+        assertTrue(hpArgs.contains("lessThan"))
+        assertTrue(hpArgs.contains("equalTo"))
+        val timeArgs = LogicCatalog.booleanFunctions.getValue("timealive").argNames
+        assertTrue(timeArgs.contains("laterThanSeconds"))
+        assertTrue(timeArgs.contains("withinSeconds"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 12. 未模拟动作：经 hostAction 回调；未被宿主处理时记 Unsupported
     // -------------------------------------------------------------------------
 
     @Test
