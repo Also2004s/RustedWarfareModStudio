@@ -237,6 +237,7 @@ fun SoraCodeEditor(
     currentSectionName: String? = null,
     sectionFilters: Map<String, Set<String>> = emptyMap(),
     sectionCompletionEnabled: Boolean = false,
+    translateSectionToChinese: Boolean = true,
     insertTextRequest: String = "",
     insertTextTick: Int = 0,
     resetTextRequest: Pair<String, Int>? = null,
@@ -702,12 +703,13 @@ fun SoraCodeEditor(
     }
 
     // 补全数据源更新：语言实例创建时立即注入一次，后续变化再次注入
-    LaunchedEffect(completionProvider, currentSectionName, sectionFilters, sectionCompletionEnabled) {
+    LaunchedEffect(completionProvider, currentSectionName, sectionFilters, sectionCompletionEnabled, translateSectionToChinese) {
         languageRef.value?.let { language ->
             language.completionProvider = completionProvider
             language.currentSectionName = currentSectionName
             language.sectionFilters = sectionFilters
             language.sectionCompletionEnabled = sectionCompletionEnabled
+            language.translateSectionToChinese = translateSectionToChinese
             Log.d(TAG, "Completion updated: provider=${completionProvider != null}, section=$currentSectionName, filters=$sectionFilters")
         }
     }
@@ -744,6 +746,7 @@ fun SoraCodeEditor(
             this.currentSectionName = currentSectionName
             this.sectionFilters = sectionFilters
             this.sectionCompletionEnabled = sectionCompletionEnabled
+            this.translateSectionToChinese = translateSectionToChinese
             this.bracketDiagnosticsEnabled = SettingsManager.bracketDiagnostics
             this.bracketIssuesListener = onBracketIssues
         }

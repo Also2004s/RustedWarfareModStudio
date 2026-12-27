@@ -418,7 +418,8 @@ fun EditorScreen(
             SectionRequiredProperties.load(ctx)
             // 代码说明索引（代码提示弹窗本地兜底）：后台预热，避免首次查询时主线程读 assets
             CodeDescriptionIndex.prepare(ctx)
-            Triple(loadUserItems(), loadNativeItemsVerified(engine), loadExtraItemsVerified(ctx, engine))
+            val (builtInNative, builtInExtra) = refreshBuiltInCompletionTables(ctx, engine)
+            Triple(loadUserItems(), builtInNative, builtInExtra)
         }
         rawUserCompletions = userItems
         nativeCustomCompletions = nativeItems
@@ -792,8 +793,8 @@ fun EditorScreen(
     var editingSymbolValue by remember { mutableStateOf(TextFieldValue("")) }
     var editingSymbolIndex by remember { mutableIntStateOf(-1) }
     var completionFilter by remember { mutableStateOf<Map<String, Set<String>>>(SettingsManager.loadAllSectionFilters()) }
-    // 补全筛选入口已移到开发者模式：每次进入编辑器重新读取，保证外部改动立即生效
-    LaunchedEffect(Unit) { completionFilter = SettingsManager.loadAllSectionFilters() }
+    // 补全筛选入口已移到开发者模式：每次进入编辑器或筛选配置变化时重新读取
+    LaunchedEffect(SettingsManager.sectionFiltersRevision) { completionFilter = SettingsManager.loadAllSectionFilters() }
     var autoSave by remember { mutableStateOf(SettingsManager.autoSave) }
     var autoSpace by remember { mutableStateOf(SettingsManager.autoSpace) }
     var showBackConfirm by remember { mutableStateOf(false) }
@@ -1115,9 +1116,10 @@ fun EditorScreen(
                 engine.load(ctx)
             }
             val fileContent = withContext(Dispatchers.IO) { File(filePath).readText(Charsets.UTF_8) }
-            val userItems = withContext(Dispatchers.IO) { loadUserItems() }
-            val nativeItems = withContext(Dispatchers.IO) { loadNativeItemsVerified(engine) }
-            val extraItems = withContext(Dispatchers.IO) { loadExtraItemsVerified(ctx, engine) }
+            val (userItems, nativeItems, extraItems) = withContext(Dispatchers.IO) {
+                val (builtInNative, builtInExtra) = refreshBuiltInCompletionTables(ctx, engine)
+                Triple(loadUserItems(), builtInNative, builtInExtra)
+            }
             // 三表始终加载（灯泡类型判断依赖），cp 构建仍受补全开关控制
             rawUserCompletions = userItems
             nativeCustomCompletions = nativeItems
@@ -1590,6 +1592,7 @@ fun EditorScreen(
                         currentSectionName = currentSection,
                         sectionFilters = completionFilter,
                         sectionCompletionEnabled = SettingsManager.devSectionCompletion,
+                        translateSectionToChinese = showChinese,
                         insertTextRequest = insertTextRequest,
                         insertTextTick = insertTextTick,
                         resetTextRequest = resetTextRequest,

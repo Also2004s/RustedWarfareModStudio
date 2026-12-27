@@ -5,6 +5,7 @@ import android.util.Log
 import com.rwmodstudio.core.KeyTemplate
 import com.rwmodstudio.core.KeyTemplateIndex
 import com.rwmodstudio.core.ProjectTagScanner
+import com.rwmodstudio.core.SectionCompletionEntry
 import com.rwmodstudio.core.SettingsManager
 import com.rwmodstudio.core.SortCustomizationManager
 import com.rwmodstudio.core.translation.CodeReferenceRepository
@@ -58,6 +59,38 @@ internal fun templateInsertText(baseInsertText: String, templateSource: String, 
     } else {
         "$keyName:"
     }
+
+/**
+ * 构建节名补全项：
+ * - 英文视图（translateToChinese=false）直接显示/插入英文节名，不翻译成中文；
+ * - 中文视图（translateToChinese=true）查翻译库，有译文用译文，无译文（或译文与原英文相同）保持英文；
+ * - 匹配同时接受实际显示名和英文原名，排序沿用配置顺序 + 前缀优先。
+ */
+internal fun buildSectionCompletionItems(
+    prefix: String,
+    sections: List<SectionCompletionEntry>,
+    translateToChinese: Boolean,
+    translationDict: TranslationDict
+): List<CompletionProvider.CompletionItem> {
+    data class Candidate(val display: String, val english: String, val level: Int)
+
+    return sections.mapNotNull { entry ->
+        val english = entry.en.trim().ifBlank { entry.zh.trim() }
+        if (english.isEmpty()) return@mapNotNull null
+        val display = if (translateToChinese) translationDict.translateSectionName(english) else english
+        val level = maxOf(completionMatchLevel(prefix, display), completionMatchLevel(prefix, english))
+        if (level <= 0) null else Candidate(display, english, level)
+    }.sortedWith(compareByDescending<Candidate> { it.level }).map { candidate ->
+        CompletionProvider.CompletionItem(
+            label = "[${candidate.display}]",
+            type = CompletionProvider.CompletionType.SECTION,
+            detail = "",
+            secondaryName = candidate.english,
+            insertText = "[${candidate.display}]",
+            category = listOf("节")
+        )
+    }
+}
 
 /**
  * 英文节名 → 中文分类（core→核心 等）。供节名映射（mapSectionName）与跨节引用 `${core.X}` 归一化使用。
@@ -380,7 +413,8 @@ class CompletionProvider(
         cursorPosition: Int,
         currentSectionName: String?,
         sectionFilters: Map<String, Set<String>> = emptyMap(),
-        sectionCompletionEnabled: Boolean = false
+        sectionCompletionEnabled: Boolean = false,
+        translateSectionToChinese: Boolean = true
     ): List<CompletionItem> {
         val results = mutableListOf<CompletionItem>()
 
@@ -651,12 +685,12 @@ class CompletionProvider(
         // [ 节名补全：rawPrefix 之前紧跟 [ 或光标前直接就是 [
         val hasOpenBracket = textBeforeCursor.isNotEmpty() && textBeforeCursor.last() == '['
         if (rawPrefix.isEmpty() && hasOpenBracket) {
-            return getSectionCompletions("").withDetail()
+            return getSectionCompletions("", translateSectionToChinese).withDetail()
         }
         if (rawPrefix.isNotEmpty()) {
             val prefixStart = textBeforeCursor.length - rawPrefix.length
             if (prefixStart > 0 && textBeforeCursor[prefixStart - 1] == '[') {
-                return getSectionCompletions(rawPrefix).withDetail()
+                return getSectionCompletions(rawPrefix, translateSectionToChinese).withDetail()
             }
         }
 
@@ -795,16 +829,10 @@ class CompletionProvider(
         return filterOperatorItems(valueFiltered, includeOperators).withDetail()
     }
 
-    private fun getSectionCompletions(prefix: String): List<CompletionItem> {
+    private fun getSectionCompletions(prefix: String, translateToChinese: Boolean): List<CompletionItem> {
         // 节补全内容与顺序来自开发者模式「节补全管理」（未自定义时用内置默认表）
         val sections = com.rwmodstudio.core.SectionCompletionConfig.entries()
-        return sections.mapNotNull { entry ->
-            val level = completionMatchLevel(prefix, entry.zh)
-            if (level <= 0) null else Triple(entry.zh, entry.en, level)
-        }.sortedWith(compareByDescending<Triple<String, String, Int>> { it.third })
-        .map { (zh, en) ->
-            CompletionItem(label = "[$zh]", type = CompletionType.SECTION, detail = "", secondaryName = en, insertText = "[$zh]", category = listOf("节"))
-        }
+        return buildSectionCompletionItems(prefix, sections, translateToChinese, translationDict)
     }
 
     /**

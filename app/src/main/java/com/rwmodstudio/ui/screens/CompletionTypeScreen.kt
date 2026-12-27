@@ -114,8 +114,7 @@ fun CompletionTypeScreen(
             if (!engine.isLoaded) engine.load(context)
             paramFuncs = loadParamFuncs(context, engine.getTranslationDict())
             val user = loadUserItems()
-            val native = loadNativeItemsVerified(engine)
-            val extra = loadExtraItemsVerified(context, engine)
+            val (native, extra) = refreshBuiltInCompletionTables(context, engine)
             val merged = mergeCompletionTables(user, native, extra)
             val sp = buildValueSectionProperties(merged)
             aggregator = ValueCompletionAggregator(
@@ -935,8 +934,7 @@ suspend fun buildClassifyAggregator(context: Context): ValueCompletionAggregator
         val engine = TranslationEngine.getInstance()
         if (!engine.isLoaded) engine.load(context)
         val user = loadUserItems()
-        val native = loadNativeItemsVerified(engine)
-        val extra = loadExtraItemsVerified(context, engine)
+        val (native, extra) = refreshBuiltInCompletionTables(context, engine)
         val merged = mergeCompletionTables(user, native, extra)
         val sp = buildValueSectionProperties(merged)
         ValueCompletionAggregator(

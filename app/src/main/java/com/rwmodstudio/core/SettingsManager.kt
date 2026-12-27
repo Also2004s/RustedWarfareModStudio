@@ -2,6 +2,9 @@ package com.rwmodstudio.core
 
 import android.content.Context
 import android.util.Log
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import com.rwmodstudio.util.atomicWriteText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -705,18 +708,23 @@ object SettingsManager {
     private val sectionFiltersFile: java.io.File
         get() = RwmodPaths.sectionFiltersFile
 
+    /** 补全筛选配置版本号：每次保存/重置 +1，编辑器据此重新读取筛选。 */
+    var sectionFiltersRevision by mutableStateOf(0)
+        private set
+
     fun resetSectionFilters(): Boolean {
-        return try {
+        val ok = try {
             saveAllSectionFilters(DEFAULT_SECTION_FILTERS)
             writeVerifyCode(VERIFY_SECTION_FILTERS, SECTION_FILTERS_VERIFY_CODE)
             true
         } catch (e: Exception) {
             Log.e(TAG, "resetSectionFilters failed", e)
             false
-        }.also {
-            // 清空旧 SharedPreferences 数据
-            settings.edit().remove("completion_filter_sections").remove("completion_filter_verify_code").apply()
         }
+        // 清空旧 SharedPreferences 数据
+        settings.edit().remove("completion_filter_sections").remove("completion_filter_verify_code").apply()
+        if (ok) sectionFiltersRevision++
+        return ok
     }
 
     fun saveAllSectionFilters(filters: Map<String, Set<String>>) {
@@ -736,6 +744,7 @@ object SettingsManager {
         val all = loadAllSectionFilters().toMutableMap()
         if (enabledCategories.isEmpty()) all.remove(sectionName) else all[sectionName] = enabledCategories
         saveAllSectionFilters(all)
+        sectionFiltersRevision++
     }
 
     fun loadAllSectionFilters(): Map<String, Set<String>> {

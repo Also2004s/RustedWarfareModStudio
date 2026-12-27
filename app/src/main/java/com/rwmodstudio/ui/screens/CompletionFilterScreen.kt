@@ -31,10 +31,12 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.SectionCompletionConfig
 import com.rwmodstudio.core.SettingsManager
+import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.feature.completion.mapSectionName
 import com.rwmodstudio.ui.theme.RustedBackground
 import com.rwmodstudio.ui.theme.RustedOnBackground
@@ -46,13 +48,18 @@ import com.rwmodstudio.ui.theme.RustedPrimary
  */
 @Composable
 fun CompletionFilterScreen() {
+    val context = LocalContext.current
     var filters by remember { mutableStateOf(SettingsManager.loadAllSectionFilters()) }
     var selectedSection by remember { mutableStateOf<String?>(null) }
     var allCategories by remember { mutableStateOf<List<String>>(emptyList()) }
     LaunchedEffect(Unit) {
         allCategories = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
-                (loadNativeItems().flatMap { it.category } + loadUserItems().flatMap { it.category })
+                val engine = TranslationEngine.getInstance()
+                if (!engine.isLoaded) engine.load(context)
+                val (native, extra) = refreshBuiltInCompletionTables(context, engine)
+                (native.flatMap { it.category } + extra.flatMap { it.category } +
+                        loadUserItems().flatMap { it.category })
                     .filter { it.isNotBlank() }
                     .distinct()
                     .sorted()

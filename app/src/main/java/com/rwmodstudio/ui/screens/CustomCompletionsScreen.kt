@@ -218,8 +218,7 @@ fun CustomCompletionsScreen() {
             val (patchedUser, native, extra) = withContext(Dispatchers.IO) {
                 val patched = patchUserItemsNameEn(userItems, engine)
                 if (patched != null) saveUserCompletions(patched, engine)
-                val nativeItemsLoaded = loadNativeItemsVerified(engine)
-                val extraItemsLoaded = loadExtraItemsVerified(ctx, engine)
+                val (nativeItemsLoaded, extraItemsLoaded) = refreshBuiltInCompletionTables(ctx, engine)
                 Triple(patched, nativeItemsLoaded, extraItemsLoaded)
             }
             patchedUser?.let { userItems = it }
@@ -258,19 +257,26 @@ fun CustomCompletionsScreen() {
             Spacer(Modifier.width(4.dp))
             FilterChip(selected = filter == CompletionFilter.EXTRA, onClick = { filter = CompletionFilter.EXTRA }, label = { Text("附件(${extraItems.size})", fontSize=11.sp) })
             Spacer(Modifier.weight(1f))
-            TextButton(onClick = { showResetNativeConfirm = true }, contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)) { Text("重置原生", fontSize=11.sp, color=RustedError) }
+            TextButton(onClick = { showResetNativeConfirm = true }, contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)) { Text("重置内置", fontSize=11.sp, color=RustedError) }
 
             if (showResetNativeConfirm) {
                 AlertDialog(
                     onDismissRequest = { showResetNativeConfirm = false },
-                    title = { Text("确认重置原生补全表") },
-                    text = { Text("将重新生成原生补全表并覆盖现有修正，是否继续？") },
+                    title = { Text("确认重置内置补全表") },
+                    text = { Text("将重新生成原生补全表，并从内置数据重置附件补全表，是否继续？") },
                     confirmButton = {
                         TextButton(onClick = {
                             showResetNativeConfirm = false
-                            nativeItems = generateNativeItems(engine, preserveExisting = false)
-                            saveNative()
-                            SettingsManager.writeVerifyCode(SettingsManager.VERIFY_NATIVE_COMPLETIONS, SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE)
+                            scope.launch {
+                                isLoading = true
+                                val (newNative, newExtra) = withContext(Dispatchers.IO) {
+                                    refreshBuiltInCompletionTables(ctx, engine, force = true)
+                                }
+                                nativeItems = newNative
+                                extraItems = newExtra
+                                isLoading = false
+                                android.widget.Toast.makeText(ctx, "内置补全表已重置", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }) { Text("确认", color = RustedError) }
                     },
                     dismissButton = {
@@ -776,10 +782,10 @@ fun translateCompletionLabelsToChinese(items: List<CustomCompletion>, engine: Tr
     }
 }
 
-suspend fun loadNativeItemsVerified(engine: TranslationEngine): List<CustomCompletion> {
+suspend fun loadNativeItemsVerified(engine: TranslationEngine, force: Boolean = false): List<CustomCompletion> {
     val stored = loadNativeItems()
     val code = SettingsManager.readVerifyCode(SettingsManager.VERIFY_NATIVE_COMPLETIONS)
-    return if (code == SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE && stored.isNotEmpty()) {
+    return if (!force && code == SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE && stored.isNotEmpty()) {
         // 验证码匹配且数据已存在，直接返回存储的中文表，避免每次进入页面都全表翻译
         stored
     } else {
@@ -790,6 +796,29 @@ suspend fun loadNativeItemsVerified(engine: TranslationEngine): List<CustomCompl
         SettingsManager.writeVerifyCode(SettingsManager.VERIFY_NATIVE_COMPLETIONS, SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE)
         translated
     }
+}
+
+/**
+ * 内置补全表统一校验加载：原生表与附件表作为一个整体刷新。
+ * 任意一张验证码不匹配或文件缺失时，两张表都重新加载，避免只刷新原生表而附件表继续沿用旧外存副本。
+ * 返回 Pair(原生表, 附件表)。
+ */
+suspend fun refreshBuiltInCompletionTables(
+    context: Context,
+    engine: TranslationEngine,
+    force: Boolean = false
+): Pair<List<CustomCompletion>, List<CustomCompletion>> {
+    fun filesOk(cnPath: String, enPath: String): Boolean =
+        java.io.File(cnPath).exists() && java.io.File(enPath).exists()
+    val nativeVerified = filesOk(SettingsManager.nativeCompletionsPath, SettingsManager.nativeCompletionsEnPath) &&
+        SettingsManager.readVerifyCode(SettingsManager.VERIFY_NATIVE_COMPLETIONS) == SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE
+    val extraVerified = filesOk(SettingsManager.extraCompletionsPath, SettingsManager.extraCompletionsEnPath) &&
+        SettingsManager.readVerifyCode(SettingsManager.VERIFY_EXTRA_COMPLETIONS) == SettingsManager.EXTRA_COMPLETIONS_VERIFY_CODE
+    val refreshBoth = force || !nativeVerified || !extraVerified
+    // 先刷新附件表（同步重载翻译字典中的附件数据源），再重建原生表，保证原生表翻译使用最新附件表
+    val extra = if (refreshBoth) loadExtraItemsVerified(context, engine, force = true) else loadExtraItems()
+    val native = if (refreshBoth) loadNativeItemsVerified(engine, force = true) else loadNativeItems()
+    return native to extra
 }
 
 fun parseItems(json: String): List<CustomCompletion> {

@@ -1102,6 +1102,23 @@ class TranslationDict {
         return if (zh in disabledZh) enSection else zh
     }
 
+    /**
+     * 节名翻译（英→中）：先直接查节名词条；未命中时从右向左尝试「下划线前缀」查翻译并保留后缀，
+     * 以支持本身含下划线的节名（如 global_resource_ → 全局资源_）；都未命中回退英文。
+     */
+    fun translateSectionName(enSection: String): String {
+        val direct = getSectionTranslation(enSection)
+        if (direct != enSection) return direct
+        var idx = enSection.lastIndexOf('_')
+        while (idx > 0) {
+            val prefix = enSection.substring(0, idx)
+            val tp = getSectionTranslation(prefix)
+            if (tp != prefix) return tp + enSection.substring(idx)
+            idx = enSection.lastIndexOf('_', idx - 1)
+        }
+        return enSection
+    }
+
     /** 中文section → 英文section */
     fun getSectionTranslationBack(zhSection: String): String {
         // 查重禁用词：节名本身被禁用 → 原样保留
@@ -1317,7 +1334,7 @@ class TranslationDict {
     }
 
     companion object {
-        private const val CACHE_VERSION = 8
+        private const val CACHE_VERSION = 9
 
         /** 结尾一个括号组（如 self.eventData() / debugPassthrough(LogicBoolean) 的尾部） */
         private val TRAILING_PARENS_REGEX = Regex("""\([^()]*\)$""")

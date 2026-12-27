@@ -73,13 +73,9 @@ fun CodeReferenceScreen(inlineMode: Boolean = false, userCompletions: List<Custo
 
     LaunchedEffect(Unit) {
         if (!engine.isLoaded) engine.load(context)
-        nativeItems = loadNativeItems().ifEmpty {
-            val generated = generateNativeItems(engine)
-            saveNativeCompletions(generated)
-            SettingsManager.writeVerifyCode(SettingsManager.VERIFY_NATIVE_COMPLETIONS, SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE)
-            generated
-        }
-        extraItems = loadExtraItemsVerified(context, engine)
+        val (native, extra) = refreshBuiltInCompletionTables(context, engine)
+        nativeItems = native
+        extraItems = extra
         loaded = true
     }
 
@@ -528,7 +524,7 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
                     Spacer(Modifier.height(10.dp))
                     Text("说明", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = RustedPrimary)
                     Spacer(Modifier.height(4.dp))
-                    SelectionContainer { Text(item.desc, fontSize = 14.sp, color = RustedOnBackground, lineHeight = 20.sp) }
+                    SelectionContainer { Text(item.desc, fontSize = 15.sp, color = RustedOnBackground, lineHeight = 22.sp) }
                 }
             }
             if (item.example.isNotEmpty()) {
@@ -653,7 +649,7 @@ private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: 
             if (isUser) Text("自定义", fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.6f))
         }
         if (item.desc.isNotEmpty()) {
-            Text(item.desc, fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.45f), lineHeight = 18.sp, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
+            Text(item.desc, fontSize = 13.sp, color = RustedOnBackground.copy(alpha = 0.75f), lineHeight = 20.sp, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
         }
         if (typeText.isNotEmpty() || item.category.isNotEmpty()) {
             FlowRow(

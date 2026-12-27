@@ -35,8 +35,7 @@ import com.rwmodstudio.core.UpdateDownloader
 import com.rwmodstudio.core.translation.SearchTranslationCache
 import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.ui.screens.MainApp
-import com.rwmodstudio.ui.screens.loadExtraItemsVerified
-import com.rwmodstudio.ui.screens.loadNativeItemsVerified
+import com.rwmodstudio.ui.screens.refreshBuiltInCompletionTables
 import com.rwmodstudio.ui.screens.refreshCompletionsFromEnglish
 import com.rwmodstudio.ui.theme.RustedWarfareModStudioTheme
 import com.rwmodstudio.util.FileImportHelper
@@ -112,8 +111,11 @@ class MainActivity : ComponentActivity() {
         val needsExtra = (SettingsManager.readVerifyCode(SettingsManager.VERIFY_EXTRA_COMPLETIONS)
                 != SettingsManager.EXTRA_COMPLETIONS_VERIFY_CODE)
                 || !extraFile.exists() || !extraEnFile.exists()
+        val needsBuiltInRefresh = needsNative || needsExtra
+        val completionRefreshSignature =
+            "${SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE}:${SettingsManager.EXTRA_COMPLETIONS_VERIFY_CODE}"
         val needsTranslationRefresh = (SettingsManager.completionTranslationRefreshCode
-                != SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE)
+                != completionRefreshSignature)
 
         // 单一协程串行执行所有后台初始化，避免并发操作 TaskProgressManager 导致状态覆盖
         (application as RwModApplication).applicationScope.launch(Dispatchers.IO) {
@@ -131,26 +133,21 @@ class MainActivity : ComponentActivity() {
                 } catch (e: Exception) {
                     Log.e(TAG, "预热排序表失败", e)
                 }
-                if (needsExtra) {
-                    TaskProgressManager.start("加载附件表")
-                    loadExtraItemsVerified(applicationContext, TranslationEngine.getInstance())
-                    TaskProgressManager.finish()
-                }
                 if (SettingsManager.devTranslationEngine && !TranslationEngine.getInstance().isLoaded) {
                     TaskProgressManager.start("加载翻译引擎")
                     TranslationEngine.getInstance().load(applicationContext)
                     TaskProgressManager.update(0, TranslationEngine.getInstance().getTranslationDict().getStats())
                     TaskProgressManager.finish()
                 }
-                if (needsNative) {
-                    TaskProgressManager.start("加载补全表")
-                    loadNativeItemsVerified(TranslationEngine.getInstance())
+                if (needsBuiltInRefresh) {
+                    TaskProgressManager.start("加载内置补全表")
+                    refreshBuiltInCompletionTables(applicationContext, TranslationEngine.getInstance())
                     TaskProgressManager.finish()
                 }
                 if (needsTranslationRefresh) {
                     TaskProgressManager.start("刷新补全翻译")
                     refreshCompletionsFromEnglish(TranslationEngine.getInstance())
-                    SettingsManager.completionTranslationRefreshCode = SettingsManager.NATIVE_COMPLETIONS_VERIFY_CODE
+                    SettingsManager.completionTranslationRefreshCode = completionRefreshSignature
                     TaskProgressManager.finish()
                 }
                 // 翻译引擎加载完成后，预热翻译缓存

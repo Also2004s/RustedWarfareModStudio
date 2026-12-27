@@ -528,6 +528,10 @@ class IniLanguage(private val delegate: TextMateLanguage) : EmptyLanguage() {
     @Volatile
     var sectionCompletionEnabled: Boolean = false
 
+    /** 节名补全是否翻译为中文：中文视图为 true，英文视图为 false（保持英文节名） */
+    @Volatile
+    var translateSectionToChinese: Boolean = true
+
     @Volatile
     var bracketDiagnosticsEnabled: Boolean = false
 
@@ -577,7 +581,8 @@ class IniLanguage(private val delegate: TextMateLanguage) : EmptyLanguage() {
                 index,
                 currentSectionName,
                 sectionFilters,
-                sectionCompletionEnabled
+                sectionCompletionEnabled,
+                translateSectionToChinese
             )
         } catch (e: Exception) {
             Log.e(TAG, "getCompletions failed", e)
