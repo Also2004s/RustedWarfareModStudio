@@ -467,7 +467,22 @@ fun DeveloperModeScreen(
         Spacer(Modifier.height(16.dp))
 
         SectionAnchor(3)
-        SectionHeader(Icons.Default.Animation, "仿真")
+        SectionHeader(Icons.Default.Animation, "仿真与内置引擎")
+        DevGroupTitle("内置游戏引擎")
+        SettingsCard {
+            DevSwitchCompact(
+                icon = Icons.Default.VideogameAsset,
+                title = "内置游戏引擎",
+                subtitle = "开启后，编辑器里的「坐标可视化」入口会替换为「内置游戏引擎」：可验证代码、模拟移动/炮塔/投射物并按真实贴图播放帧动画；关闭则恢复旧坐标可视化",
+                checked = SettingsManager.devBuiltInGameEngine,
+                onCheckedChange = { SettingsManager.devBuiltInGameEngine = it },
+                isFirst = true,
+                isLast = true
+            )
+        }
+
+        Spacer(Modifier.height(10.dp))
+        DevGroupTitle("公式仿真")
         SettingsCard {
             DevActionRow(
                 icon = Icons.Default.Animation,
@@ -649,7 +664,7 @@ private val DEV_SECTIONS: List<Pair<ImageVector, String>> = listOf(
     Icons.Default.Code to "代码补全",
     Icons.Default.Language to "解析与翻译",
     Icons.Default.Visibility to "界面显示",
-    Icons.Default.Animation to "仿真",
+    Icons.Default.Animation to "仿真与引擎",
     Icons.Default.Save to "保存功能",
     Icons.Default.Folder to "文件操作",
     Icons.Default.SmartToy to "AI 助手"

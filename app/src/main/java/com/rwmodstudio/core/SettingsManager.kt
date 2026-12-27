@@ -864,6 +864,11 @@ object SettingsManager {
         get() = settings.getBoolean("dev_coord_visual_v2", true)
         set(value) = settings.edit().putBoolean("dev_coord_visual_v2", value).apply()
 
+    /** 内置游戏引擎（开发者实验功能）：开启后编辑器原「坐标可视化」入口改为「内置游戏引擎」 */
+    var devBuiltInGameEngine: Boolean
+        get() = settings.getBoolean("dev_builtin_game_engine", false)
+        set(value) = settings.edit().putBoolean("dev_builtin_game_engine", value).apply()
+
     // === 补全相关子开关 ===
     var devCompletionProvider: Boolean
         get() = settings.getBoolean("dev_completion_provider", true)

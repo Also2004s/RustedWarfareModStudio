@@ -105,7 +105,7 @@ import kotlin.math.roundToInt
 
 private const val TAG = "MainApp"
 
-enum class Screen { HOME, BROWSER, EDITOR, AUDIO, CODE_REF, SETTINGS, TRANSLATION, CUSTOM, DEVELOPER, COMPLETION_TYPES, COMPLETION_BLOCKLIST, COMPLETION_FILTER, SECTION_COMPLETION, TRANSLATION_BLOCK, COORD_VISUAL, SIM_ANIM, VERSION_COMPARE, PROJECT_MANAGER, TODO_LIST, MOD_INFO, HIGHLIGHT_RULES, SORT_CUSTOM, RECYCLE_BIN, TEXT_VIEWER }
+enum class Screen { HOME, BROWSER, EDITOR, AUDIO, CODE_REF, SETTINGS, TRANSLATION, CUSTOM, DEVELOPER, COMPLETION_TYPES, COMPLETION_BLOCKLIST, COMPLETION_FILTER, SECTION_COMPLETION, TRANSLATION_BLOCK, COORD_VISUAL, BUILT_IN_ENGINE, SIM_ANIM, VERSION_COMPARE, PROJECT_MANAGER, TODO_LIST, MOD_INFO, HIGHLIGHT_RULES, SORT_CUSTOM, RECYCLE_BIN, TEXT_VIEWER }
 
 private val screenSaver: Saver<Screen, String> = Saver(
     save = { it.name },
@@ -208,6 +208,10 @@ fun MainApp() {
     var coordVisualText by remember { mutableStateOf("") }
     var coordVisualResult by remember { mutableStateOf<String?>(null) }
     var coordVisualResultTick by remember { mutableIntStateOf(0) }
+    // 内置游戏引擎页：从编辑器进入时携带当前未保存文本、文件路径与项目根
+    var builtInEngineText by remember { mutableStateOf("") }
+    var builtInEnginePath by remember { mutableStateOf("") }
+    var builtInEngineProjectRoot by remember { mutableStateOf("") }
     // 工作区：最近打开文件的完整缓冲（文本+光标+滚动+行尾灯泡），最多保留 5 个（含当前文件）。
     // 单活跃实例架构：非当前文件不持有存活视图，只保存缓冲；排到工作区窗口之外的缓冲自动落盘保存。
     var workspace by remember { mutableStateOf(mapOf<String, EditorWorkspaceEntry>()) }
@@ -921,6 +925,7 @@ fun MainApp() {
                     Screen.COMPLETION_FILTER -> "补全筛选"
                     Screen.SECTION_COMPLETION -> "节补全管理"
                     Screen.COORD_VISUAL -> "坐标可视化"
+                    Screen.BUILT_IN_ENGINE -> "内置游戏引擎"
                     Screen.SIM_ANIM -> "仿真动画"
                     Screen.VERSION_COMPARE -> "版本对比"
                     Screen.PROJECT_MANAGER -> "项目管理"
@@ -1130,6 +1135,7 @@ fun MainApp() {
             val landscapeWide = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
             val fullWidthScreen = currentScreen == Screen.HOME || currentScreen == Screen.BROWSER ||
                 currentScreen == Screen.EDITOR || currentScreen == Screen.COORD_VISUAL ||
+                currentScreen == Screen.BUILT_IN_ENGINE ||
                 currentScreen == Screen.SIM_ANIM || currentScreen == Screen.VERSION_COMPARE ||
                 // 只读查看器需要横向滚动，横屏下不限宽
                 currentScreen == Screen.TEXT_VIEWER ||
@@ -1413,6 +1419,13 @@ fun MainApp() {
                                         cacheEditorStateBeforeLeave()
                                         coordVisualText = text
                                         pushScreen(Screen.COORD_VISUAL)
+                                            },
+                                            onOpenBuiltInEngine = { text ->
+                                                cacheEditorStateBeforeLeave()
+                                                builtInEngineText = text
+                                                builtInEnginePath = path
+                                                builtInEngineProjectRoot = projectRoot
+                                                pushScreen(Screen.BUILT_IN_ENGINE)
                                             },
                                             onTextChange = { editorTextHolder.text = it },
                                             // 平板双栏：保存指令要发给两格（否则只存聚焦那一格，另一格的修改关掉 App 就丢）；
@@ -1800,6 +1813,21 @@ fun MainApp() {
                         }
                     )
                     Screen.SIM_ANIM -> SimAnimScreen()
+                    Screen.BUILT_IN_ENGINE -> BuiltInEngineScreen(
+                        initialText = builtInEngineText,
+                        filePath = builtInEnginePath,
+                        projectRoot = builtInEngineProjectRoot,
+                        onBack = { currentScreen = popScreen(Screen.EDITOR) },
+                        onJumpToEditor = { targetPath, line ->
+                            selectedFile = File(targetPath).name to targetPath
+                            browserStartPath = File(targetPath).parentFile?.absolutePath ?: browserStartPath
+                            editorJumpLine = line
+                            editorJumpColumnStart = -1
+                            editorJumpColumnEnd = -1
+                            editorJumpTick++
+                            currentScreen = popScreen(Screen.EDITOR)
+                        }
+                    )
                     Screen.VERSION_COMPARE -> VersionCompareScreen(
                         defaultPath = defaultPath,
                         onBack = { currentScreen = Screen.HOME }

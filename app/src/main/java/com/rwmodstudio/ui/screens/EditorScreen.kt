@@ -344,6 +344,7 @@ fun EditorScreen(
     saveAndExit: Boolean = false, onSaveAndExitDone: (Boolean) -> Unit = {},
     onNavigate: (Screen) -> Unit = {},
     onOpenCoordVisual: ((String) -> Unit)? = null,
+    onOpenBuiltInEngine: ((String) -> Unit)? = null,
     onTextChange: ((String) -> Unit)? = null,
     saveTrigger: Int = 0,
     onSaveTriggerConsumed: () -> Unit = {},
@@ -1923,9 +1924,28 @@ fun EditorScreen(
                                     }
                                 })
                             }
-                            if (SettingsManager.devCoordVisual && onOpenCoordVisual != null) {
+                            val useBuiltInEngine = SettingsManager.devBuiltInGameEngine && onOpenBuiltInEngine != null
+                            val showCoordEntry = useBuiltInEngine || (SettingsManager.devCoordVisual && onOpenCoordVisual != null)
+                            if (showCoordEntry) {
                                 HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
-                                PlainMenuItem(icon = Icons.Default.Visibility, title = "坐标可视化", onClick = { showMore = false; onOpenCoordVisual(text) })
+                                PlainMenuItem(
+                                    icon = Icons.Default.Visibility,
+                                    title = if (useBuiltInEngine) "内置游戏引擎" else "坐标可视化",
+                                    onClick = {
+                                        showMore = false
+                                        if (useBuiltInEngine) {
+                                            val current = latestEditorText.ifEmpty { text }
+                                            if (showChinese && isEnglish && SettingsManager.devTranslationEngine && engine.isLoaded) {
+                                                scope.launch {
+                                                    val raw = try {
+                                                        withContext(Dispatchers.Default) { engine.translateToEnglish(current, autoSpace, litLines) }
+                                                    } catch (_: Throwable) { current }
+                                                    onOpenBuiltInEngine?.invoke(raw.ifEmpty { current })
+                                                }
+                                            } else onOpenBuiltInEngine?.invoke(current)
+                                        } else onOpenCoordVisual?.invoke(text)
+                                    }
+                                )
                             }
                             if (SettingsManager.devShowCopyPath) {
                                 HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
@@ -2248,7 +2268,26 @@ fun EditorScreen(
                                                 onIcon = { fabExpanded = false; navigateAway(Screen.CUSTOM) }
                                             )
                                         },
-                                        (SettingsManager.devCoordVisual && onOpenCoordVisual != null) to {
+                                        (SettingsManager.devBuiltInGameEngine && onOpenBuiltInEngine != null) to {
+                                            fun openBuiltInFromFab() {
+                                                fabExpanded = false
+                                                val current = latestEditorText.ifEmpty { text }
+                                                if (showChinese && isEnglish && SettingsManager.devTranslationEngine && engine.isLoaded) {
+                                                    scope.launch {
+                                                        val raw = try {
+                                                            withContext(Dispatchers.Default) { engine.translateToEnglish(current, autoSpace, litLines) }
+                                                        } catch (_: Throwable) { current }
+                                                        onOpenBuiltInEngine?.invoke(raw.ifEmpty { current })
+                                                    }
+                                                } else onOpenBuiltInEngine?.invoke(current)
+                                            }
+                                            EditorFabMenuRow(
+                                                title = "内置游戏引擎", icon = Icons.Default.Visibility,
+                                                onLabel = { openBuiltInFromFab() },
+                                                onIcon = { openBuiltInFromFab() }
+                                            )
+                                        },
+                                        (!SettingsManager.devBuiltInGameEngine && SettingsManager.devCoordVisual && onOpenCoordVisual != null) to {
                                             EditorFabMenuRow(
                                                 title = "坐标可视化", icon = Icons.Default.Visibility,
                                                 onLabel = { fabExpanded = false; onOpenCoordVisual?.invoke(text) },

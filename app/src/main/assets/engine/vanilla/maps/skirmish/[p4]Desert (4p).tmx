@@ -1,0 +1,1754 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<map version="1.0" tiledversion="1.0.3" orientation="orthogonal" renderorder="right-down" width="110" height="110" tilewidth="20" tileheight="20" nextobjectid="2">
+ <tileset firstgid="1" name="Mountain" tilewidth="20" tileheight="20" tilecount="35" columns="7">
+  <image source="bitmaps/mountain.png" trans="008a76" width="140" height="100"/>
+  <tile id="7">
+   <properties>
+    <property name="small-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="small-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="9">
+   <properties>
+    <property name="small-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="21">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="22">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="28">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="29">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="36" name="Snow" tilewidth="20" tileheight="20" tilecount="80" columns="8">
+  <image source="bitmaps/snow.png" trans="008a76" width="160" height="200"/>
+  <tile id="14">
+   <properties>
+    <property name="tree" value=""/>
+   </properties>
+  </tile>
+  <tile id="15">
+   <properties>
+    <property name="tree" value=""/>
+   </properties>
+  </tile>
+  <tile id="55">
+   <properties>
+    <property name="tree" value=""/>
+   </properties>
+  </tile>
+  <tile id="79">
+   <properties>
+    <property name="tree" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="116" name="Ice" tilewidth="20" tileheight="20" tilecount="10" columns="5">
+  <image source="bitmaps/ice.png" trans="008a76" width="100" height="40"/>
+  <tile id="9">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="126" name="Long Grass" tilewidth="20" tileheight="20">
+ <image source="bitmaps/longgrass.png" trans="008a76" width="100" height="160"/>
+ <tile id="16">
+  <properties>
+   <property name="trees" value=""/>
+  </properties>
+ </tile>
+</tileset>
+ <tileset firstgid="176" name="Dirt" tilewidth="20" tileheight="20">
+ <image source="bitmaps/dirt.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="186" name="Shallow Water" tilewidth="20" tileheight="20" tilecount="6" columns="3">
+  <image source="bitmaps/shallowwater.png" trans="008a76" width="60" height="40"/>
+  <tile id="0">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="192" name="Water" tilewidth="20" tileheight="20" tilecount="1" columns="1">
+  <image source="bitmaps/water.png" trans="008a76" width="20" height="20"/>
+  <tile id="0">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="193" name="Deep Water" tilewidth="20" tileheight="20" tilecount="1" columns="1">
+  <image source="bitmaps/deepwater.png" trans="008a76" width="20" height="20"/>
+  <tile id="0">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="194" name="Mountain Mountain - Hill" tilewidth="20" tileheight="20">
+ <image source="bitmaps/mountain2mountain_hill.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="215" name="Mountain Snow - Flat" tilewidth="20" tileheight="20">
+ <image source="bitmaps/mountain2snow_flat.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="236" name="Snow Ice - Ridge" tilewidth="20" tileheight="20">
+ <image source="bitmaps/snow2ice_ridge.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="257" name="Ice ShallowWater - Ridge" tilewidth="20" tileheight="20" tilecount="21" columns="3">
+  <image source="bitmaps/ice2shallowwater_ridge.png" trans="008a76" width="60" height="140"/>
+  <tile id="0">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="1">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="2">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="3">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="5">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="6">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="7">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="12">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="14">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="18">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="20">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="278" name="ShallowWater Water - Flat" tilewidth="20" tileheight="20" tilecount="21" columns="3">
+  <image source="bitmaps/shallowwater2water_flat.png" trans="008a76" width="60" height="140"/>
+  <tile id="0">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="1">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="2">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="3">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="5">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="6">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="7">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="12">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="14">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="18">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+  <tile id="20">
+   <properties>
+    <property name="water" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="299" name="Water DeepWater - Flat" tilewidth="20" tileheight="20">
+ <image source="bitmaps/water2deepwater_flat.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="320" name="LongGrass ShallowWater - Ridge" tilewidth="20" tileheight="20" tilecount="30" columns="3">
+ <image source="bitmaps/longgrass2shallowwater_ridge.png" trans="008a76" width="60" height="200"/>
+ <tile id="0">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="1">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="2">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="3">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="5">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="6">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="7">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="8">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="9">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="11">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="12">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="14">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="18">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="20">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="21">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="23">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="24">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="26">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="27">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="28">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+ <tile id="29">
+  <properties>
+   <property name="large-cliff" value=""/>
+  </properties>
+ </tile>
+</tileset>
+ <tileset firstgid="350" name="LongGrass Dirt - Flat" tilewidth="20" tileheight="20">
+ <image source="bitmaps/longgrass2dirt_flat.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="371" name="misc" tilewidth="20" tileheight="20" tilecount="24" columns="3">
+  <image source="bitmaps/misc.png" width="79" height="160"/>
+  <tile id="4">
+   <properties>
+    <property name="res_pool" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="395" name="units" tilewidth="20" tileheight="20" spacing="1" margin="1" tilecount="279" columns="9">
+ <image source="bitmaps/units.png" width="200" height="665"/>
+ <tile id="0">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="builderShip"/>
+  </properties>
+ </tile>
+ <tile id="1">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="2">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="tank"/>
+  </properties>
+ </tile>
+ <tile id="3">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="artillery"/>
+  </properties>
+ </tile>
+ <tile id="4">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="heavyTank"/>
+  </properties>
+ </tile>
+ <tile id="5">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="hoverTank"/>
+  </properties>
+ </tile>
+ <tile id="6">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="7">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="8">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="antiAirTurret"/>
+  </properties>
+ </tile>
+ <tile id="9">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="experimentalSpider"/>
+  </properties>
+ </tile>
+ <tile id="10">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="helicopter"/>
+  </properties>
+ </tile>
+ <tile id="11">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="airShip"/>
+  </properties>
+ </tile>
+ <tile id="12">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="amphibiousJet"/>
+  </properties>
+ </tile>
+ <tile id="13">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="mechFactory"/>
+  </properties>
+ </tile>
+ <tile id="14">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="seaFactory"/>
+  </properties>
+ </tile>
+ <tile id="15">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="landFactory"/>
+  </properties>
+ </tile>
+ <tile id="16">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="airFactory"/>
+  </properties>
+ </tile>
+ <tile id="17">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="extractor"/>
+  </properties>
+ </tile>
+ <tile id="18">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="attackSubmarine"/>
+  </properties>
+ </tile>
+ <tile id="19">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="scoutShip"/>
+  </properties>
+ </tile>
+ <tile id="20">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="hovercraft"/>
+  </properties>
+ </tile>
+ <tile id="21">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="gunBoat"/>
+  </properties>
+ </tile>
+ <tile id="22">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="battleShip"/>
+  </properties>
+ </tile>
+ <tile id="23">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="laserDefence"/>
+  </properties>
+ </tile>
+ <tile id="24">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="experimentalLandFactory"/>
+  </properties>
+ </tile>
+ <tile id="25">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="repairbay"/>
+  </properties>
+ </tile>
+ <tile id="26">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="fabricator"/>
+  </properties>
+ </tile>
+ <tile id="27">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="experimentalHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="28">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="experimentalTank"/>
+  </properties>
+ </tile>
+ <tile id="29">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="mammothTank"/>
+  </properties>
+ </tile>
+ <tile id="30">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="dropship"/>
+  </properties>
+ </tile>
+ <tile id="31">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="gunShip"/>
+  </properties>
+ </tile>
+ <tile id="32">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="laserTank"/>
+  </properties>
+ </tile>
+ <tile id="33">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="heavyHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="34">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="nukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="35">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="antiNukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="36">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="experimentalDropship"/>
+  </properties>
+ </tile>
+ <tile id="37">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="heavyBattleship"/>
+  </properties>
+ </tile>
+ <tile id="38">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="missileTank"/>
+  </properties>
+ </tile>
+ <tile id="39">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="combatEngineer"/>
+  </properties>
+ </tile>
+ <tile id="40">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="bomber"/>
+  </properties>
+ </tile>
+ <tile id="41">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="mechMinigun"/>
+  </properties>
+ </tile>
+ <tile id="42">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="mechBunker"/>
+  </properties>
+ </tile>
+ <tile id="45">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="builderShip"/>
+  </properties>
+ </tile>
+ <tile id="46">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="47">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="tank"/>
+  </properties>
+ </tile>
+ <tile id="48">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="artillery"/>
+  </properties>
+ </tile>
+ <tile id="49">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="heavyTank"/>
+  </properties>
+ </tile>
+ <tile id="50">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="hoverTank"/>
+  </properties>
+ </tile>
+ <tile id="51">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="52">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="53">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="antiAirTurret"/>
+  </properties>
+ </tile>
+ <tile id="54">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="experimentalSpider"/>
+  </properties>
+ </tile>
+ <tile id="55">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="helicopter"/>
+  </properties>
+ </tile>
+ <tile id="56">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="airShip"/>
+  </properties>
+ </tile>
+ <tile id="57">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="amphibiousJet"/>
+  </properties>
+ </tile>
+ <tile id="58">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="mechFactory"/>
+  </properties>
+ </tile>
+ <tile id="59">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="seaFactory"/>
+  </properties>
+ </tile>
+ <tile id="60">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="landFactory"/>
+  </properties>
+ </tile>
+ <tile id="61">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="airFactory"/>
+  </properties>
+ </tile>
+ <tile id="62">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="extractor"/>
+  </properties>
+ </tile>
+ <tile id="63">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="attackSubmarine"/>
+  </properties>
+ </tile>
+ <tile id="64">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="scoutShip"/>
+  </properties>
+ </tile>
+ <tile id="65">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="hovercraft"/>
+  </properties>
+ </tile>
+ <tile id="66">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="gunBoat"/>
+  </properties>
+ </tile>
+ <tile id="67">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="battleShip"/>
+  </properties>
+ </tile>
+ <tile id="68">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="laserDefence"/>
+  </properties>
+ </tile>
+ <tile id="69">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="experimentalLandFactory"/>
+  </properties>
+ </tile>
+ <tile id="70">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="repairbay"/>
+  </properties>
+ </tile>
+ <tile id="71">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="fabricator"/>
+  </properties>
+ </tile>
+ <tile id="72">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="experimentalHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="73">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="experimentalTank"/>
+  </properties>
+ </tile>
+ <tile id="74">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="mammothTank"/>
+  </properties>
+ </tile>
+ <tile id="75">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="dropship"/>
+  </properties>
+ </tile>
+ <tile id="76">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="gunShip"/>
+  </properties>
+ </tile>
+ <tile id="77">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="laserTank"/>
+  </properties>
+ </tile>
+ <tile id="78">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="heavyHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="79">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="nukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="80">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="antiNukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="81">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="experimentalSpider"/>
+  </properties>
+ </tile>
+ <tile id="82">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="83">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="tank"/>
+  </properties>
+ </tile>
+ <tile id="84">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="heavyHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="85">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="heavyTank"/>
+  </properties>
+ </tile>
+ <tile id="87">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="88">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="89">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="antiAirTurret"/>
+  </properties>
+ </tile>
+ <tile id="90">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="experimentalDropship"/>
+  </properties>
+ </tile>
+ <tile id="91">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="heavyBattleship"/>
+  </properties>
+ </tile>
+ <tile id="92">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="missileTank"/>
+  </properties>
+ </tile>
+ <tile id="93">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="combatEngineer"/>
+  </properties>
+ </tile>
+ <tile id="96">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="landFactory"/>
+  </properties>
+ </tile>
+ <tile id="97">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="airFactory"/>
+  </properties>
+ </tile>
+ <tile id="98">
+  <properties>
+   <property name="team" value="2"/>
+   <property name="unit" value="extractor"/>
+  </properties>
+ </tile>
+ <tile id="99">
+  <properties>
+   <property name="showFog" value="5"/>
+  </properties>
+ </tile>
+ <tile id="100">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="101">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="experimentalSpider"/>
+  </properties>
+ </tile>
+ <tile id="102">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="heavyHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="105">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="108">
+  <properties>
+   <property name="showFog" value="10"/>
+  </properties>
+ </tile>
+ <tile id="109">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="helicopter"/>
+  </properties>
+ </tile>
+ <tile id="117">
+  <properties>
+   <property name="showFog" value="20"/>
+  </properties>
+ </tile>
+ <tile id="118">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="scoutShip"/>
+  </properties>
+ </tile>
+ <tile id="119">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="hovercraft"/>
+  </properties>
+ </tile>
+ <tile id="120">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="gunBoat"/>
+  </properties>
+ </tile>
+ <tile id="124">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="nukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="125">
+  <properties>
+   <property name="team" value="3"/>
+   <property name="unit" value="antiNukeLaucher"/>
+  </properties>
+ </tile>
+ <tile id="126">
+  <properties>
+   <property name="showFog" value="40"/>
+  </properties>
+ </tile>
+ <tile id="136">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="141">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="144">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="ladyBug"/>
+  </properties>
+ </tile>
+ <tile id="145">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="bugMelee"/>
+  </properties>
+ </tile>
+ <tile id="146">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="bugSpore"/>
+  </properties>
+ </tile>
+ <tile id="147">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="bugNest"/>
+  </properties>
+ </tile>
+ <tile id="148">
+  <properties>
+   <property name="team" value="4"/>
+   <property name="unit" value="bugRanged"/>
+  </properties>
+ </tile>
+ <tile id="153">
+  <properties>
+   <property name="team" value="5"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="154">
+  <properties>
+   <property name="team" value="5"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="155">
+  <properties>
+   <property name="team" value="6"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="156">
+  <properties>
+   <property name="team" value="6"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="157">
+  <properties>
+   <property name="team" value="7"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="158">
+  <properties>
+   <property name="team" value="7"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="159">
+  <properties>
+   <property name="team" value="8"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="160">
+  <properties>
+   <property name="team" value="8"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="171">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="ladyBug"/>
+  </properties>
+ </tile>
+ <tile id="172">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="bugMelee"/>
+  </properties>
+ </tile>
+ <tile id="173">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="bugSpore"/>
+  </properties>
+ </tile>
+ <tile id="174">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="bugNest"/>
+  </properties>
+ </tile>
+ <tile id="175">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="unit" value="bugRanged"/>
+  </properties>
+ </tile>
+ <tile id="177">
+  <properties>
+   <property name="team" value="9"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="178">
+  <properties>
+   <property name="team" value="9"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="180">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="ladyBug"/>
+  </properties>
+ </tile>
+ <tile id="181">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugMelee"/>
+  </properties>
+ </tile>
+ <tile id="182">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugSpore"/>
+  </properties>
+ </tile>
+ <tile id="183">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugNest"/>
+  </properties>
+ </tile>
+ <tile id="184">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugRanged"/>
+  </properties>
+ </tile>
+ <tile id="188">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="crystalResource"/>
+  </properties>
+ </tile>
+ <tile id="189">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugMeleeSmall"/>
+  </properties>
+ </tile>
+ <tile id="190">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="bugMeleeLarge"/>
+  </properties>
+ </tile>
+ <tile id="207">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="builderShip"/>
+  </properties>
+ </tile>
+ <tile id="208">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="builder"/>
+  </properties>
+ </tile>
+ <tile id="209">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="tank"/>
+  </properties>
+ </tile>
+ <tile id="210">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="artillery"/>
+  </properties>
+ </tile>
+ <tile id="211">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="heavyTank"/>
+  </properties>
+ </tile>
+ <tile id="212">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="hoverTank"/>
+  </properties>
+ </tile>
+ <tile id="213">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="commandCenter"/>
+  </properties>
+ </tile>
+ <tile id="214">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="215">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="antiAirTurret"/>
+  </properties>
+ </tile>
+ <tile id="217">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="helicopter"/>
+  </properties>
+ </tile>
+ <tile id="218">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="airShip"/>
+  </properties>
+ </tile>
+ <tile id="219">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="amphibiousJet"/>
+  </properties>
+ </tile>
+ <tile id="221">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="seaFactory"/>
+  </properties>
+ </tile>
+ <tile id="222">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="landFactory"/>
+  </properties>
+ </tile>
+ <tile id="223">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="airFactory"/>
+  </properties>
+ </tile>
+ <tile id="224">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="extractor"/>
+  </properties>
+ </tile>
+ <tile id="225">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="attackSubmarine"/>
+  </properties>
+ </tile>
+ <tile id="226">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="scoutShip"/>
+  </properties>
+ </tile>
+ <tile id="227">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="hovercraft"/>
+  </properties>
+ </tile>
+ <tile id="228">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="gunBoat"/>
+  </properties>
+ </tile>
+ <tile id="229">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="battleShip"/>
+  </properties>
+ </tile>
+ <tile id="230">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="laserDefence"/>
+  </properties>
+ </tile>
+ <tile id="231">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="experimentalLandFactory"/>
+  </properties>
+ </tile>
+ <tile id="232">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="repairbay"/>
+  </properties>
+ </tile>
+ <tile id="233">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="fabricator"/>
+  </properties>
+ </tile>
+ <tile id="235">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="experimentalTank"/>
+  </properties>
+ </tile>
+ <tile id="236">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="mammothTank"/>
+  </properties>
+ </tile>
+ <tile id="237">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="dropship"/>
+  </properties>
+ </tile>
+ <tile id="238">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="gunShip"/>
+  </properties>
+ </tile>
+ <tile id="239">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="laserTank"/>
+  </properties>
+ </tile>
+ <tile id="240">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="heavyHoverTank"/>
+  </properties>
+ </tile>
+ <tile id="244">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="experiementalCarrier"/>
+  </properties>
+ </tile>
+ <tile id="245">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="nautilusSubmarineSurface"/>
+  </properties>
+ </tile>
+ <tile id="246">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="heavyMissileShip"/>
+  </properties>
+ </tile>
+ <tile id="247">
+  <properties>
+   <property name="team" value="-1"/>
+   <property name="unit" value="nautilusSubmarine"/>
+  </properties>
+ </tile>
+ <tile id="252">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="type" value="gunT2"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="253">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="type" value="artillery"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="254">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="type" value="flamethrower"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="256">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="type" value="gunT2"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="257">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="type" value="artillery"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="258">
+  <properties>
+   <property name="team" value="0"/>
+   <property name="type" value="flamethrower"/>
+   <property name="unit" value="turret"/>
+  </properties>
+ </tile>
+ <tile id="261">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="mechMissile"/>
+  </properties>
+ </tile>
+ <tile id="262">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="mechLaser"/>
+  </properties>
+ </tile>
+ <tile id="265">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="scout"/>
+  </properties>
+ </tile>
+ <tile id="266">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="lightGunship"/>
+  </properties>
+ </tile>
+ <tile id="270">
+  <properties>
+   <property name="team" value="1"/>
+   <property name="unit" value="mechGun"/>
+  </properties>
+ </tile>
+</tileset>
+ <tileset firstgid="674" name="Ice Ice - Flat" tilewidth="20" tileheight="20" tilecount="21" columns="3">
+  <image source="bitmaps/ice2ice_flat.png" trans="008a76" width="60" height="140"/>
+  <tile id="0">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="1">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="2">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="3">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="5">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="6">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="7">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="12">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="14">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="18">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="20">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="695" name="Ice ShallowWater - Broken" tilewidth="20" tileheight="20" tilecount="21" columns="3">
+  <image source="bitmaps/ice2shallowwater_broken.png" trans="008a76" width="60" height="140"/>
+  <tile id="0">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="1">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="2">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="3">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="5">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="6">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="7">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="12">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="14">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="18">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+  <tile id="20">
+   <properties>
+    <property name="cliff-soft" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="716" name="Dirt ShalowWater - Ridge" tilewidth="20" tileheight="20">
+ <image source="bitmaps/dirt2shallowwater_ridge.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="737" name="Mountain ShallowWater - Ridge" tilewidth="20" tileheight="20">
+ <image source="bitmaps/mountain2shallowwater_ridge.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="758" name="Sand ShallowWater - Ridge" tilewidth="20" tileheight="20" tilecount="21" columns="3">
+  <image source="bitmaps/sand2shallowwater_ridge.png" trans="008a76" width="60" height="140"/>
+  <tile id="0">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="1">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="2">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="3">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="5">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="6">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="7">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="8">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="12">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="14">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="18">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+  <tile id="20">
+   <properties>
+    <property name="cliff" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="779" name="Snow Snow - Ridge" tilewidth="20" tileheight="20">
+ <image source="bitmaps/snow2snow_ridge.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="800" name="Stone Snow - Ridge" tilewidth="20" tileheight="20">
+ <image source="bitmaps/stone2snow.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="821" name="Sand" tilewidth="20" tileheight="20" tilecount="42" columns="7">
+  <image source="bitmaps/sand.png" trans="008a76" width="140" height="120"/>
+  <tile id="28">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="29">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="31">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="35">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="36">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="38">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+  <tile id="40">
+   <properties>
+    <property name="large-rock" value=""/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="863" name="Mountain Sand - Flat" tilewidth="20" tileheight="20">
+ <image source="bitmaps/mountain2sand_flat.png" trans="008a76"/>
+</tileset>
+ <tileset firstgid="884" name="misc" tilewidth="20" tileheight="20" tilecount="24" columns="3">
+  <image source="bitmaps/misc.png" width="79" height="160"/>
+  <tile id="4">
+   <properties>
+    <property name="res_pool" value=""/>
+   </properties>
+  </tile>
+  <tile id="9">
+   <properties>
+    <property name="team" value="none"/>
+    <property name="unit" value="tree"/>
+   </properties>
+  </tile>
+ </tileset>
+ <tileset firstgid="908" name="Sand LandGrass - Flat" tilewidth="20" tileheight="20">
+ <image source="bitmaps/sand2longgrass_flat.png" trans="008a76"/>
+</tileset>
+ <layer name="Ground" width="110" height="110">
+  <data encoding="base64" compression="gzip">
+   H4sIAAAAAAAAA+3dy27UMBiG4dC5pu5ABW6DBQW1sEAsEHuugIOgrLgULqyAOAgjZtQQnIwTn77ffhfPplUrd77YsRP77+luGE4BAAAg4d5e7XbU8tJ5svfC87Xp93pyX6ANc5k9dW4Nf13uMxp/7eCxQHtbtGXcuPDkM6fV3CyOteSmbW6cJjebnjuPArOzmpvFcTBldlZzG1OdH24VMl62kFsMxX77p8+d75b7XY3cFD8rRUtjpkpurY11KbM793gm0Db8K+Ya5vpPg3sCrOGa5bNpTe/vvQAA5YzvN6ynyuLzto25GnDjjkAbkMZdgTYg3PXJMHxxvp7UbwvCfXN5fR6G4Xui3JiT5Hc2k9ttgbbhf6+dN85b54fL66fzi3FS3jvnletj7z3fyzU/YU2eNzfo+uBcOR9X/hxzDh2MX0B/6PcAAKtYR7SDLIGyrPY5X22bY7Vveq6Bo2Ba72ZsqfYNZ5brWlN/g9x0kJtN5GYTudlEbjaRm01r6oKNPdxp1uSwuoYulR39TMPa8ZLcNJCbTeRmE7nZFFI/0ZdbT/M3ZaVrzpJ72ux89ROppainpX2f1L/qQ0vXLID2PRBoAwD0IvVa4Ng+U+jlHLLPlPz0hDx3vyS7ZFKtqUPfl5CdljXvuchOB+8nbVqbG3OV9c4Ecpvmx/qhjq37TBlL60udHbnZzI7cbGbny21cU7X239mi2PMwc7kdanN+6jC7EntLcufWW13VUvuBUoyVvtwONVW31FVF3uxUz6ApWuqHMc+erZ1Bo8b/jV6egbW2XzH2GVhsfuzxLZvbOD9rfa8FudYEyGvtGTRyW1b6PhqzpiO3uqZn0NaeA0U5S/069N7XQm4tzWtjz+/meHc/Fvq/Zsd7fnuZ+4Zkp9zfpnt+t647c/bHXL/72Nlr5WeVc2O98rUGcpujfj/PkZvFZ53qOU3N3Z+t9jdrn39sdpbuyYCKnsYJi/dRpMd1AEDdb8Fk1xUQvQAA
+  </data>
+ </layer>
+ <layer name="Items" width="110" height="110">
+  <data encoding="base64" compression="gzip">
+   H4sIAAAAAAAAA+3dTQrCMBAG0BRv504RUcRT+K94d4NrBZsW0onvQfaBbxiaFCYpAQAAQH2HLqVjXqeu9k7o45zzuuR1lVsot5zXPa+H3AAAAABGt57V3gEl9nIDJmiuN4W0yLktZRfOJme2lRsAQG9P31AAb/ohAAAAAADAb/xXaY+ZQTFFmhlUWmMt1makmUGlNRapNltUWmORavOTFvvFP9AvYoreL6AlzucAAAAQ18q5PqSd3AAAAACACfGuznA17uu9qzOc+3oAAAAAAL4xgyYmM2hiMoMGAAAAAGB8L56769MQvQAA
+  </data>
+ </layer>
+ <layer name="Units" width="110" height="110">
+  <data encoding="base64" compression="gzip">
+   H4sIAAAAAAAAA+3UwQmAMBAEwKR/PyknHzvxkwbysQBbiLCg6EwBy3GwWwoAAADAf4z69AVA2q7XUYd/wud0vQYAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAWHbWXFYLZgG8xQxu22YnAQAA4JYLYdoC9BC9AAA=
+  </data>
+ </layer>
+ <objectgroup name="Triggers">
+  <object id="1" name="map_info" x="29" y="53" width="203" height="122">
+   <properties>
+    <property name="type" value="skirmish"/>
+   </properties>
+  </object>
+ </objectgroup>
+</map>
