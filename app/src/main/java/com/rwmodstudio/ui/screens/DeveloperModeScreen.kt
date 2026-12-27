@@ -30,6 +30,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.SettingsManager
+import com.rwmodstudio.core.translation.TranslationCacheRefresher
 import com.rwmodstudio.ui.theme.*
 
 @Composable
@@ -282,6 +283,7 @@ fun DeveloperModeScreen(
         Spacer(Modifier.height(10.dp))
         DevGroupTitle("翻译")
         SettingsCard {
+            val shieldFixContext = LocalContext.current
             DevSwitchCompact(
                 icon = Icons.Default.Translate,
                 title = "翻译自动空格",
@@ -295,7 +297,18 @@ fun DeveloperModeScreen(
                 title = "完全匹配翻译",
                 subtitle = "补全表：无符号分割的英文/中文视为整体，仅整段命中才翻译（如 priceCredits 不再拆译）",
                 checked = SettingsManager.devFullMatchTranslation,
-                onCheckedChange = { SettingsManager.devFullMatchTranslation = it },
+                onCheckedChange = { SettingsManager.devFullMatchTranslation = it }
+            )
+            DevDivider()
+            DevSwitchCompact(
+                icon = Icons.Default.Build,
+                title = "翻译屏蔽系统修复",
+                subtitle = "开启后按最近区域解析文本域/全量域嵌套；关闭保持旧屏蔽逻辑",
+                checked = SettingsManager.devTranslationShieldFix,
+                onCheckedChange = {
+                    SettingsManager.devTranslationShieldFix = it
+                    TranslationCacheRefresher.onSettingsChanged(shieldFixContext)
+                },
                 isLast = true
             )
         }

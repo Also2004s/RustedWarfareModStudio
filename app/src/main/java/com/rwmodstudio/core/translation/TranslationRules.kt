@@ -13,11 +13,12 @@ import com.rwmodstudio.core.SettingsManager
 internal object TranslationRules {
 
     /** 规则语义版本：白名单从“停用名单”改为“允许名单”等语义变化时递增，强制旧翻译缓存失效 */
-    private const val RULES_VERSION = 5
+    private const val RULES_VERSION = 6
 
     fun fingerprint(): String {
         val sb = StringBuilder()
         sb.append("v$RULES_VERSION|")
+        sb.append(if (SettingsManager.devTranslationShieldFix) '1' else '0')
         sb.append(if (SettingsManager.devTranslationBlockTag) '1' else '0')
         sb.append(if (SettingsManager.devTranslationBlockResource) '1' else '0')
         sb.append(if (SettingsManager.devTranslationBlockMemory) '1' else '0')
@@ -25,6 +26,11 @@ internal object TranslationRules {
         val bl = TranslationEngine.getInstance().getBlocklist()
         sb.append(if (bl.enabled) '1' else '0')
         sb.append(if (bl.textFieldOptimize) '1' else '0')
+        sb.append(if (bl.forcePercentVariables) '1' else '0')
+        sb.append(if (bl.blockVariables) '1' else '0')
+        sb.append(if (bl.blockAtTokens) '1' else '0')
+        sb.append(if (bl.blockFileNames) '1' else '0')
+        sb.append(if (bl.blockQuotedDictWords) '1' else '0')
         sb.append(if (bl.propertyMisplacementBlock) '1' else '0')
         // 文本域/属性词名单有 1600+ 项，不能把整份名单直接拼进指纹：
         // 指纹会写进每条文件缓存记录的 libVersion（index.json 按文件各存一份），
@@ -36,6 +42,8 @@ internal object TranslationRules {
                 bl.propertyKeys.sorted().joinToString("\u0002")
         )
         sb.append('\u0003').append(keyDigest)
+        val blockKeysDigest = sha256Hex(bl.keys.sorted().joinToString("\u0002"))
+        sb.append('\u0004').append(blockKeysDigest)
         sb.append('\u0001').append(DisabledWords.words().sorted().joinToString("\u0002"))
         sb.append('\u0001').append(ResourceNameWhitelist.names().sorted().joinToString("\u0002"))
         return sb.toString()

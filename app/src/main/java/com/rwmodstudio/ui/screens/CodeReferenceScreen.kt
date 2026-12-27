@@ -494,7 +494,7 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
                 Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(tc))
                 Spacer(Modifier.width(10.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(item.displayPrimary(), fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = AppCodeFontFamily, color = RustedOnBackground)
+                    Text(item.displayPrimary(), fontSize = 16.sp, fontWeight = FontWeight.Bold, fontFamily = AppCodeFontFamily, color = RustedPrimary)
                     val secondary = item.displaySecondary()
                     if (secondary.isNotEmpty()) Text(secondary, fontSize = 12.sp, fontFamily = AppCodeFontFamily, color = RustedOnBackground.copy(alpha = 0.5f))
                     if (typeText.isNotEmpty()) Text(typeText, fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.5f))
@@ -524,7 +524,7 @@ private fun CodeRefDetailPanel(item: CustomCompletion, onClose: () -> Unit, modi
                     Spacer(Modifier.height(10.dp))
                     Text("说明", fontSize = 11.sp, fontWeight = FontWeight.Medium, color = RustedPrimary)
                     Spacer(Modifier.height(4.dp))
-                    SelectionContainer { Text(item.desc, fontSize = 15.sp, color = RustedOnBackground, lineHeight = 22.sp) }
+                    SelectionContainer { Text(item.desc, fontSize = 16.sp, color = RustedOnBackground, lineHeight = 24.sp) }
                 }
             }
             if (item.example.isNotEmpty()) {
@@ -626,7 +626,7 @@ private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: 
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
     val nameColor by animateColorAsState(
-        targetValue = if (pressed) RustedPrimary else RustedOnBackground,
+        targetValue = if (pressed) RustedSecondary else RustedPrimary,
         animationSpec = tween(120), label = "itemName"
     )
     Column(
@@ -649,7 +649,7 @@ private fun CompletionItemRow(item: CustomCompletion, isUser: Boolean, onClick: 
             if (isUser) Text("自定义", fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.6f))
         }
         if (item.desc.isNotEmpty()) {
-            Text(item.desc, fontSize = 13.sp, color = RustedOnBackground.copy(alpha = 0.75f), lineHeight = 20.sp, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
+            Text(item.desc, fontSize = 14.sp, color = RustedOnBackground, lineHeight = 22.sp, modifier = Modifier.padding(start = 14.dp, top = 2.dp))
         }
         if (typeText.isNotEmpty() || item.category.isNotEmpty()) {
             FlowRow(

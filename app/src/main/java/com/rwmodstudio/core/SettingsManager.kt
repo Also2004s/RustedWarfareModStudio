@@ -909,6 +909,19 @@ object SettingsManager {
     var devFullMatchTranslation: Boolean
         get() = if (::settings.isInitialized) settings.getBoolean("dev_full_match_translation", true) else true
         set(value) = settings.edit().putBoolean("dev_full_match_translation", value).apply()
+
+    /**
+     * 翻译屏蔽系统修复（开发者开关，默认开启）：
+     * 开启后按最近区域解析文本域/全量域嵌套；关闭时保持旧屏蔽逻辑不变。
+     */
+    var devTranslationShieldFix: Boolean
+        get() = devTranslationShieldFixTestOverride
+            ?: if (::settings.isInitialized) settings.getBoolean("dev_translation_shield_fix", true) else true
+        set(value) = settings.edit().putBoolean("dev_translation_shield_fix", value).apply()
+
+    /** 仅 JVM 单测使用：覆盖新开关，避免依赖 SharedPreferences；生产代码不要设置。 */
+    @Volatile
+    internal var devTranslationShieldFixTestOverride: Boolean? = null
     /** 多线程：并行处理缓存预热/项目扫描/搜索/版本对比（默认开启） */
     var devParallelPreheat: Boolean
         get() = if (::settings.isInitialized) settings.getBoolean("dev_parallel_preheat", true) else true

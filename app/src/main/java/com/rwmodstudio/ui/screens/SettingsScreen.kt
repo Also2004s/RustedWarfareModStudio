@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.MenuBook
@@ -22,6 +23,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInParent
@@ -390,6 +392,7 @@ fun SettingsScreen(
                     blockEnabled = it
                     SettingsManager.translationBlockEnabled = it
                     engine.setBlocklistEnabled(context, it)
+                    TranslationCacheRefresher.onSettingsChanged(context)
                 }
             )
             if (blockEnabled) {
@@ -783,7 +786,6 @@ fun SettingsScreen(
         var showBlockSubDialog by remember { mutableStateOf(false) }
         var blockCategoryTab by remember { mutableStateOf(0) } // 0 自定义 / 1 文本域 / 2 属性词
         var blockSearch by remember { mutableStateOf("") }
-        var blockAddText by remember { mutableStateOf("") }
         var blockEngineReady by remember { mutableStateOf(TranslationEngine.getInstance().isLoaded) }
         LaunchedEffect(Unit) {
             val eng = TranslationEngine.getInstance()
@@ -793,6 +795,7 @@ fun SettingsScreen(
         AppDialog(
             onDismissRequest = { showBlockDialog = false },
             title = "翻译屏蔽词",
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
             actions = {
                 DialogActionButton("重置默认", color = RustedError) {
                     val ok = engine.resetBlocklist(context)
@@ -889,37 +892,31 @@ fun SettingsScreen(
                         }
                     }
                     Spacer(Modifier.height(4.dp))
-                    OutlinedTextField(
-                        value = blockSearch,
-                        onValueChange = { blockSearch = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        singleLine = true,
-                        placeholder = { Text("搜索当前分类...", fontSize = 12.sp) },
-                        leadingIcon = { Icon(Icons.Default.Search, null, modifier = Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.4f)) },
-                        textStyle = TextStyle(fontSize = 13.sp)
-                    )
-                    Spacer(Modifier.height(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedTextField(
-                            value = blockAddText,
-                            onValueChange = { blockAddText = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            placeholder = { Text("添加到当前分类", fontSize = 12.sp) },
-                            textStyle = TextStyle(fontSize = 13.sp)
-                        )
+                    Row(
+                        Modifier
+                            .fillMaxWidth()
+                            .height(40.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(RustedSurface)
+                            .border(1.dp, RustedOnBackground.copy(alpha = 0.12f), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Search, null, modifier = Modifier.size(16.dp), tint = RustedOnBackground.copy(alpha = 0.4f))
                         Spacer(Modifier.width(6.dp))
-                        TextButton(onClick = {
-                            val w = blockAddText.trim()
-                            if (w.isNotEmpty()) {
-                                when (blockCategoryTab) {
-                                    1 -> localTextFieldKeys = (localTextFieldKeys + w).distinct()
-                                    2 -> localPropertyKeys = (localPropertyKeys + w).distinct()
-                                    else -> localBlockKeys = (localBlockKeys + w).distinct()
-                                }
-                                blockAddText = ""
+                        Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
+                            if (blockSearch.isEmpty()) {
+                                Text("搜索当前分类...", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.4f))
                             }
-                        }) { Text("添加", fontSize = 13.sp, color = RustedPrimary) }
+                            BasicTextField(
+                                value = blockSearch,
+                                onValueChange = { blockSearch = it },
+                                modifier = Modifier.fillMaxWidth(),
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 13.sp, color = RustedOnBackground),
+                                cursorBrush = SolidColor(RustedPrimary)
+                            )
+                        }
                     }
                     Spacer(Modifier.height(4.dp))
                     val currentList = when (blockCategoryTab) {
