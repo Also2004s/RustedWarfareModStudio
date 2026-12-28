@@ -72,11 +72,17 @@ object BuiltinIniTranslator {
                 val tail = trimmed.substring(close + 1)
                 return@joinToString line.substring(0, line.indexOf('[')) + "[" + translateSection(name) + "]" + tail
             }
-            // 原版 IniParser 只认半角冒号 `:`；全角冒号行原样保留，由解析器报 syntax-fullwidth-colon。
+            // 原版 IniFile.keyValuePattern 同时接受 `=` 与 `:`；取最靠前的分隔符。
             val colon = trimmed.indexOf(':')
-            if (colon <= 0) return@joinToString line
-            val rawKey = trimmed.substring(0, colon).trim()
-            val value = trimmed.substring(colon + 1).trim()
+            val eq = trimmed.indexOf('=')
+            val sep = when {
+                colon < 0 -> eq
+                eq < 0 -> colon
+                else -> minOf(colon, eq)
+            }
+            if (sep <= 0) return@joinToString line
+            val rawKey = trimmed.substring(0, sep).trim()
+            val value = trimmed.substring(sep + 1).trim()
             val indent = line.substring(0, line.indexOf(rawKey))
             indent + translateKey(rawKey) + ": " + translateValue(value)
         }
@@ -142,148 +148,69 @@ data class IniDocument(
 }
 
 object IniParser {
+    /**
+     * 唯一解析入口：直接创建原版移植的 [OriginalIniFile] 读取文本，再把其解析结果转换为验证器使用的 [IniDocument]。
+     * 不再保留第二套自写 INI 解析规则；语法错误映射自原版 IniFile.errors / 抛出异常。
+     */
     fun parse(file: File, relativePath: String, text: String): IniDocument {
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
         val issues = mutableListOf<ValidationIssue>()
-        val sectionBuilders = mutableListOf<SectionBuilder>()
-        val outsideProps = mutableListOf<IniProp>()
-        var current: SectionBuilder? = null
-        var inTriple = false
-        var tripleStartLine = 0
-        var inCommentSection = false
-
         fun addIssue(severity: IssueSeverity, line: Int, section: String, message: String, ruleId: String) {
             issues.add(ValidationIssue(severity, file.absolutePath, line, section, message, ruleId))
         }
 
-        for ((index, raw) in lines.withIndex()) {
-            val lineNo = index + 1
-            val trimmed = raw.trim()
-            if (inTriple) {
-                if (countTripleQuotes(trimmed) % 2 == 1) inTriple = false
-                continue
+        val original: OriginalIniFile
+        try {
+            original = OriginalIniFile(
+                java.io.ByteArrayInputStream(text.toByteArray(Charsets.UTF_8)),
+                file.name
+            )
+        } catch (e: java.io.IOException) {
+            val msg = e.message ?: "INI 解析失败"
+            val lineNo = Regex("""line[ :]+(\d+)""", RegexOption.IGNORE_CASE).find(msg)?.groupValues?.get(1)?.toIntOrNull()
+                ?: lines.size.coerceAtLeast(1)
+            val rule = when {
+                msg.contains("multi-line string") -> "syntax-triple-quote"
+                msg.contains("Key cannot be empty") -> "syntax-empty-key"
+                msg.contains("hidden unicode") -> "syntax-control-char"
+                else -> "syntax-parse-error"
             }
-            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+            addIssue(IssueSeverity.ERROR, lineNo, "", msg, rule)
+            return IniDocument(file, relativePath, lines, emptyList(), emptyList(), issues)
+        }
 
-            if (trimmed.startsWith("[")) {
-                inCommentSection = false
-                val close = trimmed.indexOf(']')
-                val secName: String
-                if (close < 0) {
-                    addIssue(IssueSeverity.ERROR, lineNo, "", "节名缺少右方括号 ]", "syntax-section")
-                    secName = trimmed.substring(1).trim().ifEmpty { "section_$lineNo" }
-                } else {
-                    secName = trimmed.substring(1, close).trim()
-                    val tail = trimmed.substring(close + 1).trim()
-                    if (tail.isNotEmpty() && !tail.startsWith("#")) {
-                        addIssue(IssueSeverity.WARNING, lineNo, secName, "节名后存在多余内容：$tail", "syntax-section-tail")
-                    }
-                    if (secName.isEmpty()) {
-                        addIssue(IssueSeverity.ERROR, lineNo, "", "节名不能为空", "syntax-section-empty")
-                    }
-                }
-                if (secName.startsWith("comment_", ignoreCase = true)) {
-                    // Rusted Warfare 官方约定：comment_ 开头的节整节都是注释，不解析内容
-                    current = null
-                    inCommentSection = true
-                    continue
-                }
-                val builder = SectionBuilder(secName.ifEmpty { "section_$lineNo" }, secName, lineNo)
-                sectionBuilders.add(builder)
-                current = builder
-                continue
-            }
-            if (inCommentSection) continue
-
-            val asciiColon = trimmed.indexOf(':')
-            val fullColon = trimmed.indexOf('：')
-            if (fullColon >= 0 && (asciiColon < 0 || fullColon < asciiColon)) {
-                addIssue(IssueSeverity.ERROR, lineNo, current?.rawName ?: "", "使用了全角冒号「：」，游戏只识别英文半角冒号「:」", "syntax-fullwidth-colon")
-                continue
-            }
-            if (asciiColon <= 0) {
-                addIssue(IssueSeverity.WARNING, lineNo, current?.rawName ?: "", "无法识别的行（缺少 key: value 冒号）：${trimmed.take(60)}", "syntax-unknown-line")
-                continue
-            }
-            val rawKey = trimmed.substring(0, asciiColon).trim()
-            val value = trimmed.substring(asciiColon + 1).trim()
-            if (rawKey.isEmpty()) {
-                addIssue(IssueSeverity.WARNING, lineNo, current?.rawName ?: "", "属性名为空", "syntax-empty-key")
-                continue
-            }
-            if (!rawKey.startsWith("@") && rawKey.any { it.isWhitespace() }) {
-                addIssue(IssueSeverity.WARNING, lineNo, current?.rawName ?: "", "属性名包含空白字符：$rawKey", "syntax-key-space")
-            }
-            val prop = IniProp(normalizeIniKey(rawKey), rawKey, value, lineNo)
-            if (current == null) {
-                outsideProps.add(prop)
-                addIssue(IssueSeverity.WARNING, lineNo, "", "属性位于任何 [节] 之外：$rawKey", "syntax-outside-section")
+        // 原版 IniFile.errors：不在任何节内的行已被单独记录在 outsideRecords；这里处理「无法识别的行」
+        for ((lineNo, raw) in original.errorRecords) {
+            if (raw.contains('：')) {
+                addIssue(IssueSeverity.ERROR, lineNo, "", "使用了全角冒号「：」，游戏只识别英文半角冒号「:」", "syntax-fullwidth-colon")
             } else {
-                current.props.add(prop)
-            }
-            if (countTripleQuotes(value) % 2 == 1) {
-                inTriple = true
-                tripleStartLine = lineNo
-            } else if (!value.startsWith("\"\"\"") && (value.contains("\${") || value.contains("%{"))) {
-                checkLogicBraces(value, lineNo, current?.rawName ?: "") { sev, msg, rule ->
-                    addIssue(sev, lineNo, current?.rawName ?: "", msg, rule)
-                }
+                addIssue(IssueSeverity.WARNING, lineNo, "", "无法识别的行（原版 IniFile 报 Unexpected format）：${raw.trim().take(60)}", "syntax-unknown-line")
             }
         }
-        if (inTriple) {
-            addIssue(IssueSeverity.ERROR, tripleStartLine, "", "三引号 \"\"\" 文本没有闭合", "syntax-triple-quote")
+
+        val builders = LinkedHashMap<String, SectionBuilder>()
+        for ((rawName, lineNo) in original.sectionHeaders) {
+            if (rawName.startsWith("comment_", ignoreCase = true)) continue
+            if (!builders.containsKey(rawName)) {
+                builders[rawName] = SectionBuilder(rawName.ifEmpty { "section_$lineNo" }, rawName, lineNo)
+            }
         }
-        val sections = sectionBuilders.map { it.build() }
+        for (rec in original.propRecords) {
+            if (rec.section.startsWith("comment_", ignoreCase = true)) continue
+            val b = builders[rec.section] ?: SectionBuilder(rec.section, rec.section, rec.line).also {
+                builders[rec.section] = it
+            }
+            b.props.add(IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line))
+        }
+        val outsideProps = mutableListOf<IniProp>()
+        for (rec in original.outsideRecords) {
+            val prop = IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line)
+            outsideProps.add(prop)
+            addIssue(IssueSeverity.WARNING, rec.line, "", "属性位于任何 [节] 之外：${rec.key}", "syntax-outside-section")
+        }
+
+        val sections = builders.values.map { it.build() }
         return IniDocument(file, relativePath, lines, sections, outsideProps, issues)
-    }
-
-    private fun countTripleQuotes(s: String): Int {
-        var count = 0
-        var i = 0
-        while (i + 2 < s.length) {
-            if (s[i] == '"' && s[i + 1] == '"' && s[i + 2] == '"') {
-                count++
-                i += 3
-            } else i++
-        }
-        return count
-    }
-
-    private fun checkLogicBraces(
-        value: String,
-        line: Int,
-        section: String,
-        report: (IssueSeverity, String, String) -> Unit
-    ) {
-        val stack = ArrayDeque<Pair<Char, Int>>()
-        var i = 0
-        while (i < value.length) {
-            val c = value[i]
-            if ((c == '$' || c == '%') && i + 1 < value.length && value[i + 1] == '{') {
-                stack.addLast(c to i)
-                i += 2
-                continue
-            }
-            if (c == '{' && stack.isNotEmpty() && i > 0 && (value[i - 1] == '$' || value[i - 1] == '%')) {
-                i++
-                continue
-            }
-            if (c == '}' && stack.isNotEmpty()) {
-                stack.removeLast()
-            } else if (c == '}' && stack.isEmpty()) {
-                val before = value.take(i).trimEnd()
-                if (before.isNotEmpty() && !before.endsWith("}")) {
-                    if (value.contains("\${") || value.contains("%{")) {
-                        report(IssueSeverity.WARNING, "逻辑表达式存在多余的右花括号 }", "logic-brace")
-                    }
-                }
-            }
-            i++
-        }
-        if (stack.isNotEmpty()) {
-            val (kind, pos) = stack.last()
-            report(IssueSeverity.ERROR, "逻辑表达式未闭合：$kind{（位置 $pos）：${value.take(70)}", "logic-unclosed")
-        }
     }
 
     private class SectionBuilder(val name: String, val rawName: String, val line: Int) {
@@ -291,7 +218,6 @@ object IniParser {
         fun build() = IniSection(name.lowercase(Locale.ROOT), rawName, line, props.toList())
     }
 }
-
 /**
  * 文档来源分层。覆盖优先序对齐原版：当前模组 > 额外模组（兼容旧调用，语义上只加载当前模组）> 原版。
  * 依据 RWX `CustomUnitConfigParser.java`：
@@ -515,7 +441,6 @@ class ProjectIndex(
     fun mergeUnit(doc: IniDocument): MergedUnit {
         val errors = mutableListOf<String>()
         val parents = mutableListOf<IniDocument>()
-        val visitedFiles = mutableSetOf<String>()
         val merged = linkedMapOf<String, MutableMap<String, String>>()
 
         for (s in doc.sections) {
@@ -535,11 +460,8 @@ class ProjectIndex(
                 errors.add("copyFrom can only be 10 levels deep, maybe you have a loop?")
                 return
             }
-            val pid = parent.file.absolutePath.lowercase(Locale.ROOT)
-            if (!visitedFiles.add(pid)) {
-                errors.add("copyFrom 继承链存在循环引用：${parent.file.name}")
-                return
-            }
+            // 原版 CustomUnitConfigParser.reloadSingleUnitConfig:332-375 只用递归层数 i>10 检测继承环，
+            // 不记录 visited：同一父模板从多个分支重复到达是合法的（如 A->B, A->C, C->B）。
             parents.add(parent)
             applyParentKeys(parent, merged)
             val chain = splitCsv(parent.copyFromValue()).reversed()
@@ -659,7 +581,7 @@ class ProjectIndex(
      * - `..` 越界：按 PC 版 isPathWithinMod:3295-3312 的 canonical containment 规则拒绝（原版 Android 分支跳过此检查，
      *   差异见回报）。copyFrom 中的 `..` 已在路径解析阶段拒绝。
      */
-    fun hasProjectAsset(raw: String): Boolean {
+    fun hasProjectAsset(raw: String, sourceFile: File = currentFile): Boolean {
         val ref = raw.trim().trim('"', '\'')
         if (ref.isEmpty()) return false
         val lower = ref.lowercase(Locale.ROOT)
@@ -686,7 +608,7 @@ class ProjectIndex(
 
         // PC 规则：`..` 必须在模组根 / 当前单位目录内
         if (rest.contains("..")) {
-            val roots = listOfNotNull(root, currentFile.parentFile, File("/SD/rustedWarfare/maps"))
+            val roots = listOfNotNull(root, sourceFile.parentFile, File("/SD/rustedWarfare/maps"))
             val escaped = roots.none { r -> isWithin(r, rest) }
             if (escaped) return false
         }
@@ -694,7 +616,7 @@ class ProjectIndex(
         // 本地候选（ROOT: 首先指向模组自身；CORE:/SHARED: 模组也可能覆盖同名文件）
         val localHit = listOf(
             File(root, rest),
-            File(currentFile.parentFile, rest),
+            File(sourceFile.parentFile, rest),
             File(root, "units/$rest"),
             File("/SD/rustedWarfare/maps", rest)
         ).any { it.isFile }

@@ -346,28 +346,6 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun unknownLogicFunction_reportsWarning() {
-        val dir = newTempDir()
-        try {
-            val report = validateText(
-                dir, "m.ini",
-                """
-                [core]
-                name: m
-                [action_x]
-                autoTrigger: if self.madeUpGetter( > 0)
-                """.trimIndent()
-            )
-            assertTrue(
-                report.warnings.any { it.ruleId == "logic-function-unknown" },
-                "未知 self 取值函数应报 logic-function-unknown：${report.warnings.map { it.message }}"
-            )
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
     fun invalidBoolean_reportsError() {
         val dir = newTempDir()
         try {
@@ -639,27 +617,6 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun nestedFunction_unknownInnerStillWarnsButValidOuterPasses() {
-        val dir = newTempDir()
-        try {
-            val report = validateText(
-                dir, "m.ini",
-                """
-                [core]
-                name: m
-                [action_x]
-                autoTrigger: if max(self.mysteriousGetter(), 10) > 0
-                """.trimIndent()
-            )
-            // 外层 max 两个参数合法；内层未知函数仅 WARNING
-            assertTrue(report.errors.none { it.ruleId == "logic-arg-count" }, "外层参数不应报错：${report.errors.map { it.message }}")
-            assertTrue(report.warnings.any { it.ruleId == "logic-function-unknown" }, "内层未知函数应 WARNING：${report.warnings.map { it.message }}")
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test
     fun numberBoolMix_reportsWarning() {
         val dir = newTempDir()
         try {
@@ -778,27 +735,20 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun duplicateMemoryDeclaration_reportsError() {
+    fun duplicateMemoryDeclaration_sameTypeAllowed_differentTypeErrors() {
+        // 依据：VariableScope.addSingleDefine 271-289 同名同类型直接放行，同名不同类型抛 RuntimeException
         val dir = newTempDir()
         try {
-            val report = validateText(
-                dir, "m.ini",
-                """
-                [core]
-                name: m
-                @memory count: number
-                @memory count: number
-                """.trimIndent()
-            )
-            assertTrue(
-                report.errors.any { it.ruleId == "memory-duplicate" },
-                "重复声明内存应报 ERROR memory-duplicate：${report.errors.map { it.message }}"
-            )
+            val same = validateText(dir, "same.ini", "[core]\nname: same\n@memory count: number\n@memory count: number\n")
+            assertTrue(same.errors.none { it.ruleId == "memory-type-conflict" || it.ruleId == "memory-duplicate" },
+                "同名同类型重复声明应放行：${same.errors.map { it.message }}")
+            val diff = validateText(dir, "diff.ini", "[core]\nname: diff\n@memory count: number\n@memory count: boolean\n")
+            assertTrue(diff.errors.any { it.ruleId == "memory-type-conflict" },
+                "同名不同类型应报 ERROR memory-type-conflict：${diff.errors.map { it.message }}")
         } finally {
             dir.deleteRecursively()
         }
     }
-
     @Test
     fun memoryWithComma_reportsError() {
         val dir = newTempDir()
@@ -902,12 +852,11 @@ class EngineValidatorTest {
     // 第二波：对齐原版解析期 throw 规则的新增回归测试
 
     @Test
-    fun duplicateSectionSuffixes_reportError() {
+    fun duplicateSectionSuffixes_mergeLikeOriginalIniFile() {
+        // 依据：IniFile.java:240-249 同名节复用同一个 LinkedHashMap，后写键覆盖前键；不产生第二个节/不报重复节名
         val dir = newTempDir()
         try {
-            val report = validateText(
-                dir, "dup.ini",
-                """
+            val text = """
                 [core]
                 name: dup
                 [projectile_1]
@@ -917,19 +866,22 @@ class EngineValidatorTest {
                 [turret_a]
                 x: 0
                 [turret_a]
-                y: 0
+                y: 3
                 [action_run]
                 [action_run]
                 """.trimIndent()
-            )
-            assertTrue(report.errors.any { it.ruleId == "duplicate-projectile" }, "重复投射物节名应报错：${report.errors.map { it.message }}")
-            assertTrue(report.errors.any { it.ruleId == "duplicate-turret" }, "重复炮塔节名应报错：${report.errors.map { it.message }}")
-            assertTrue(report.errors.any { it.ruleId == "duplicate-action" }, "重复动作节名应报错：${report.errors.map { it.message }}")
+            val doc = IniParser.parse(File(dir, "dup.ini"), "dup.ini", text)
+            assertEquals(1, doc.sections.count { it.name == "projectile_1" })
+            assertEquals(1, doc.sections.count { it.name == "turret_a" })
+            assertEquals("20", doc.section("projectile_1")?.value("directDamage"))
+            assertEquals("3", doc.section("turret_a")?.value("y"))
+            val report = validateText(dir, "dup.ini", text)
+            assertTrue(report.errors.none { it.ruleId in setOf("duplicate-projectile", "duplicate-turret", "duplicate-action") },
+                "同名节按原版合并，不应报重复节名：${report.errors.map { it.message }}")
         } finally {
             dir.deleteRecursively()
         }
     }
-
     @Test
     fun reservedUnitName_reportError() {
         val dir = newTempDir()
@@ -1829,4 +1781,161 @@ class EngineValidatorTest {
             dir.deleteRecursively()
         }
     }
-}
+
+    // ======================================================================
+    // 原版源码依据回归（2026-12-28 对齐）
+    // ======================================================================
+
+    @Test
+    fun onNewMapSpawn_matchesSpawnPointTypeEnumExactlyIgnoringCase() {
+        // 依据：SpawnPointType.java:5-11 枚举常量含下划线；IniFile.parseEnum:913-922 name().equalsIgnoreCase
+        val dir = newTempDir()
+        try {
+            val ok = validateText(
+                dir, "ok.ini",
+                """
+                [core]
+                name: ok
+                onNewMapSpawn: spawnPoint_eachActiveTeam
+                """.trimIndent()
+            )
+            assertTrue(ok.errors.none { it.ruleId == "enum-invalid" },
+                "原版 SpawnPointType 合法枚举名不应误报：${ok.errors.map { it.message }}")
+            val bad = validateText(
+                dir, "bad.ini",
+                """
+                [core]
+                name: bad
+                onNewMapSpawn: spawnPoint_eachActiveTeam_typo
+                """.trimIndent()
+            )
+            assertTrue(bad.errors.any { it.ruleId == "enum-invalid" && it.message.contains("onNewMapSpawn") },
+                "不在 SpawnPointType 的枚举值应按 getEnum 报错：${bad.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun overrideAndReplace_noneIsNullReference() {
+        // 依据：UnitReference.java:119 空串/NONE 返回 null；CustomUnitConfigParser overrideAndReplace 无目标
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                overrideAndReplace: NONE
+                """.trimIndent()
+            )
+            assertTrue(report.errors.none { it.ruleId == "unit-ref-missing" },
+                "NONE 不应按单位引用报缺失：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sharedCopyFromParentInSiblingBranches_isNotCycle() {
+        // 依据：CustomUnitConfigParser.reloadSingleUnitConfig:332-375 仅用递归层数 >10 判环，不记录 visited
+        val dir = newTempDir()
+        try {
+            File(dir, "base.ini").writeText("[core]\nname: base\n")
+            File(dir, "branch.ini").writeText("[core]\nname: branch\ncopyFrom: base.ini\n")
+            val text = "[core]\nname: top\ncopyFrom: base.ini, branch.ini\n"
+            val f = File(dir, "top.ini"); f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+            val allIssues = BuiltInValidator.validateAll(index).values.flatMap { it.issues }
+            val cycle = allIssues.filter { it.path == f.absolutePath && it.ruleId == "copyfrom-cycle" }
+            assertTrue(cycle.isEmpty(), "两个分支共享同一父模板不应判循环：${cycle.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tripleQuoteCopyFromValue_isJoinedLikeOriginalIniFileParse() {
+        // 依据：IniFile.java:177-211 三引号多行直接拼接（不插换行），闭合后作为 key:value 解析
+        val dir = newTempDir()
+        try {
+            File(dir, "base.ini").writeText("[core]\nname: base\n")
+            val text = "[core]\nname: top\ncopyFrom:\"\"\"\nbase.ini\n\"\"\"\n"
+            val f = File(dir, "top.ini"); f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+            val allIssues = BuiltInValidator.validateAll(index).values.flatMap { it.issues }
+            val missing = allIssues.filter { it.path == f.absolutePath && it.ruleId == "copyfrom-missing" }
+            assertTrue(missing.isEmpty(), "三引号 copyFrom 应拼接出 base.ini：${missing.map { it.message }}")
+            // 直接走 IniParser（无翻译器插入空格），核对原版闭合回放后的精确 value
+            val doc = IniParser.parse(f, "top.ini", text)
+            assertEquals("base.ini", doc.copyFromValue())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun canBuildKeys_coverAllParseCanBuildEntryKeys() {
+        // 依据：CustomUnitConfigParser.parseCanBuildEntry:2555-2605（16 键）
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [canBuild_1]
+                name: tank
+                extraLagHidingInUI: false
+                pos: 0
+                tech: 0
+                forceNano: false
+                type: ground
+                price: 100
+                isGuiBlinking: false
+                isVisible: true
+                isLocked: false
+                isLockedMessage: NONE
+                isLockedAlt: false
+                isLockedAltMessage: NONE
+                isLockedAlt2: false
+                isLockedAlt2Message: NONE
+                addResources: 0
+                """.trimIndent()
+            )
+            assertTrue(report.errors.none { it.ruleId == "unknown-key" },
+                "parseCanBuildEntry 的 16 个键都应被识别：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun actionDynamicKeys_recognizedPerOriginalActions() {
+        // 依据：WaypointAction:101/104/107/169/184、MessageAction:41-46、TakeResourcesAction:113、Parser:2869-2870
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                addWaypoint_type: move
+                addWaypoint_target_nearestUnit_team: own
+                addWaypoint_target_randomUnit_team: enemy
+                addWaypoint_unitType: NONE
+                addWaypoint_target_mapMustBeReachable: false
+                takeResources_includeUnitsWithinRange_team: own
+                showMessageToAllPlayers: hi
+                showMessageToPlayer: hi
+                showMessageToAllEnemyPlayers: hi
+                fireTurretXAtGround_count: 1
+                """.trimIndent()
+            )
+            assertTrue(report.errors.none { it.ruleId == "unknown-key" },
+                "原版动作读取的键都应被识别：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }}

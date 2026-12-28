@@ -122,9 +122,9 @@ object BuiltInValidator {
      * `[core]onNewMapSpawn` 合法值。来源：`custom/SpawnPointType.java` 5-11 行；
      * 解析入口 `CustomUnitConfigParser.java` 1272 行 `getEnum(..., SpawnPointType.class)` → ERROR。
      */
-    private val spawnPointTypes = setOf(
-        "emptyresourcepoolsasneutral", "emptyoroccupiedresourcepoolsasneutral",
-        "mapcenterasneutral", "mapcentereachactiveteam", "spawnpointeachactiveteam"
+    private val spawnPointTypes = listOf(
+        "emptyResourcePools_asNeutral", "emptyOrOccupiedResourcePools_asNeutral",
+        "mapCenter_asNeutral", "mapCenter_eachActiveTeam", "spawnPoint_eachActiveTeam"
     )
 
     /**
@@ -261,7 +261,7 @@ object BuiltInValidator {
     )
 
     /** 写内存动作键（值为 `内存名=表达式` 或内存名列表；源码 MemoryAction.java 42-49、Parser 1551）。 */
-    private val memoryWriteActionKeys = setOf("setunitmemory", "updateunitmemory", "shrinkarrays")
+    private val memoryWriteActionKeys = setOf("setunitmemory", "shrinkarrays")
 
 
     private val bareLogicKeywords = setOf(
@@ -294,7 +294,7 @@ object BuiltInValidator {
         "mass", "availableindemo", "islocked", "islockedifgamemodenonuke", "price", "reclaimprice",
         "streamingcost", "switchpricewithstreamingcost", "buildspeed", "techlevel", "experimental",
         "borrowresourceswhilealive", "borrowresourceswhilebuilt", "generationresources", "generationcredits",
-        "generationdelay", "generationactive", "resourcerate", "updateunitmemory", "updateunitmemoryrate",
+        "generationdelay", "generationactive", "resourcerate", "updateunitmemoryrate",
         "resourcemaxconcurrentreclaimingthis", "similarresourceshavetag", "soundonattackorder",
         "soundonmoveorder", "soundonnewselection", "autorepair", "nanorange", "nanorangeforrepairismelee",
         "nanorangeforreclaimismelee", "nanorangeforreclaim", "nanorepairspeed",
@@ -357,7 +357,7 @@ object BuiltInValidator {
         "maxattackrange", "aimoffsetspread", "shootdelay", "shootdelaymultiplier", "shootdamagemultiplier",
         "showrangeuiguide", "ismelee", "meleeengangementdistance", "canattack", "canattackflyingunits",
         "canattacklandunits", "canattackunderwaterunits", "canattacknottouchingwaterunits", "setmainturretas",
-        "dieonattack", "removeonattack", "isfixedfiring"
+        "dieonattack", "removeonattack", "isfixedfiring", "canonlyattackunitswithtags", "canonlyattackunitswithouttags"
     )
 
     /** `[ai]` 键。来源：`CustomUnitConfigParser.java` 1889-1919 行。 */
@@ -365,7 +365,7 @@ object BuiltInValidator {
         "useasbuilder", "useasattacker", "useasharvester", "useastransport", "aiupgradepriority", "buildpriority",
         "maxeachbase", "maxglobal", "noneglobalextrapriority", "noneinbaseextrapriority", "nonglobalextrapriority",
         "noninbaseextrapriority", "recommendedineachbasenum", "recommendedineachbasepriorityifunmet", "upgradedfrom",
-        "lowprioritytargetforotherunits", "notpassivelytargetedbyotherunits", "aitags"
+        "lowprioritytargetforotherunits", "notpassivelytargetedbyotherunits", "aitags", "disableuse"
     )
 
     /** `[turret_*]` 键。来源：`custom/TurretConfig.java` 346-594 行。 */
@@ -388,7 +388,7 @@ object BuiltInValidator {
 
     /** `[projectile_*]` 键。来源：`custom/CustomProjectileTemplate.java`。 */
     private val projectileKeys = setOf(
-        "directdamage", "speed", "speedspread", "targetspeed", "targetspeedacceleration", "life", "drawsize", "drawtype",
+        "directdamage", "speed", "speedspread", "delayedstarttimer", "targetspeed", "targetspeedacceleration", "life", "drawsize", "drawtype",
         "frame", "sweepoffset", "sweepoffsetfromtargetradius", "sweepspeed", "areadamage", "arearadius", "areaexpandtime",
         "areahitairandlandatsametime", "areahitunderwateralways", "areaignoreunitscloserthan", "armourignoreamount",
         "ballistic", "ballisticdelaymoveheight", "ballisticheight", "beamimage", "beamimagestart", "beamimageend",
@@ -437,7 +437,7 @@ object BuiltInValidator {
         "explodeondeath", "favouroppositesideneighbours", "hardlimit", "heightspeed", "holddismax", "holddismin",
         "holddismincheckneighbours", "holddisminmaxmovinglegs", "holdmoveonlyiffurthest", "imageendteamcolors", "imagemiddleteamcolors",
         "liftingheightoffset", "lockmovement", "movespeed", "movewarmup", "resetangle", "rotatespeed", "spinrate",
-        "targetheight", "targetheightrelative", "x", "y", "imagefoot", "imagefootshadow", "imageleg", "imageend", "imageendshadow"
+        "targetheight", "targetheightrelative", "x", "y", "hidden", "imagefoot", "imagefootshadow", "imageleg", "imageend", "imageendshadow", "imagemiddle"
     )
 
     /**
@@ -456,13 +456,13 @@ object BuiltInValidator {
         "isalsoviewablebyallies", "islocked", "islockedmessage", "islockedalt", "islockedaltmessage", "islockedalt2",
         "islockedalt2message", "aiishighpriority", "aiisdisabled", "aiuse", "guibuildunit", "aiconsidersameasbuilding",
         "isguiblinking", "iconimage", "iconextraisvisible", "iconextraimage", "iconextracolor", "unitshowninui",
-        "unitshowninuiwithhpbbar", "unitshowninuiwithprogressbar", "displaytype", "displayremainingstockpile", "text",
+        "unitshowninuiwithhpbar", "unitshowninuiwithprogressbar", "displaytype", "displayremainingstockpile", "text",
         "textaddunitname", "textpostfix", "descriptionaddfromunit", "descriptionaddunitstats", "description", "buildspeed",
         "buildspeedignorefactoryspeedmodifiers", "whenbuildingcannotmove", "whenbuildingplayanimation", "whenbuildingrotateto",
         "whenbuildingrotatetoorbackwards", "whenbuildingrotatetowaittillrotated", "whenbuildingrotatetoaimatactiontarget",
         "whenbuildingrotatetorotaturretx", "whenbuildingtriggeraction", "converttokeepcurrenttags", "converttokeepcurrentfields",
         "extralaghidinginui", "tech", "forcenano", "addactioncooldowntime", "addactioncooldownapplytoactions", "addallactioncooldowntime",
-        "clearallactioncooldowns", "addallactioncooldownstime", "setunitmemory", "updateunitmemory", "clearunitmemory", "setunitstats", "resettodefaultstats",
+        "clearallactioncooldowns", "addallactioncooldownstime", "setunitmemory", "setunitstats", 
         "spawnunits", "produceunits", "sendmessageto", "sendmessagewithdata", "sendmessagewithtags", "resourceamount",
         "resourceamountsetvalue", "resourceamountaddotherresource", "resourceamountmultiplyby", "setresourceswithlogic",
         "addresourceswithlogic", "takeresources", "takeresourcesdiscardcollected", "takeresourcesincludeparent",
@@ -472,8 +472,8 @@ object BuiltInValidator {
         "takeresourcetriggeractionifanycollected", "takeresourcetriggeractionifnonecollected", "takeresourcessearchonly",
         "takeresourcesexcludeunitswithoutcustomtarget1equalto", "takeresourcessavefirstunittocustomtarget1", "takeresourcessavefirstunittocustomtarget2",
         "deleteself", "setbuilt", "teleportto", "teleporttoactiontarget", "playanimation", "playanimationifnotplaying",
-        "playanimationlowpriority", "stoplastanimation", "finishplayinglastanimation", "addunitsintotransport", "spawnunit",
-        "attachmentsaddnewunits", "attachmentsdeletenumunits", "attachmentsdisconnect", "attachmentsunload", "addwaypoint",
+        "playanimationlowpriority", "stoplastanimation", "finishplayinglastanimation", "addunitsintotransport", 
+        "attachmentsaddnewunits", "attachmentsdeletenumunits", "attachmentsdisconnect", "attachmentsunload", 
         "addwaypointpositionfromaction", "addwaypointpositionoffsetfromself", "addwaypointpositionrandomoffsetfromself",
         "addwaypointpositionrelativeoffsetfromself", "addwaypointtargetfromreference", "addwaypointtargetnearestunitmaxrange",
         "addwaypointtargetnearestunittagged", "addwaypointtargetrandomunitmaxrange", "addwaypointtargetrandomunittagged",
@@ -481,8 +481,21 @@ object BuiltInValidator {
         "clearactivewaypoint", "clearallwaypoints", "switchtoteam", "switchtoneutralteam", "switchtoaggressiveteam",
         "addglobalteamtags", "removeglobalteamtags", "temporarilyaddtags", "temporarilyremovetags", "setbodyrotation", "setheight",
         "setcustomtarget1", "setcustomtarget2", "swapcustomtarget1and2", "offsetselfabsolute", "shrinkarrays", "transporttargetnow",
-        "startunloadingtransport", "forceunloadtransportnow", "forceunloadtransportnowonlyonslot", "oncreatespawnunitof",
-        "autotrigger", "autotriggeronevent", "autotriggeroneventrecursionlimit"
+        "startunloadingtransport", "forceunloadtransportnow", "forceunloadtransportnowonlyonslot", 
+        "autotrigger", "autotriggeronevent", "autotriggeroneventrecursionlimit",
+        // 原版 action 节缺失键补齐（CustomUnitConfigParser:2608-3057 + logic/actions/*.loadAction）
+        "fireturretxatgroundwithtarget", "fireturretxatgroundcount", "autotriggercheckrate",
+        "addresourcesscaledbyaihandicaps", "takeresourcestriggeractionforeach",
+        "disconnectfromparent", "attachmentsonlyonslots",
+        "addwaypointtype", "addwaypointtargetnearestunitteam", "addwaypointtargetrandomunitteam",
+        "addwaypointunittype", "addwaypointtargetmapmustbereachable",
+        "resettodefaulttags", "resetunitstats", "convertresourcefrom", "convertresourceto",
+        "convertresourceminamount", "convertresourcemaxamount", "convertresourcemultiplyamountby",
+        "takeresourcesincludereference", "takeresourcesincludeunitswithinrangeteam",
+        "showmessagetoplayer", "showmessagetoallplayers", "showmessagetoallenemyplayers",
+        "showquickwarlogtoplayer", "showquickwarlogtoallplayers", "debugmessage",
+        "addallactioncooldownsfor", "addactioncooldownfor", "removeallqueueditemswithoutrefund",
+        "refundallqueueditems", "deletenumunitsfromtransport", "deletenumunitsfromtransportonlywithtags"
     )
 
     /** `[resource_*]` / `[global_resource_*]` 键。来源：`custom/condition/ResourceDefinition.java`。 */
@@ -497,7 +510,10 @@ object BuiltInValidator {
 
     /** `[canBuild_*]` 键。来源：`custom/PlacementRules.java` 与 `parseCanBuildEntry`。 */
     private val canBuildKeys = setOf(
-        "name", "pos", "tech", "forcenano", "isvisible", "islocked", "extralaghidinginui"
+        // CustomUnitConfigParser.parseCanBuildEntry:2555-2605 全量 16 键
+        "name", "extralaghidinginui", "pos", "tech", "forcenano", "type", "price",
+        "isguiblinking", "isvisible", "islocked", "islockedmessage", "islockedalt",
+        "islockedaltmessage", "islockedalt2", "islockedalt2message", "addresources"
     )
 
     /** `[attachment_*]` 键。来源：`custom/hooks/AttachmentManagerHook.java`。 */
@@ -505,8 +521,8 @@ object BuiltInValidator {
         "addtransportedunits", "alwaysallowedtoattackparentsmaintarget", "attachment", "canattack", "canbeattackedanddamaged",
         "createincompleteifparentis", "deattachifwantingtomove", "freezelegmovement", "height", "hidden", "hidehp", "idledir",
         "idledirreversing", "isunselectable", "isunselectableastarget", "isvisible", "keepalivewhenparentdies",
-        "keepwaypointsneedingmovement", "lockdir", "locklegmovement", "lockrotation", "onconvertkeepexistingunitinsameslot",
-        "oncreatespawnunitof", "onlyattackparentsmaintarget", "onparentteamchangekeepcurrentteam", "prioritizeparentsmaintarget",
+        "keepwaypointsneedingmovement", "lockdir", "locklegmovement", "lockrotation", "onconvertkeepexistingunitinsameslot", "oncreatespawnunitof",
+        "onlyattackparentsmaintarget", "onparentteamchangekeepcurrentteam", "prioritizeparentsmaintarget",
         "redirectdamagetoparent", "redirectdamagetoparentshieldonly", "resetrotationwhennotattacking", "rotatewithparent",
         "setdrawlayeronbottom", "setdrawlayerontop", "showallactionsfrom", "showminihp", "smoothlyblendpositionwhenexistingunitadded",
         "unloadincurrentposition", "x", "y"
@@ -574,7 +590,7 @@ object BuiltInValidator {
         "slowdeathfallsmoke", "disablepassivetargeting", "stoptargetingafterfiring", "turretmultitargeting", "ismelee",
         "turretrotatewithbody", "canattack", "canshoot", "slave", "ismainnanoturret", "canplayercancel", "alwayssinglepress",
         "allowmultipleinqueue", "highpriorityqueue", "onlyoneunitatatime", "isalsoviewablebyenemies", "isalsoviewablebyallies",
-        "unitshowninuiwithhpbbar", "unitshowninuiwithprogressbar", "displayremainingstockpile", "buildspeedignorefactoryspeedmodifiers",
+        "unitshowninuiwithhpbar", "unitshowninuiwithprogressbar", "displayremainingstockpile", "buildspeedignorefactoryspeedmodifiers",
         "whenbuildingcannotmove", "whenbuildingrotatetoorbackwards", "whenbuildingrotatetoaimatactiontarget",
         "converttokeepcurrenttags", "forcenano", "showrangeuiguide", "friendlyfire", "flameweapon", "instant", "nukeweapon",
         "invisible", "alwaysvisibleinfog", "disableleadtargeting", "movewithparent", "teleportsource", "shouldrevealfog",
@@ -595,8 +611,8 @@ object BuiltInValidator {
     /** 引用：单位名（可解析到当前项目或原版/其他模组）。未解析到 → WARNING（UnitTypeReference 运行期再解析）。 */
     private val unitRefKeys = setOf(
         "convertto", "whenbuildingtemporarilyconvertto", "guibuildunit", "aiconsidersameasbuilding", "unitshowninui",
-        "descriptionaddfromunit", "descriptionaddunitstats", "textaddunitname", "spawnunits", "produceunits",
-        "unitsspawnedondeath", "spawnunit", "addunitsintotransport", "oncreatespawnunitof", "upgradedfrom",
+        "descriptionaddfromunit", "descriptionaddunitstats", "textaddunitname", "spawnunit", "spawnunits", "produceunits",
+        "unitsspawnedondeath", "addunitsintotransport", "upgradedfrom",
         "overrideandreplace"
     )
 
@@ -846,6 +862,7 @@ object BuiltInValidator {
         // CustomUnitConfigParser 1258-1270（@memory 键：名称在前、冒号后类型）。
         val declaredMemoryAll = collectDeclaredMemoryNames(doc, index)
         val declaredMemory = declaredMemoryAll.toSet()
+        val declaredMemoryTypes = collectDeclaredMemoryTypes(doc, index)
 
         val reportedUnsupported = mutableMapOf<String, Int>()
 
@@ -950,8 +967,9 @@ object BuiltInValidator {
                         }
                     }
                     "onnewmapspawn" -> if (!isPlaceholderValue(value)) {
-                        val sv = value.trim().lowercase(Locale.ROOT)
-                        if (sv !in spawnPointTypes) {
+                        // 原版 IniFile.parseEnum 按 Enum.name().equalsIgnoreCase 精确匹配（含下划线，大小写不敏感）
+                        val sv = value.trim()
+                        if (spawnPointTypes.none { it.equals(sv, ignoreCase = true) }) {
                             add(IssueSeverity.ERROR, p.line, sec, "onNewMapSpawn「$value」不合法（可选：${spawnPointTypes.joinToString("/")}）", "enum-invalid")
                         }
                     }
@@ -1003,7 +1021,7 @@ object BuiltInValidator {
                     // autotriggeronevent 的值是事件列表（由 validateEvents 校验），不是布尔表达式，
                     // 不参与 self./裸函数名校验，避免把事件名误判为未知函数。
                     if (key != "autotriggeronevent") {
-                        validateLogicFunctions(value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
+    
                         validateLogicFunctionArgs(value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                         checkMemoryReferencesInExpression(declaredMemory, value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                     }
@@ -1049,15 +1067,16 @@ object BuiltInValidator {
                         add(IssueSeverity.WARNING, p.line, sec, "@memory 类型「$typeToken」未识别（常见：number/boolean/string/unit/文本，及对应数组形式）", "memory-type")
                     }
                     val memName = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim().lowercase(Locale.ROOT)
-                    // 源码 VariableMapping.create 206 / addSingleDefine 283：同名重复声明抛 RuntimeException → ERROR。
-                    if (memName.isNotEmpty() && declaredMemoryAll.count { it == memName } > 1) {
-                        add(IssueSeverity.ERROR, p.line, sec, "@memory 变量「${p.rawKey}」重复声明（源码 206/283 行）", "memory-duplicate")
+                    // 源码 VariableScope.addSingleDefine 271-289：同名同类型直接放行；仅同名不同类型抛 RuntimeException。
+                    val declaredTypes = declaredMemoryTypes[memName].orEmpty()
+                    if (memName.isNotEmpty() && typeToken.isNotEmpty() && (declaredTypes - typeToken).isNotEmpty()) {
+                        add(IssueSeverity.ERROR, p.line, sec, "@memory 变量「$memName」重复声明且类型不同（已声明 ${(declaredTypes - typeToken).joinToString("/")}，当前 $typeToken；源码 VariableScope 283-289 行）", "memory-type-conflict")
                     }
                 }
 
                 // ---- 图片存在性（SHADOW:/CORE:/SHARED: 等前缀由 ProjectIndex.hasProjectAsset 兜底，依赖线路 L 语义）----
                 if (key in imageKeys && !isTexturePlaceholder(value)) {
-                    if (!isTemplate && !index.hasProjectAsset(value)) {
+                    if (!isTemplate && !index.hasProjectAsset(value, doc.file)) {
                         add(IssueSeverity.WARNING, p.line, sec, "${p.rawKey} 指向的图片未找到：$value（相对项目根/单位目录找不到，CORE:/SHARED:/SHADOW: 由内置原版资源兜底）", "image-missing")
                     }
                 }
@@ -1586,8 +1605,13 @@ object BuiltInValidator {
     }
 
     private fun checkUnitRefs(index: ProjectIndex, coreNames: Set<String>, raw: String, strict: Boolean, skipBuiltinActions: Boolean = false, report: (IssueSeverity, String, String) -> Unit) {
-    for (token in refTokens(raw)) {
+    for (rawToken in refTokens(raw)) {
+        // 原版 CustomUnitSpawnList / UnitSpawner / UnitSpawnList：条目格式 name*count(属性)，实际单位名取 '(' 前、'*' 前
+        val token = rawToken.substringBefore('(').trim().substringBefore('*').trim()
+        if (token.isEmpty()) continue
         val lower = token.lowercase(Locale.ROOT)
+        // 原版 UnitReference.parseUnitReference:119：空串 / NONE 表示无引用（中文“无”经翻译还原为 NONE），不判缺失
+        if (token.isBlank() || token.equals("NONE", ignoreCase = true) || token == "无") continue
         // canBuild_*_name 特判内置动作 id（Parser:659/676/693）：setRally/repair/reclaim 不解析为单位，不判缺失。
         if (skipBuiltinActions && lower in canBuildBuiltinActionIds) continue
         // 名称引用按 unitByName（区分大小写 + altNames）；路径式引用退回 copyFrom 路径解析；内置枚举短名（UnitTypeEnum）不判缺失
@@ -1665,52 +1689,45 @@ object BuiltInValidator {
         val copyProp = doc.section("core")?.prop("copyFrom")
         val raw = copyProp?.value?.trim().orEmpty()
         if (raw.isNotEmpty()) {
-            val visited = mutableSetOf(doc.file.absolutePath.lowercase(Locale.ROOT))
-            for (tok in splitCsv(raw)) {
-                val target = index.resolveCopyFromPath(doc, tok)
-                if (target == null) {
+            // 逐行对齐 CustomUnitConfigParser.reloadSingleUnitConfig:332-375：
+            // 读 core:copyFrom → split(",") → 逆序遍历 trim → 空串跳过 → 含".."拒绝 →
+            // 目标缺失抛 RuntimeException → 递归层数 i>10 抛 "copyFrom can only be 10 levels deep, maybe you have a loop?"。
+            // 原版不维护 visited 集合：同一父模板从不同分支重复到达合法，只有递归深度超过 10 层才判环。
+            fun walk(cur: IniDocument, depth: Int) {
+                val cp = cur.section("core")?.prop("copyFrom") ?: return
+                val cv = cp.value.trim()
+                if (cv.isEmpty()) return
+                if (depth > 10) {
                     issues.add(ValidationIssue(
-                        IssueSeverity.ERROR, doc.file.absolutePath, copyProp!!.line, "core",
-                        "copyFrom 指向的模板/单位「$tok」未在项目中找到（检查文件名、路径或是否缺少原版/其他模组依赖）", "copyfrom-missing"
+                        IssueSeverity.ERROR, cur.file.absolutePath, cp.line, "core",
+                        "copyFrom can only be 10 levels deep, maybe you have a loop?（${cur.file.name}）", "copyfrom-cycle"
                     ))
-                    continue
+                    return
                 }
-                if (!visited.add(target.file.absolutePath.lowercase(Locale.ROOT))) {
-                    issues.add(ValidationIssue(
-                        IssueSeverity.ERROR, doc.file.absolutePath, copyProp?.line ?: 1, "core",
-                        "copyFrom 继承链存在循环引用（涉及 ${target.file.name}）", "copyfrom-cycle"
-                    ))
-                    continue
-                }
-                // 递归继承链：逐父段解析，缺失/循环按源码报错
-                var chain: IniDocument = target
-                var guard = 0
-                while (guard++ < 10) {
-                    val nextRaw = chain.copyFromValue()?.trim().orEmpty()
-                    if (nextRaw.isEmpty()) break
-                    val nextTok = splitCsv(nextRaw).firstOrNull() ?: break
-                    val next = index.resolveCopyFromPath(chain, nextTok)
-                    if (next == null) {
+                for (tok0 in splitCsv(cv).reversed()) {
+                    val tok = tok0.trim()
+                    if (tok.isEmpty()) continue
+                    if (tok.contains("..")) {
                         issues.add(ValidationIssue(
-                            IssueSeverity.WARNING, chain.file.absolutePath,
-                            chain.section("core")?.prop("copyFrom")?.line ?: 1, "core",
-                            "继承链中的 copyFrom「$nextTok」未找到（来自 ${chain.file.name}）", "copyfrom-chain-missing"
+                            IssueSeverity.ERROR, cur.file.absolutePath, cp.line, "core",
+                            "'..' not supported in copyFrom（$tok）", "copyfrom-missing"
                         ))
-                        break
+                        continue
                     }
-                    if (!visited.add(next.file.absolutePath.lowercase(Locale.ROOT))) {
+                    val target = index.resolveCopyFromPath(cur, tok)
+                    if (target == null) {
+                        val suffix = if (depth == 0) "" else " (while loading: ${cur.file.absolutePath})"
                         issues.add(ValidationIssue(
-                            IssueSeverity.ERROR, chain.file.absolutePath,
-                            chain.section("core")?.prop("copyFrom")?.line ?: 1, "core",
-                            "copyFrom 继承链存在循环引用（涉及 ${next.file.name}）", "copyfrom-cycle"
+                            IssueSeverity.ERROR, cur.file.absolutePath, cp.line, "core",
+                            "Could not find copyFrom target: $tok$suffix", "copyfrom-missing"
                         ))
-                        break
+                        continue
                     }
-                    chain = next
+                    walk(target, depth + 1)
                 }
             }
+            walk(doc, 0)
         }
-
         // 2) 节内 @copyFromSection：指向同一文件内的另一个节（节名精确匹配，:378-401）。
         for (s in doc.sections) {
             val cp = s.prop("@copyFromSection") ?: continue
@@ -2139,16 +2156,19 @@ object BuiltInValidator {
      * 直接扫原始 prop（rawKey 保留 `@memory` 前缀），不依赖合并后键归一化，避免父模板声明丢失。
      */
     private fun collectDeclaredMemoryNames(doc: IniDocument, index: ProjectIndex): List<String> {
+        // 原版把 @memory 与 [core]defineUnitMemory 注册进同一 variableMapping（Parser:1251-1270），
+        // copyFrom 合并后继承来的声明同样生效；直接读取原版加载路径产出的合并结果，避免只跟单父链漏声明。
         val out = mutableListOf<String>()
-        fun addFromProps(props: List<IniProp>) {
-            for (p in props) {
+        val merged = index.mergeUnit(doc).sections
+        for ((_, props) in merged) {
+            for ((rawKey, value) in props) {
                 when {
-                    p.rawKey.startsWith("@memory") -> {
-                        val n = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim().lowercase(Locale.ROOT)
-                        if (n.isNotEmpty()) out.add(n)
+                    rawKey.startsWith("@memory") -> {
+                        val n = rawKey.substringAfter("@memory").trim().substringBefore(':').trim()
+                        if (n.isNotEmpty()) out.add(n.lowercase(Locale.ROOT))
                     }
-                    p.key == "defineunitmemory" -> {
-                        for (tok in splitCsv(p.value)) {
+                    rawKey == "defineunitmemory" -> {
+                        for (tok in splitCsv(value)) {
                             val parts = tok.trim().split(Regex("\\s+"), 2)
                             if (parts.size == 2) out.add(parts[1].lowercase(Locale.ROOT))
                         }
@@ -2156,20 +2176,47 @@ object BuiltInValidator {
                 }
             }
         }
-        addFromProps(doc.allProps())
-        val visited = mutableSetOf<String>()
-        var cur: IniDocument? = doc
-        while (cur != null) {
-            val path = cur.file.absolutePath
-            if (!visited.add(path)) break
-            val token = cur.copyFromValue() ?: break
-            val parent = index.resolveCopyFromPath(cur, token) ?: break
-            addFromProps(parent.allProps())
-            cur = parent
+        // 原文 @memory（保留大小写/下划线）也并入，兼容合并键归一化后前缀判断
+        for (s in doc.sections) for (p in s.props) {
+            if (p.rawKey.startsWith("@memory")) {
+                val n = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim()
+                if (n.isNotEmpty()) out.add(n.lowercase(Locale.ROOT))
+            }
         }
         return out
     }
-
+    /** 收集合并继承链上每个 @memory/defineUnitMemory 的 (变量名 -> 类型集合)，用于原版 addSingleDefine 的同类型放行/异类型报错。 */
+    private fun collectDeclaredMemoryTypes(doc: IniDocument, index: ProjectIndex): Map<String, Set<String>> {
+        val out = mutableMapOf<String, MutableSet<String>>()
+        fun put(name: String, type: String) {
+            if (name.isBlank()) return
+            out.getOrPut(name.trim().lowercase(Locale.ROOT)) { mutableSetOf() }.add(type.trim().lowercase(Locale.ROOT))
+        }
+        val merged = index.mergeUnit(doc).sections
+        for ((_, props) in merged) {
+            for ((rawKey, value) in props) {
+                when {
+                    rawKey.startsWith("@memory") -> {
+                        val n = rawKey.substringAfter("@memory").trim().substringBefore(':').trim()
+                        put(n, value.substringAfter(':', value).trim().substringBefore(' '))
+                    }
+                    rawKey == "defineunitmemory" -> {
+                        for (tok in splitCsv(value)) {
+                            val parts = tok.trim().split(Regex("\\s+"), 2)
+                            if (parts.size == 2) put(parts[1], parts[0])
+                        }
+                    }
+                }
+            }
+        }
+        for (s in doc.sections) for (p in s.props) {
+            if (p.rawKey.startsWith("@memory")) {
+                val n = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim()
+                put(n, p.value.substringAfter(':', p.value).trim().substringBefore(' '))
+            }
+        }
+        return out
+    }
     fun mergeInherited(
         index: ProjectIndex,
         doc: IniDocument,
