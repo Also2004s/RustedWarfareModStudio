@@ -400,4 +400,216 @@ class EngineTransportTest {
         t.unloadAll(0f to 0f)
         assertEquals(TRANSPORT_TEAM_NEUTRAL, t.team)
     }
+
+    // ---- 补齐：自身校验 / 公开判定 / 血条重量（canLoadUnit:374 / 573-587） ----
+
+    @Test
+    fun selfRejectedWhenCargoMatchesSelfId() {
+        val t = TransportModel(capacity = 2, team = 0, selfId = "t1")
+        assertFalse(t.load(cargo("t1", 1000f), 0f to 0f))
+        assertEquals("self", t.lastRejectReason)
+        assertTrue(t.load(cargo("other", 1000f), 0f to 0f))
+    }
+
+    @Test
+    fun canLoadAndRejectReasonExposed() {
+        val t = TransportModel(capacity = 1, team = 1)
+        assertTrue(t.canLoad(cargo("a", 1000f, team = 1)))
+        assertEquals(null, t.rejectReasonOf(cargo("a", 1000f, team = 1)))
+        assertFalse(t.canLoad(cargo("b", 1000f, team = 2)))
+        assertEquals("team-mismatch", t.rejectReasonOf(cargo("b", 1000f, team = 2)))
+    }
+
+    @Test
+    fun transportBarWeightReflectsShowTransportBar() {
+        val shown = TransportModel(capacity = 3, team = 0, showTransportBar = true)
+        shown.load(cargo("a", 1000f, slotsNeeded = 2), 0f to 0f)
+        assertEquals(2, shown.transportBarWeight)
+        assertEquals(3, shown.transportBarMax)
+
+        val hidden = TransportModel(capacity = 3, team = 0, showTransportBar = false)
+        hidden.load(cargo("b", 1000f), 0f to 0f)
+        assertEquals(-1, hidden.transportBarWeight)
+        assertEquals(-1, hidden.transportBarMax)
+
+        val noCapacity = TransportModel(capacity = 0, team = 0)
+        assertEquals(-1, noCapacity.transportBarWeight)
+        assertEquals(-1, noCapacity.transportBarMax)
+    }
+
+    // ---- 补齐：死亡抛舱空舱守卫 / 配置默认处死（590-607） ----
+
+    @Test
+    fun dropOnDeathEmptyIsNoOp() {
+        val t = TransportModel(capacity = 2, team = 0)
+        val dropped = t.dropOnDeath(100f to 100f)
+        assertTrue(dropped.isEmpty())
+    }
+
+    @Test
+    fun dropOnDeathDefaultsKillFromConfig() {
+        val t = TransportModel(capacity = 2, team = 0, killOnDeath = false)
+        t.load(cargo("a", 1000f), 0f to 0f)
+        val dropped = t.dropOnDeath(0f to 0f)
+        assertEquals(1, dropped.size)
+        assertFalse(dropped[0].markedForDeath)
+
+        val killer = TransportModel(capacity = 2, team = 0, killOnDeath = true)
+        killer.load(cargo("b", 1000f), 0f to 0f)
+        val killed = killer.dropOnDeath(0f to 0f, killCargo = null)
+        assertTrue(killed[0].markedForDeath)
+    }
+
+    // ---- 补齐：连续卸载状态机（CustomUnit:2041-2053） ----
+
+    @Test
+    fun tickUnloadingDrivesEjectAndStopsWhenEmpty() {
+        val t = TransportModel(capacity = 2, team = 0, unloadDelayBetweenEachUnit = 30f)
+        t.load(cargo("a", 1000f), 0f to 0f)
+        t.load(cargo("b", 1000f), 0f to 0f)
+        t.startUnloading()
+        assertTrue(t.isUnloading)
+
+        // 间隔计时未归零：本 tick 不卸载。
+        assertTrue(t.tickUnloading(1f, 0f to 0f).isEmpty())
+        assertEquals(2, t.transportedUnitCount)
+
+        repeat(29) { t.decayUnloadTimer(1f) }
+        // 第 30 tick 计时归零 → 弹出最后一名。
+        val ejected = t.tickUnloading(1f, 50f to 60f)
+        assertEquals(1, ejected.size)
+        assertEquals("b", ejected[0].id)
+        assertEquals(1, t.transportedUnitCount)
+        assertTrue(t.isUnloading)
+
+        // 再一轮：计时重置后归零 → 卸载最后一名，舱空停卸。
+        repeat(30) { t.decayUnloadTimer(1f) }
+        val ejected2 = t.tickUnloading(1f, 50f to 60f)
+        assertEquals(1, ejected2.size)
+        assertEquals("a", ejected2[0].id)
+        assertEquals(0, t.transportedUnitCount)
+        assertFalse(t.isUnloading)
+    }
+
+    @Test
+    fun tickUnloadingRespectsCanUnloadCondition() {
+        val t = TransportModel(capacity = 2, team = 0, canUnloadUnits = false)
+        t.load(cargo("a", 1000f), 0f to 0f)
+        t.startUnloading()
+        // 环境条件不允许：即使计时归零也不卸载。
+        repeat(30) { t.decayUnloadTimer(1f) }
+        assertTrue(t.tickUnloading(1f, 0f to 0f).isEmpty())
+        assertEquals(1, t.transportedUnitCount)
+
+        // 条件放开后可正常卸载。
+        assertTrue(t.tickUnloading(1f, 0f to 0f, canUnloadUnits = true).isNotEmpty())
+    }
+
+    @Test
+    fun exitStateResetsVelocityOnUnload() {
+        val t = TransportModel(capacity = 2, team = 0)
+        val c = cargo("a", 1000f, offsetX = 4f, offsetY = -2f)
+        c.state.velocityX = 3f
+        c.state.velocityY = -2f
+        c.state.isMoving = true
+        assertTrue(t.load(c, 0f to 0f))
+
+        val removed = t.unload("a", 100f to 100f)
+        assertTrue(removed != null)
+        assertEquals(104f, removed!!.state.x, 0.001f)
+        assertEquals(98f, removed.state.y, 0.001f)
+        assertEquals(0f, removed.state.velocityX, 0.001f)
+        assertEquals(0f, removed.state.velocityY, 0.001f)
+        assertFalse(removed.state.isMoving)
+    }
+
+    // ---- 运行时控制器（TransportController） ----
+
+    @Test
+    fun controllerLoadUnloadAndEvents() {
+        val ctl = TransportController()
+        val t = TransportModel(capacity = 2, team = 0)
+        ctl.register("t1", t)
+
+        assertTrue(ctl.load("t1", cargo("a", 1000f), 10f to 10f))
+        assertTrue(ctl.load("t1", cargo("b", 1000f, team = 1), 10f to 10f, allowForeignTeam = true))
+        assertEquals(2, ctl.cargoCount("t1"))
+        assertEquals(setOf("a", "b"), ctl.cargoOf("t1").map { it.id }.toSet())
+
+        val loaded = ctl.pollEvents()
+        assertEquals(4, loaded.size)
+        assertTrue(loaded.any { it is TransportEvent.Loaded && it.transportId == "t1" && it.cargo.id == "a" })
+        assertTrue(loaded.any { it is TransportEvent.Entered && it.cargo.id == "a" })
+        assertTrue(loaded.any { it is TransportEvent.Loaded && it.cargo.id == "b" })
+        assertTrue(loaded.any { it is TransportEvent.Entered && it.cargo.id == "b" })
+
+        val removed = ctl.unload("t1", "a", 10f to 10f)
+        assertTrue(removed != null)
+        val unloaded = ctl.pollEvents()
+        assertEquals(2, unloaded.size)
+        assertTrue(unloaded.any { it is TransportEvent.Unloaded && it.cargo.id == "a" })
+        assertTrue(unloaded.any { it is TransportEvent.Left && it.cargo.id == "a" })
+
+        ctl.changeTeam("t1", 4)
+        val teamEvents = ctl.pollEvents()
+        assertEquals(1, teamEvents.size)
+        assertTrue(teamEvents[0] is TransportEvent.TeamChanged)
+        assertEquals(4, ctl.get("t1")!!.team)
+        assertTrue(ctl.cargoOf("t1").all { it.team == 4 })
+    }
+
+    @Test
+    fun controllerCargoQueryAndDropOnDeath() {
+        val ctl = TransportController()
+        ctl.register("t1", TransportModel(capacity = 2, team = 0, killOnDeath = true))
+        ctl.load("t1", cargo("a", 1000f), 0f to 0f)
+        ctl.load("t1", cargo("b", 1000f), 0f to 0f)
+        assertEquals(2, ctl.cargoCount("t1"))
+        ctl.pollEvents() // 清掉装载事件，只校验死亡抛舱是否再产生事件。
+
+        val dropped = ctl.dropOnDeath("t1", 100f to 100f, headingDeg = 0f)
+        assertEquals(2, dropped.size)
+        assertTrue(dropped.all { it.markedForDeath })
+        assertEquals(0, ctl.cargoCount("t1"))
+        // 死亡抛舱不触发 left/entered 事件。
+        assertTrue(ctl.pollEvents().isEmpty())
+    }
+
+    @Test
+    fun controllerTickSyncsPositionAndDecaysLock() {
+        val ctl = TransportController()
+        val t = TransportModel(capacity = 2, team = 0)
+        t.spawnExitLockTimer = 30f
+        ctl.register("t1", t)
+        ctl.load("t1", cargo("a", 1000f, offsetX = 2f, offsetY = 3f), 0f to 0f)
+
+        ctl.tick(dt = 1f, positions = mapOf("t1" to (100f to 200f)))
+        assertEquals(102f, ctl.cargoOf("t1")[0].state.x, 0.001f)
+        assertEquals(203f, ctl.cargoOf("t1")[0].state.y, 0.001f)
+        assertEquals(29f, t.spawnExitLockTimer, 0.001f)
+    }
+
+    @Test
+    fun controllerUnregisterRemovesTransport() {
+        val ctl = TransportController()
+        ctl.register("t1", TransportModel(capacity = 2, team = 0))
+        assertEquals(listOf("t1"), ctl.transportIds)
+        assertTrue(ctl.unregister("t1"))
+        assertTrue(ctl.transportIds.isEmpty())
+        assertNull(ctl.get("t1"))
+        assertTrue(ctl.cargoOf("t1").isEmpty())
+    }
+
+    @Test
+    fun controllerBlockedExitKeepsCargoAndNoEvents() {
+        val ctl = TransportController()
+        ctl.register("t1", TransportModel(capacity = 2, team = 0))
+        ctl.load("t1", cargo("a", 1000f), 0f to 0f)
+        ctl.pollEvents()
+
+        val removed = ctl.unload("t1", "a", 0f to 0f, exitBlocked = true)
+        assertNull(removed)
+        assertEquals(1, ctl.cargoCount("t1"))
+        assertTrue(ctl.pollEvents().isEmpty())
+    }
 }

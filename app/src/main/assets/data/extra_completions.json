@@ -747,7 +747,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "aggressiveTeam",
     "valueEn": "",
@@ -765,7 +765,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "self.gound()",
     "valueEn": "",
@@ -783,7 +783,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "self.isTransportUnloading()",
     "valueEn": "",
@@ -801,7 +801,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "eventData()",
     "valueEn": "",
@@ -819,7 +819,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "self.maxspeed()",
     "valueEn": "",
@@ -837,7 +837,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "self.numberOfConnections",
     "valueEn": "",
@@ -855,7 +855,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "debugPassthrough(LogicBoolean)",
     "valueEn": "",
@@ -873,7 +873,7 @@
     "category": [
       "values"
     ],
-    "formatCategory": "values",
+    "formatCategory": "空值属性",
     "isOverridden": false,
     "nameEn": "thisActionIndex/index",
     "valueEn": "",

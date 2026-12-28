@@ -782,6 +782,157 @@ class EngineMissionTest {
 
     // endregion
 
+    // region —— 生存波次运行时 / 初始相机 / 播报附加属性
+
+    private fun survivalMission(
+        waves: String,
+        attackPoints: List<Pair<Float, Float>> = emptyList(),
+        camera: Pair<Float, Float>? = null,
+        zoom: Int? = null,
+    ): EngineMission {
+        val objs = buildList {
+            add(objectXml("map_info", null, 0f, 0f, name = "map_info",
+                props = listOf("type" to "survival", "survivalWaves" to waves)))
+            attackPoints.forEachIndexed { i, (x, y) ->
+                add(objectXml("ap$i", "point", x, y, name = "attack_point", props = emptyList()))
+            }
+            if (camera != null) {
+                val props = if (zoom != null) listOf("zoomTo" to zoom.toString()) else emptyList()
+                add(objectXml("cs", "point", camera.first, camera.second, name = "camera_start", props = props))
+            }
+        }
+        return EngineMission(buildMap(objs))
+    }
+
+    @Test
+    fun waveActivatesAtTimeAndSpawnsUnitsWithBroadcast() {
+        val mission = survivalMission("+1 第一波 [lockSpawn] - 2 tank, 1 scout",
+            attackPoints = listOf(300f to 200f))
+        val world = MockWorld()
+
+        // 未到点：不出兵、不播报。
+        mission.tick(world, 16)
+        assertEquals(0, world.spawned.size)
+        assertTrue(mission.drainEvents().none { it is MissionEvent.UnitSpawned })
+
+        // 到点：按 attack_point 逐条出生（队伍 1），播报波次文本并锁定出生点。
+        mission.tick(world, 1000)
+        assertEquals(3, world.spawned.size)
+        assertEquals("tank", world.spawned[0].type)
+        assertEquals(1, world.spawned[0].team)
+        assertEquals(300f, world.spawned[0].x, 0.001f)
+        assertEquals(200f, world.spawned[0].y, 0.001f)
+        val events = mission.drainEvents()
+        assertEquals(3, events.count { it is MissionEvent.UnitSpawned })
+        assertTrue(events.any { it is MissionEvent.Message && it.text == "第一波" })
+        assertTrue(mission.isSpawnLocked)
+        assertEquals(1, mission.activatedWaveCount)
+    }
+
+    @Test
+    fun messageOnlyWaveBroadcastsWithoutSpawning() {
+        val mission = survivalMission("!纯提示文本", attackPoints = listOf(300f to 200f))
+        val world = MockWorld()
+        mission.tick(world, 16)
+        assertEquals(0, world.spawned.size)
+        assertEquals(listOf("纯提示文本"), world.messages)
+        val events = mission.drainEvents()
+        assertTrue(events.any { it is MissionEvent.Message && it.text == "纯提示文本" })
+        assertEquals(1, mission.activatedWaveCount)
+    }
+
+    @Test
+    fun lockSpawnKeepsLockedStateUnlockReleases() {
+        val mission = survivalMission(
+            "+1 甲 [lockSpawn] - 1 tank&#10;+2 乙 [unlockSpawn] - 1 scout",
+            attackPoints = listOf(300f to 200f, 500f to 400f),
+        )
+        val world = MockWorld()
+        mission.tick(world, 16)
+        assertTrue(mission.drainEvents().none { it is MissionEvent.UnitSpawned })
+
+        mission.tick(world, 1000) // 第一波（累计 1s）到点，锁定出生点。
+        assertEquals(1, world.spawned.size)
+        assertEquals(300f, world.spawned[0].x, 0.001f)
+        assertTrue(mission.isSpawnLocked)
+
+        mission.tick(world, 2000) // 第二波（累计 3s）到点，解锁出生点。
+        assertEquals(2, world.spawned.size)
+        assertFalse(mission.isSpawnLocked)
+        assertEquals(2, mission.activatedWaveCount)
+    }
+
+    @Test
+    fun noTimerFlagParsedAndExposed() {
+        val mission = survivalMission("+45 增援 [noTimer] - 3 scout")
+        assertTrue(mission.waves[0].noTimer)
+        assertFalse(mission.waves[0].lockSpawn)
+        assertFalse(mission.waves[0].unlockSpawn)
+    }
+
+    @Test
+    fun waveWithoutAttackPointRecordsErrorAndDoesNotSpawn() {
+        val mission = survivalMission("+1 突袭 - 2 tank")
+        val world = MockWorld()
+        mission.tick(world, 16)
+        mission.tick(world, 1000)
+        assertEquals(0, world.spawned.size)
+        assertTrue(mission.errors.any { it.contains("attack_point") })
+    }
+
+    @Test
+    fun cameraStartEmitsInitialCameraEventOnce() {
+        val mission = survivalMission("!提示", camera = 120f to 80f, zoom = 3)
+        val world = MockWorld()
+        mission.tick(world, 16)
+        assertEquals(1, world.camera.size)
+        assertEquals(120f, world.camera[0].first, 0.001f)
+        assertEquals(80f, world.camera[0].second, 0.001f)
+        assertEquals(3, world.camera[0].third)
+        val events = mission.drainEvents()
+        assertTrue(events.any { it is MissionEvent.CameraMove && it.zoom == 3 })
+
+        mission.tick(world, 16)
+        assertEquals(1, world.camera.size) // 初始相机不重复下发
+    }
+
+    @Test
+    fun messageDelayAndColorAttachedToEvent() {
+        val objs = listOf(
+            objectXml("det", "unitDetect", 100f, 100f, 40f, 40f, props = listOf(
+                "team" to "1",
+                "minUnits" to "1",
+                "globalMessage" to "detected",
+                "globalMessage_delayPerChar" to "slow",
+                "globalMessage_textColor" to "#112233",
+            )),
+        )
+        val mission = EngineMission(buildMap(objs))
+        val world = MockWorld()
+        world.units.add(MissionUnit("u1", "tank", team = 1, x = 110f, y = 110f))
+        mission.tick(world, 16)
+        val events = mission.drainEvents()
+        val msg = events.first { it is MissionEvent.Message } as MissionEvent.Message
+        assertEquals("detected", msg.text)
+        assertEquals(18, msg.delayPerCharMs)
+        assertTrue(msg.textColor != null)
+    }
+
+    @Test
+    fun remainingTimeAndWaveQueriesExposed() {
+        val mission = survivalMission("+10 下一波 - 1 tank")
+        val world = MockWorld()
+        assertEquals(mission.waves[0], mission.currentWave)
+        assertEquals(10_000L, mission.remainingMs())
+
+        mission.tick(world, 16_000)
+        assertEquals(null, mission.currentWave)
+        assertEquals(null, mission.remainingMs())
+        assertEquals(1, mission.activatedWaveCount)
+    }
+
+    // endregion
+
     // region —— 真实打包地图解析 + tick 不崩
 
     private val bundledMapsRoot = File("D:/ALSO2004/android-tool/RustedWarfareModStudio/app/src/main/assets/engine/vanilla/maps")

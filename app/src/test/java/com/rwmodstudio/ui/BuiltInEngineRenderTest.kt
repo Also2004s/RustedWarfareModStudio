@@ -1,16 +1,32 @@
 package com.rwmodstudio.ui
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.toArgb
+import com.rwmodstudio.ui.screens.applyTeamColorMode
 import com.rwmodstudio.ui.screens.BuiltInEngineAssetRegistry
+import com.rwmodstudio.ui.screens.blendColorArgb
 import com.rwmodstudio.ui.screens.blendProjectileColor
+import com.rwmodstudio.ui.screens.argbAlpha
+import com.rwmodstudio.ui.screens.argbBlue
+import com.rwmodstudio.ui.screens.argbGreen
+import com.rwmodstudio.ui.screens.argbRed
 import com.rwmodstudio.ui.screens.computeFrameRect
 import com.rwmodstudio.ui.screens.effectFrameIndex
+import com.rwmodstudio.ui.screens.isGroundLayer
 import com.rwmodstudio.ui.screens.layerRank
 import com.rwmodstudio.ui.screens.normalizeAssetRef
+import com.rwmodstudio.ui.screens.previewTeamArgb
 import com.rwmodstudio.ui.screens.rotateEffectOffset
+import com.rwmodstudio.ui.screens.silhouetteArgb
+import com.rwmodstudio.ui.screens.silhouettePixels
+import com.rwmodstudio.ui.screens.teamArgbByIndex
+import com.rwmodstudio.ui.screens.teamColorHueAdd
+import com.rwmodstudio.ui.screens.teamColorHueShift
+import com.rwmodstudio.ui.screens.teamColorPureGreen
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertNull
+import kotlin.test.assertTrue
 
 /**
  * 渲染层纯函数换算单测（不依赖 Compose 绘制 / Android Context）：
@@ -159,15 +175,145 @@ class BuiltInEngineRenderTest {
     }
 
     @Test
-    fun blendProjectileColor_fullRatioIsTeamColor() {
+    fun blendProjectileColor_fullRatioAddsTeamClamped() {
         val base = Color(0xFF112233)
         val team = Color(0xFF4C7FFF)
-        assertEquals(team, blendProjectileColor(base, team, 1f))
+        // 投射物语义 sourceRatio=1.0（CustomUnit.java:1516）：channel = clamp(base + team*ratio)
+        val out = blendProjectileColor(base, team, 1f)
+        assertEquals(blendColorArgb(base.toArgb(), team.toArgb(), 1f), out.toArgb())
     }
 
     @Test
     fun frameRect_returnsNestedFrameRect() {
         val rect: BuiltInEngineAssetRegistry.FrameRect = computeFrameRect(48, 30, 1, 3, 16, 30)
         assertEquals(16, rect.srcW)
+    }
+
+    // ---------- 队伍色表（PlayerTeam.java:1352,1401-1409） ----------
+
+    private fun argb(a: Int, r: Int, g: Int, b: Int): Int =
+        (a shl 24) or (r shl 16) or (g shl 8) or b
+
+    @Test
+    fun teamColorTable_matchesVanillaDefaults() {
+        assertEquals(0xFF00FF00.toInt(), teamArgbByIndex(0))
+        assertEquals(0xFFD02013.toInt(), teamArgbByIndex(1))
+        assertEquals(0xFF0463F3.toInt(), teamArgbByIndex(2))
+        assertEquals(0xFF9368C4.toInt(), teamArgbByIndex(9))
+        assertEquals(0xFF5A5A5A.toInt(), teamArgbByIndex(-3))
+        assertEquals(-7829368, teamArgbByIndex(-99))
+        // 预览两色映射（0 友方蓝 / 1 敌方红）
+        assertEquals(0xFF4C7FFF.toInt(), previewTeamArgb(0))
+        assertEquals(0xFFF45555.toInt(), previewTeamArgb(1))
+    }
+
+    // ---------- pureGreen 染色（TeamColoring.java:9-36；pureGreenTeamColor.frag:18-24） ----------
+
+    @Test
+    fun pureGreen_transparentPixelBecomesTransparentBlack() {
+        assertEquals(0, teamColorPureGreen(argb(0, 20, 30, 40), 0xFF00FF00.toInt()))
+        assertEquals(0, teamColorPureGreen(0, 0xFF00FF00.toInt()))
+    }
+
+    @Test
+    fun pureGreen_redZeroScalesTeamByGreenBrightness() {
+        // r=0,g=128,b=0；red==0 分支：team 通道 * g / 255（TeamColoring.java:20-24）
+        val out = teamColorPureGreen(argb(255, 0, 128, 0), argb(255, 16, 32, 48))
+        assertEquals(8, argbRed(out))
+        assertEquals(16, argbGreen(out))
+        assertEquals(24, argbBlue(out))
+        assertEquals(255, argbAlpha(out))
+    }
+
+    @Test
+    fun pureGreen_grayAndMismatchedBlueKeepOriginal() {
+        // 灰阶 r==g==b → 原样；红 != 蓝 → 原样
+        val gray = teamColorPureGreen(argb(255, 128, 128, 128), 0xFF00FF00.toInt())
+        assertEquals(argb(255, 128, 128, 128), gray)
+        val mismatch = teamColorPureGreen(argb(255, 16, 32, 48), 0xFF00FF00.toInt())
+        assertEquals(argb(255, 16, 32, 48), mismatch)
+    }
+
+    // ---------- hueAdd 染色（TeamColoring.java:58-67；hueAddTeamColor.frag:16-18，amount=0.15） ----------
+
+    @Test
+    fun hueAdd_addsTeamChannelAt15Percent() {
+        val out = teamColorHueAdd(argb(255, 16, 32, 48), argb(255, 32, 32, 32))
+        assertEquals(20, argbRed(out))
+        assertEquals(36, argbGreen(out))
+        assertEquals(52, argbBlue(out))
+    }
+
+    @Test
+    fun hueAdd_transparentKeepsOriginal() {
+        assertEquals(argb(0, 16, 32, 48), teamColorHueAdd(argb(0, 16, 32, 48), 0xFF00FF00.toInt()))
+    }
+
+    // ---------- hueShift 染色（TeamColoring.java:38-56；hueShiftTeamColor.frag:15-26） ----------
+
+    @Test
+    fun hueShift_grayKeptAndColoredShiftsTowardTeam() {
+        val gray = teamColorHueShift(argb(255, 128, 128, 128), 0xFF00FF00.toInt())
+        assertEquals(argb(255, 128, 128, 128), gray)
+        // min=32, maxDiff=96, amount=96/255；通道 = min + team*amount
+        val out = teamColorHueShift(argb(255, 32, 128, 64), argb(255, 16, 32, 48))
+        assertTrue(kotlin.math.abs(argbRed(out) - 38) <= 2)
+        assertTrue(kotlin.math.abs(argbGreen(out) - 44) <= 2)
+        assertTrue(kotlin.math.abs(argbBlue(out) - 50) <= 2)
+    }
+
+    @Test
+    fun applyTeamColorMode_disabledAndUnknownStayIdentity() {
+        val src = argb(255, 40, 90, 60)
+        assertEquals(src, applyTeamColorMode(src, 0xFF00FF00.toInt(), "disabled"))
+        assertEquals(src, applyTeamColorMode(src, 0xFF00FF00.toInt(), "unknownMode"))
+        // 大小写不敏感分派
+        val green = applyTeamColorMode(argb(255, 0, 128, 0), argb(255, 16, 32, 48), "HueAdd")
+        assertEquals(teamColorHueAdd(argb(255, 0, 128, 0), argb(255, 16, 32, 48)), green)
+    }
+
+    // ---------- 队伍色通道混合（CustomUnit.java:1515-1522；EffectTemplate.java:297-303） ----------
+
+    @Test
+    fun blendColorArgb_channelWiseMixWithRatio() {
+        val src = argb(255, 16, 32, 48)
+        val team = argb(255, 128, 64, 32)
+        assertEquals(src, blendColorArgb(src, team, 0f))
+        // 投射物默认 sourceRatio=1.0（ProjectileTemplate.java:220）：channel = clamp(src + team*ratio)
+        val full = blendColorArgb(src, team, 1f)
+        assertEquals(144, argbRed(full))
+        assertEquals(96, argbGreen(full))
+        assertEquals(80, argbBlue(full))
+        // 凸混合（特效语义 EffectTemplate.java:297，sourceRatio=1-ratio）：通道 = src*0.5 + team*0.5
+        val half = blendColorArgb(src, team, 0.5f, sourceRatio = 0.5f)
+        assertEquals(72, argbRed(half))
+        assertEquals(48, argbGreen(half))
+        assertEquals(40, argbBlue(half))
+        assertEquals(255, argbAlpha(half))
+    }
+
+    // ---------- 剪影（BaseUnit.java:451-467，关键 459 行） ----------
+
+    @Test
+    fun silhouetteArgb_keepsAlphaZeroesRgb() {
+        val s = silhouetteArgb(argb(128, 255, 16, 32))
+        assertEquals(128, argbAlpha(s))
+        assertEquals(0, argbRed(s))
+        assertEquals(0, argbGreen(s))
+        assertEquals(0, argbBlue(s))
+        val px = silhouettePixels(intArrayOf(argb(200, 255, 200, 100), argb(60, 10, 20, 30)))
+        assertEquals(argb(200, 0, 0, 0), px[0])
+        assertEquals(argb(60, 0, 0, 0), px[1])
+    }
+
+    // ---------- 遮挡可得性（当前 EngineMap 无高度/遮挡图层） ----------
+
+    @Test
+    fun isGroundLayer_classifiesByLayerRank() {
+        assertTrue(isGroundLayer("wreaks"))
+        assertTrue(isGroundLayer("ground"))
+        assertTrue(isGroundLayer(null))
+        assertTrue(!isGroundLayer("air"))
+        assertTrue(!isGroundLayer("top"))
     }
 }

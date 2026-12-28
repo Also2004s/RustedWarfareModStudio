@@ -154,11 +154,17 @@ data class TurretParams(
  * - `startZ` / `velocityZ` 初始高度 / 初始竖向速度（Projectile.java:67,1498；模板:116）
  * - `damageToBuildings`     建筑伤害倍率（Projectile.java:141,324-326；映射模板 buildingDamageMultiplier，CustomUnit.java:1504）
  * - `damageToAir`           飞行伤害倍率（Projectile.java:143,327-329；模板无直连 ini 键，默认 1）
- * - `shieldDamageMultiplier`      护盾受击倍率（Projectile.java:145,1612；映射模板 shieldDamageMultiplier，CustomUnit.java:1505）
- * - `shieldDeflectionMultiplier`  护盾溢出/衰减倍率（Projectile.java:147,1614,1622；映射模板 shieldDeflectionMultiplier，CustomUnit.java:1506）
- * - `hullDamageMultiplier`        血量(船体)倍率（Projectile.java:149,1626；映射模板 hullDamageMultiplier，CustomUnit.java:1507）
+ * - `shieldDamageMultiplier`      护盾承伤倍率（Projectile.java:145,1612；源码实例字段 `targetDamageMultiplier`，CustomUnit.java:1505）
+ * - `shieldDeflectionMultiplier`  护盾溢出/衰减倍率（Projectile.java:147,1614,1622；源码实例字段 `splashDamageMultiplier`，CustomUnit.java:1506；ini 历史拼写 shieldDefectionMultiplier）
+ * - `hullDamageMultiplier`        血量(船体)倍率（Projectile.java:149,1626；源码实例字段 `globalDamageMultiplier`，CustomUnit.java:1507）
  * - `armourIgnore`          穿甲值（Projectile.java:151,4365；模板:235；CustomUnit.java:1508）
- * - `tags`                  投射物标签（Projectile.java:1575；模板:252），供拦截匹配；拦截本体未实现（见文件末「未支持项」）
+ * - `tags`                  投射物标签（Projectile.java:1575；模板:252），供拦截匹配；拦截判定/开火/销毁见 `WeaponSystem.findInterceptTarget` / `fireInterceptor`
+ *
+ * 伤害倍率结算顺序（对齐源码，便于核对调用链）：
+ * 1. `dealProjectileDamage`（Projectile.java:310-345）：先 DamageRegistry 命中率/无敌判定，再按 damageToBuildings/damageToAir 类别倍率相乘；
+ * 2. `CustomUnit.applyDamage`（CustomUnit.java:4362-4374）：护甲抵扣 armour - armourIgnore，保底 armourMinDamageToKeep；
+ * 3. `BaseUnit.applyDamage`（BaseUnit.java:1611-1637）：护盾按 shieldDamageMultiplier 承伤，溢出按 shieldDeflectionMultiplier 衰减，剩余乘 hullDamageMultiplier 扣血。
+ * 本步进器 `effectiveDirectDamage` 仅完成第 1 步的类别倍率；护盾/护甲/血量倍率由 `WeaponUnitState.applyDamage` 完成，调用方不得把已含类别倍率的伤害再次乘 building/air 倍率。
  */
 /**
  * 派生投射物规格（命中/爆炸/寿命结束时由父投射物生成）。
@@ -210,6 +216,7 @@ data class ProjectileParams(
     val ballistic: Boolean = false,
     val explodesOnTimerEnd: Boolean = false,
     val startZ: Float = 0f,
+    /** 初始竖向速度 ← 模板 `initialUnguidedSpeedHeight`（CPT:116；CustomUnit.java:1498）。 */
     val velocityZ: Float = 0f,
     val damageToBuildings: Float = 1f,
     val damageToAir: Float = 1f,
@@ -555,10 +562,16 @@ class WeaponSystem(
     }
 
     /**
-     * 反导索敌：从来袭投射物中选出可拦截的最近目标（`ProjectileInterceptorHook.run`，46-69）。
-     * 条件：炮塔配置拦截标签；来袭投射物存活、未被锁定；标签相交；高度高于 interceptOverHeight；
-     * 距本单位 < interceptUnderDistance；地面目标距落点 < interceptTargetingGroundUnderDistance；
-     * 来源非同盟。选中后由上层调用 [markIntercepted] 锁定，避免重复拦截。
+     * 反导索敌：从来袭投射物中选出可拦截的最近目标（`ProjectileInterceptorHook.interceptProjectiles`，46-69）。
+     * 条件（Hook:59，按源码顺序）：
+     * 1. 来袭投射物带标签（animationSet != null）；
+     * 2. 高度 posZ > interceptOverHeight；
+     * 3. 标签相交；
+     * 4. 距本单位 < interceptUnderDistance；
+     * 5. 距落点 targetX/Y < interceptTargetingGroundUnderDistance（-1 = 不限制）；
+     * 6. 来源为空或非同盟、不同队；
+     * 7. 寿命 > 0；8. 尚无其他投射物以其为父（hasInterceptor）。
+     * 选中后由 [fireInterceptor] 锁定并生成拦截者；上层也可直接调用 [markIntercepted]。
      */
     fun findInterceptTarget(
         selfX: Float,
@@ -573,16 +586,18 @@ class WeaponSystem(
         for (q in incoming) {
             if (q.dead || q.lifeTicks <= 0f) continue
             if (q.intercepted) continue
-            if (!ProjectileStepper.tagsIntersects(turret.interceptTags, q.params.tags)) continue
+            if (q.params.tags == null) continue
             if (q.posZ < turret.interceptOverHeight) continue
+            if (!ProjectileStepper.tagsIntersects(turret.interceptTags, q.params.tags)) continue
             val dSq = distanceSq(selfX, selfY, q.x, q.y)
             if (dSq > turret.interceptUnderDistance * turret.interceptUnderDistance) continue
-            if (turret.interceptTargetingGroundUnderDistance >= 0f && q.fliesToPosition) {
-                val gR = turret.interceptTargetingGroundUnderDistance
+            val groundGate = turret.interceptTargetingGroundUnderDistance
+            if (groundGate >= 0f) {
                 val gSq = distanceSq(selfX, selfY, q.targetX, q.targetY)
-                if (gSq > gR * gR) continue
+                if (gSq > groundGate * groundGate) continue
             }
             if (!isEnemy(selfTeam, q.ownerTeam)) continue
+            if (hasInterceptor(incoming, q)) continue
             if (dSq < bestSq) {
                 bestSq = dSq
                 best = q
@@ -591,9 +606,55 @@ class WeaponSystem(
         return best
     }
 
+    /** 对齐 `ProjectileInterceptorHook.hasInterceptor:72-82`：是否已有其他投射物以 q 为父（即已被拦截者锁定）。 */
+    private fun hasInterceptor(all: List<WeaponProjectile>, q: WeaponProjectile): Boolean =
+        all.any { it !== q && it.parentProjectile === q }
+
     /** 锁定已选中的来袭投射物（hook 59 `hasInterceptor` 语义）。 */
     fun markIntercepted(q: WeaponProjectile) {
         q.intercepted = true
+    }
+
+    /**
+     * 反导开火：选中可拦截目标后，向来袭投射物位置生成拦截者（Hook:63-68）。
+     * 对齐源码：`payTurretCost`（本模拟器无费用模型，跳过）→ `fireTurretProjectile` →
+     * `fliesToPosition = true`、`parentProjectile = 来袭目标`。拦截者瞄准来袭目标当前位置，
+     * 命中/撞地/寿命结束后由步进器销毁父投射物（Projectile.java:1248-1255）。
+     *
+     * @return 生成的拦截者；无可拦截目标、或炮塔投射物未配置时返回 null（不臆造弹道）。
+     */
+    fun fireInterceptor(
+        state: TurretState,
+        turret: TurretParams,
+        unitX: Float,
+        unitY: Float,
+        unitHeadingDeg: Float,
+        selfTeam: Int,
+        incoming: List<WeaponProjectile>,
+        ownerId: String,
+        tick: Long
+    ): WeaponProjectile? {
+        val target = findInterceptTarget(unitX, unitY, selfTeam, turret, incoming) ?: return null
+        val child = fire(
+            state = state,
+            turret = turret,
+            unitX = unitX,
+            unitY = unitY,
+            unitHeadingDeg = unitHeadingDeg,
+            targetX = target.x,
+            targetY = target.y,
+            ownerId = ownerId,
+            tick = tick,
+            aimTarget = null,
+            ownerTeam = selfTeam
+        ) ?: return null
+        child.parentProjectile = target
+        child.fliesToPosition = true
+        child.targetId = null
+        child.targetX = target.x
+        child.targetY = target.y
+        markIntercepted(target)
+        return child
     }
 
     /**
@@ -681,8 +742,9 @@ class WeaponSystem(
         if (!turret.warmupNoReset) state.warmupProgress = 0f
 
         val angle = state.angleDeg
-        val vx = c * projectile.speed
-        val vy = s * projectile.speed
+        // 未制导初速分量（CPT:117-118；CustomUnit.java:1499-1500）：guided 速度向量 + offsetX/Y 世界分量
+        val vx = c * projectile.speed + projectile.offsetX
+        val vy = s * projectile.speed + projectile.offsetY
 
         return WeaponProjectile(
             id = tick.toInt(),
@@ -705,7 +767,9 @@ class WeaponSystem(
             posZ = projectile.startZ,
             velocityZ = projectile.velocityZ,
             delayTimer = projectile.delayedStartTimer,
-            targetZ = 0f
+            targetZ = 0f,
+            unguidedX = projectile.offsetX,
+            unguidedY = projectile.offsetY
         )
     }
 
@@ -753,6 +817,9 @@ data class WeaponProjectile(
     var velocityZ: Float = 0f,
     var delayTimer: Float = 0f,
     var targetZ: Float = 0f,
+    /** 未制导初速世界分量（模板 initialUnguidedSpeedX/Y，CPT:117-118；CustomUnit.java:1499-1500 写入 velocityX/Y）。 */
+    var unguidedX: Float = 0f,
+    var unguidedY: Float = 0f,
     /** 父投射物：被拦截时指向来袭目标（Projectile.java:55,874-881,1248-1255）。 */
     var parentProjectile: WeaponProjectile? = null,
     /** 已命中单位 id 集合（Projectile.java:155,1575,1631-1634）。 */
@@ -837,29 +904,40 @@ object ProjectileStepper {
         // 寿命递减（Projectile.java:803）
         p.lifeTicks = max(0f, moveTowards(0f, p.lifeTicks, dt))
 
-        // 追踪目标定位：优先活动目标（过高度/类别过滤），否则飞向固定点
+        // 追踪目标定位：活动目标 > 父（来袭）投射物 > 固定落点（Projectile.java:873-907）
         val activeTarget = targets.firstOrNull {
             it.id == p.targetId && it.hp > 0f && isAcceptable(p, it)
         }
+        val parent = p.parentProjectile
         val aimX: Float
         val aimY: Float
         val aimZ: Float
-        if (activeTarget != null) {
-            aimX = activeTarget.x
-            aimY = activeTarget.y
-            aimZ = activeTarget.posZ
-        } else if (p.fliesToPosition) {
-            aimX = p.targetX
-            aimY = p.targetY
-            aimZ = p.targetZ
-        } else {
-            aimX = p.x
-            aimY = p.y
-            aimZ = p.posZ
+        when {
+            activeTarget != null -> {
+                aimX = activeTarget.x
+                aimY = activeTarget.y
+                aimZ = activeTarget.posZ
+            }
+            parent != null -> {
+                // 拦截者：持续瞄准父（来袭）投射物（Projectile.java:874-881）
+                aimX = parent.x
+                aimY = parent.y
+                aimZ = parent.posZ
+            }
+            p.fliesToPosition -> {
+                aimX = p.targetX
+                aimY = p.targetY
+                aimZ = p.targetZ
+            }
+            else -> {
+                aimX = p.x
+                aimY = p.y
+                aimZ = p.posZ
+            }
         }
 
         // 转向（Projectile.java:910-919）：turnSpeed>=0 限速追踪，<0 直接对准
-        val targetAngle = if (activeTarget != null || p.fliesToPosition) {
+        val targetAngle = if (activeTarget != null || parent != null || p.fliesToPosition) {
             angleBetweenPoints(p.x, p.y, aimX, aimY)
         } else {
             p.rotationDeg
@@ -879,15 +957,15 @@ object ProjectileStepper {
             p.rotationDeg = targetAngle
         }
 
-        // 速度向 targetSpeed 收敛（Projectile.java:1009-1010）
-        var speed = hypot(p.vx, p.vy)
+        // 速度向 targetSpeed 收敛（Projectile.java:1009-1010）；guided 速度剔除未制导分量后再收敛
+        var speed = hypot(p.vx - p.unguidedX, p.vy - p.unguidedY)
         if (p.params.targetSpeed > 0f) {
             speed = moveTowards(p.params.targetSpeed, speed, p.params.acceleration * dt)
         }
         val c = cos(Math.toRadians(p.rotationDeg.toDouble())).toFloat()
         val s = sin(Math.toRadians(p.rotationDeg.toDouble())).toFloat()
-        p.vx = c * speed
-        p.vy = s * speed
+        p.vx = c * speed + p.unguidedX
+        p.vy = s * speed + p.unguidedY
 
         val prevX = p.x
         val prevY = p.y
@@ -1134,6 +1212,8 @@ object ProjectileStepper {
                     velocityZ = parent.velocityZ,
                     delayTimer = parent.delayTimer,
                     targetZ = parent.targetZ,
+                    unguidedX = parent.unguidedX,
+                    unguidedY = parent.unguidedY,
                     parentProjectile = parent,
                     depth = parent.depth + 1,
                     spawnReference = spec.reference
@@ -1152,7 +1232,10 @@ object ProjectileStepper {
         return sa.any { it in sb }
     }
 
-    /** 直接命中伤害倍率（Projectile.java:324-329）：建筑/飞行类别倍率相乘。 */
+    /**
+     * 直接命中类别倍率（Projectile.java:324-329）：建筑/飞行类别倍率相乘，即 `dealProjectileDamage`
+     * 结算链的第 1 步；护甲/护盾/血量倍率由 `WeaponUnitState.applyDamage` 完成，不在此重复乘。
+     */
     private fun effectiveDirectDamage(p: WeaponProjectile, target: TargetCandidate): Float {
         var d = p.params.directDamage
         if (target.isBuilding) d *= p.params.damageToBuildings
@@ -1238,10 +1321,11 @@ data class WeaponUnitState(
      *
      * @param damageType 预留伤害类型标识；本次逆向树内无伤害类型枚举（类型倍率在 DamageRegistry，未随附），保留参数供上层扩展。
      * @param armourIgnore 穿甲值（投射物 armourIgnore，Projectile.java:151；CustomUnit.java:1508）。
-     * @param buildingMult / airMult 建筑/飞行伤害倍率（Projectile.java:324-329）。
-     * @param shieldMult 护盾承伤倍率（Projectile.java:145,1612）。
-     * @param shieldDeflectMult 护盾溢出/衰减倍率（Projectile.java:147,1614,1622）。
-     * @param hullMult 血量(船体)倍率（Projectile.java:149,1626）。
+     * @param buildingMult / airMult 建筑/飞行类别倍率（Projectile.java:324-329）；仅当 `amount` 尚未含类别倍率时传入，
+     *        否则会被重复相乘（步进器 `effectiveDirectDamage` 已乘类别倍率，直伤链路应传 1）。
+     * @param shieldMult 护盾承伤倍率（Projectile.java:145,1612；源码实例字段 targetDamageMultiplier）。
+     * @param shieldDeflectMult 护盾溢出/衰减倍率（Projectile.java:147,1614,1622；源码实例字段 splashDamageMultiplier）。
+     * @param hullMult 血量(船体)倍率（Projectile.java:149,1626；源码实例字段 globalDamageMultiplier）。
      * @return 本次实际扣除的血量；护盾吸收部分不计入返回值（对齐旧重载语义）。
      */
     fun applyDamage(
@@ -1294,3 +1378,19 @@ data class WeaponUnitState(
     /** 是否可被索敌（存活）。 */
     val isAlive: Boolean get() = !dead
 }
+
+// ---------------------------------------------------------------------------
+// 未复刻项（缺宿主状态或 mod-api 注册表，保留缺口，不静默假实现）
+// ---------------------------------------------------------------------------
+// 1. DamageRegistry（io.github.rwx.mod.registry.DamageRegistry，逆向树内未随附）：
+//    applyHitRate 命中率、类型/阵营倍率、armourIgnoreAmount 注册表、excludesAreaDamage 过滤；
+//    本模拟器仅透传 damageType 与模板直连倍率。
+// 2. 建造中伤害倍率：BaseUnit.java:1598-1600 buildProgress<1 → 伤害 ×1.75；本模拟器无建造进度模型。
+// 3. 护盾能量门禁：源码仅 energy==0 时护盾吸收（BaseUnit.java:1611）；本模拟器无能量模型，shield>0 即吸收。
+// 4. UnitFilter 变体倍率（CPT:266-321，directHitFilters/areaHitFilters 的标签倍率/资源附加）未建模。
+// 5. 投射物行为未复刻：speedSpread 随机散布、pushForce/pushBase 击退（applyHitPush）、
+//    deflectionPower 伤害偏转、autoRetarget/retargetingInFlight 自动索敌、moveWithParent 跟随发射者、
+//    wobbleAmplitude/Frequency 摆动、预判瞄准（leadTargetingSpeedCalculation）。
+// 6. 反导费用/能量：payTurretCost 与 laserDefenceEnergyUse（Hook:25-38）无费用/能量模型，未扣减。
+// 7. 反导索敌候选选择：源码 Hook:59 按投射物数组顺序覆写（取最后一个匹配），本模拟器取最近目标；
+//    上层接线若需逐位对齐可在报告⑤节再议。

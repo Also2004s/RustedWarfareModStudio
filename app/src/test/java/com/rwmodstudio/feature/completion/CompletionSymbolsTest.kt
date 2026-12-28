@@ -21,7 +21,7 @@ class CompletionSymbolsTest {
             [core]
             name: 单位A
             tags: tag1, tag2
-            addGlobalTag: global1
+            addGlobalTeamTags: global1
             @memory 攻击目标:unit
             [action_alert]
             带标签发送消息: hitZone, 目标匹配
@@ -76,13 +76,16 @@ class CompletionSymbolsTest {
 
     @Test
     fun mergeCompletionSymbolsMergesVariables() {
+        // 中文视图下调用方会传 sectionToEnglish；@global 归属 [core] 判定依赖它。
+        val sectionToEnglish: (String) -> String = { if (it == "核心") "core" else it }
         val current = extractCurrentFileSymbols(
             """
             [核心]
             @global localOnly:1
             @define curVar:2
             价格: 10
-            """.trimIndent()
+            """.trimIndent(),
+            sectionToEnglish = sectionToEnglish
         )
         val chain = extractCurrentFileSymbols(
             """
@@ -90,7 +93,8 @@ class CompletionSymbolsTest {
             @global chainOnly:3
             @define inherited:4
             价格: 10
-            """.trimIndent()
+            """.trimIndent(),
+            sectionToEnglish = sectionToEnglish
         )
         val merged = mergeCompletionSymbols(current, chain)
         assertTrue("localOnly" in merged.globalVariables && "chainOnly" in merged.globalVariables, "全局变量并集")

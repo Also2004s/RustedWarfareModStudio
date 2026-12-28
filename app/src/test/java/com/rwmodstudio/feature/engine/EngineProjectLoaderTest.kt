@@ -44,7 +44,7 @@ class EngineProjectLoaderTest {
         try {
             val childText = """
                 [core]
-                copyFrom: tank
+                copyFrom: CORE:tanks/tank.ini
                 name: child_tank
                 [graphics]
                 total_frames: 3
@@ -59,8 +59,8 @@ class EngineProjectLoaderTest {
                 vanillaInis = vanillaInis()
             )
 
-            val parent = index.resolveUnitRef("tank")
-            assertNotNull(parent, "裸名 copyFrom: tank 应回退到原版 tank 模板")
+            val parent = index.resolveUnitRef("CORE:tanks/tank.ini")
+            assertNotNull(parent, "CORE: 路径 copyFrom 应命中原版 tank 模板（原版仅按路径严格匹配）")
             assertEquals(DocOrigin.VANILLA, index.originOf(parent!!), "命中的应是原版文档")
 
             val merged = BuiltInValidator.mergeInherited(
@@ -131,9 +131,11 @@ class EngineProjectLoaderTest {
 
             assertNotNull(index.resolveUnitRef("tanks/tank.ini"), "相对 units/ 路径应命中原版")
             assertNotNull(index.resolveUnitRef("units/tanks/tank.ini"), "带 units/ 前缀应命中原版")
-            assertNotNull(index.resolveUnitRef("tank.ini"), "带 .ini 扩展名应命中原版")
-            assertNotNull(index.resolveUnitRef("tank"), "裸名 stem 应命中原版")
-            assertNotNull(index.resolveUnitRef("TANK"), "大小写不敏感 stem 匹配")
+            // 原版只按路径严格匹配（FileHelper.java:219-221），裸文件名/裸 stem 不再兜底，
+            // 同名不同目录不应串配（审计 2.6.3 / 3.4，真实模组 16 组重名 stem）。
+            assertNull(index.resolveUnitRef("tank.ini"), "裸文件名不再按 stem 兜底")
+            assertNull(index.resolveUnitRef("tank"), "裸名 stem 不再兜底")
+            assertNull(index.resolveUnitRef("TANK"), "裸名大小写 stem 不再兜底")
             assertNotNull(index.resolveUnitRef("TANKS/TANK.INI"), "大小写不敏感路径匹配")
             assertNull(index.resolveUnitRef("does_not_exist_unit_xyz"), "不存在的单位引用返回 null")
         } finally {
@@ -169,7 +171,7 @@ class EngineProjectLoaderTest {
             assertTrue(index.hasProjectAsset("CORE:tanks/tank.png"), "CORE: 前缀应映射到原版 units/")
             assertTrue(index.hasProjectAsset("units/shared/beam1.png"), "原版 shared 全路径图片应命中")
             assertTrue(index.hasProjectAsset("SHARED:beam1.png"), "SHARED: 前缀应映射到原版 units/shared/")
-            assertTrue(index.hasProjectAsset("tank.png"), "裸名按 basename 命中原版")
+            assertFalse(index.hasProjectAsset("tank.png"), "裸名不再按 basename 兜底（审计 2.6.5）")
 
             assertFalse(index.hasProjectAsset("definitely_missing_xyz.png"), "本地与原版都不存在的图片应为 false")
             assertFalse(index.hasProjectAsset("CORE:definitely_missing_xyz.png"), "CORE: 缺失图片应为 false")
@@ -230,7 +232,7 @@ class EngineProjectLoaderTest {
 
             val childText = """
                 [core]
-                copyFrom: extra_template
+                copyFrom: mod/extra_template.ini
                 name: child_of_extra
             """.trimIndent()
             val child = File(dir, "child_of_extra.ini")
@@ -243,7 +245,7 @@ class EngineProjectLoaderTest {
                 extraModRoots = listOf(zipFile.absolutePath)
             )
 
-            val hit = index.resolveUnitRef("extra_template")
+            val hit = index.resolveUnitRef("mod/extra_template.ini")
             assertNotNull(hit, "归档内模板应作为额外模组被解析")
             assertEquals(DocOrigin.EXTRA, index.originOf(hit!!), "额外模组文档来源标记为 EXTRA")
 
@@ -690,7 +692,7 @@ class EngineProjectLoaderTest {
 
             val childText = """
                 [core]
-                copyFrom: MyTemplate
+                copyFrom: units/mytemplate.ini
                 name: shell_child
             """.trimIndent()
             val child = File(dir, "child.ini")
@@ -699,8 +701,8 @@ class EngineProjectLoaderTest {
                 child.absolutePath, childText, dir.absolutePath,
                 extraModRoots = listOf(zipFile.absolutePath)
             )
-            val hit = index.resolveUnitRef("MyTemplate")
-            assertNotNull(hit, "大小写不敏感回退应解析到壳目录内模板")
+            val hit = index.resolveUnitRef("units/mytemplate.ini")
+            assertNotNull(hit, "大小写不敏感路径解析应命中壳目录内模板")
         } finally {
             dir.deleteRecursively()
         }
@@ -979,5 +981,131 @@ class EngineProjectLoaderTest {
         } finally {
             dir.deleteRecursively()
         }
+    }
+
+    // ---------------------------------------------------------------------
+    // 30. 中→英还原：内置键表映射中文节名/键名/布尔值（只作用于内存解析文本，保留行号）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun builtinTranslatorMapsChineseSectionKeyAndBool() {
+        val zh = """
+            [核心]
+            name: 中文单位
+            禁止加载: 真
+            [炮塔_1]
+            x: 1
+        """.trimIndent()
+        val en = BuiltinIniTranslator.translate(zh)
+        assertTrue(en.contains("[core]"), "节名 核心 应还原为 core")
+        assertTrue(en.contains("dont_load: true"), "键 禁止加载 应还原为 dont_load，值 真 应还原为 true")
+        assertTrue(en.contains("[turret_1]"), "前缀 炮塔_ 应还原为 turret_")
+    }
+
+    @Test
+    fun loadAppliesDefaultTranslator_chineseDontLoad() {
+        val dir = newTempDir()
+        try {
+            val text = """
+                [核心]
+                name: zh_dont_load_unit
+                禁止加载: 真
+            """.trimIndent()
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+            val record = index.records.firstOrNull { it.doc.file.name == "unit.ini" }
+            assertNotNull(record)
+            assertTrue(record!!.dontLoad, "中文「禁止加载:真」经还原后应识别为 dont_load=true")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun injectedTranslatorTakesPrecedenceOverBuiltin() {
+        val dir = newTempDir()
+        try {
+            val text = "[custom_zh]\nname: x\n"
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            // 注入纯 JVM 自定义映射：把 custom_zh 节还原为 core
+            val index = EngineProjectLoader.load(
+                f.absolutePath, text, dir.absolutePath,
+                translator = { it.replace("[custom_zh]", "[core]") }
+            )
+            assertNotNull(index.currentDoc.section("core"), "注入 translator 后 custom_zh 应还原为 core")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 31. 布尔 / 时间数值解析：中文「真」与 ms 后缀（IniFile.java:761-768）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun parseBoolRecognizesChineseTrueAndFalse() {
+        assertTrue(parseBool("真"))
+        assertFalse(parseBool("假"))
+        assertFalse(parseBool("false"))
+        assertTrue(parseBool("true"))
+        assertTrue(parseBool("1"))
+    }
+
+    @Test
+    fun parseEngineNumberAcceptsMsSuffix() {
+        assertEquals(60.0, parseEngineNumber("1s")!!, 0.001)
+        assertEquals(30.0, parseEngineNumber("500ms")!!, 0.001) // 500ms / 16.6667 ≈ 30 tick
+        assertEquals(20.0, parseEngineNumber("20")!!, 0.001)
+        assertNull(parseEngineNumber("abc"))
+    }
+
+    // ---------------------------------------------------------------------
+    // 32. 嵌套壳目录递归下钻两层（ModInfo.java:351-371,386-394）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun nestedShellDir_drillsTwoLevelsToModInfo() {
+        val dir = newTempDir()
+        val shell = File(dir, "shell")
+        val inner = File(shell, "inner")
+        inner.mkdirs()
+        File(inner, "mod-info.txt").writeText("[mod]\ntitle: nested\n")
+        File(inner, "unit.ini").writeText("[core]\nname: nested_unit\n")
+
+        val index = EngineProjectLoader.load(
+            File(inner, "unit.ini").absolutePath,
+            "[core]\nname: nested_unit\n",
+            dir.absolutePath
+        )
+        val mi = index.modInfo
+        assertNotNull(mi, "递归下钻应找到内层 mod-info.txt")
+        assertEquals(inner.absolutePath, mi?.sourceRoot?.absolutePath, "sourceRoot 应下移到含 mod-info.txt 的最深目录")
+        assertTrue(mi?.errors?.any { it.contains("extra folder", ignoreCase = true) } == true,
+            "根无 txt 而内层找到时应记录 extra folder 错误（ModInfo.java:420）")
+    }
+
+    // ---------------------------------------------------------------------
+    // 33. 同名 stem 分目录不再误配：路径写错目录应解析失败（审计 2.6.3 / 3.4）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun sameStemDifferentDirs_strictPathNoCrossMatch() {
+        val dir = newTempDir()
+        val dirA = File(dir, "a")
+        val dirB = File(dir, "b")
+        dirA.mkdirs(); dirB.mkdirs()
+        File(dirA, "common.ini").writeText("[core]\nname: common_a\n")
+        File(dirB, "common.ini").writeText("[core]\nname: common_b\n")
+        val unit = File(dir, "unit.ini")
+        unit.writeText("[core]\nname: strict_unit\ncopyFrom: b/common.ini\n")
+
+        val index = EngineProjectLoader.load(unit.absolutePath, unit.readText(), dir.absolutePath)
+        // 路径正确：b/common.ini 命中
+        val hit = index.resolveUnitRef("b/common.ini")
+        assertNotNull(hit)
+        // 写错目录：a/common.ini 存在，但引用 c/common.ini 不应命中 b 目录的同名文件
+        assertNull(index.resolveUnitRef("c/common.ini"), "同名 stem 在其他目录，路径不符应解析失败")
     }
 }

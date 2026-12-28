@@ -187,6 +187,68 @@ interface LogicHost {
     fun getVelocityX(): Double? = null
     fun getVelocityY(): Double? = null
 
+    // --- v4 新增 additive 默认接口：默认 null/false/0，模拟核心实现前不产生假结果；见报告第⑤节 ---
+
+    /** HasActiveWaypoint 316-327：当前是否存在活动航点（type= 为可选命令类型过滤）。null=未提供。 */
+    fun hasActiveWaypoint(): Boolean? = null
+
+    /** InMapBoolean 380-386：单位是否在地图范围内。null=未提供。 */
+    fun isInMap(): Boolean? = null
+
+    /** TouchWaterBoolean 397-401：单位是否接触水面。null=未提供。 */
+    fun isTouchingWater(): Boolean? = null
+
+    /** OverCliftBoolean 448-452：单位是否位于悬崖上。null=未提供。 */
+    fun isOverCliff(): Boolean? = null
+
+    /** OverPassableTileBoolean 472-478：当前地块对指定移动类型是否可通行（type= 为移动类型）。null=未提供。 */
+    fun isOverPassableTile(): Boolean? = null
+
+    /** TransportingUnitWithTagsBoolean 774-805：载具内是否存在匹配标签的单位（includes= 为标签）。null=未提供。 */
+    fun isTransportingUnitWithTags(tag: String?): Boolean? = null
+
+    /** isTransportUnloading 811-815：载具是否正在卸载。null=未提供。 */
+    fun isTransportUnloading(): Boolean? = null
+
+    /** IsEnergyRechargingBoolean 58（loadTypes 58）：能量是否处于回充中。null=未提供。 */
+    fun isEnergyRecharging(): Boolean? = null
+
+    /** HasParent 73（loadTypes 73）：单位是否存在父级挂载实体。null=未提供。 */
+    fun hasParent(): Boolean? = null
+
+    /** HasResourcesBoolean 74（loadTypes 74）：单位是否持有资源。null=未提供。 */
+    fun hasResources(): Boolean? = null
+
+    /** IsReversingBoolean 1877-1889：单位是否正在倒车。null=未提供。 */
+    fun isReversing(): Boolean? = null
+
+    /** IsOnTeam（neutral 锁定）672-680 / loadTypes 83：单位是否处于中立队。null=未提供。 */
+    fun isOnNeutralTeam(): Boolean? = null
+
+    /** IsControlledByAI 1894-1907：单位是否由 AI 控制。null=未提供。 */
+    fun isControlledByAI(): Boolean? = null
+
+    /** NumberOfUnitsInTeam 85（loadTypes 85）：本队单位数量。null=未提供。 */
+    fun getNumberOfUnitsInTeam(): Double? = null
+
+    /** TeamDefeatedTech 55（loadTypes 55）：本队科技是否已被摧毁。null=未提供。 */
+    fun getTeamDefeatedTech(): Boolean? = null
+
+    /** TeamWipedOut 56（loadTypes 56）：本队是否已被全歼。null=未提供。 */
+    fun getTeamWipedOut(): Boolean? = null
+
+    /** TeamVictory 57（loadTypes 57）：本队是否已获胜。null=未提供。 */
+    fun getTeamVictory(): Boolean? = null
+
+    /** GameModeBoolean 100-120：游戏是否开启核武器（game.nukesEnabled，归一化 nukesenabled）。null=未提供。 */
+    fun getGameNukesEnabled(): Boolean? = null
+
+    /** GameMapWidthBoolean 122-132：地图世界宽度。null=未提供。 */
+    fun getGameMapWidth(): Double? = null
+
+    /** GameMapHeightBoolean 136-146：地图世界高度。null=未提供。 */
+    fun getGameMapHeight(): Double? = null
+
     /**
      * 单位引用坐标解析（distanceBetween / directionBetween 用，FunctionDistanceBetween 407-417 行）。
      * 返回 (x, y)；null=宿主无法解析该引用（单单位+标靶模型下无其它单位注册表），求值器返回 Unsupported。
@@ -915,6 +977,155 @@ class LogicEvaluator(private val host: LogicHost) {
                     ?: return LogicResult.Unsupported("宿主未提供地形可达性：self.isOverOpenLand")
                 return boolResult(ok)
             }
+            // HasActiveWaypoint 316-327：type= 为可选命令类型过滤（命令类型枚举需宿主解析）
+            "hasactivewaypoint" -> {
+                val ok = host.hasActiveWaypoint()
+                    ?: return LogicResult.Unsupported("宿主未提供航点状态：self.hasActiveWaypoint(type=)")
+                return boolResult(ok)
+            }
+            // InMapBoolean 380-386：是否在地图范围内
+            "isinmap" -> {
+                val ok = host.isInMap()
+                    ?: return LogicResult.Unsupported("宿主未提供地图边界状态：self.isInMap")
+                return boolResult(ok)
+            }
+            // TouchWaterBoolean 397-401：是否接触水面
+            "inwater", "isinwater" -> {
+                val ok = host.isTouchingWater()
+                    ?: return LogicResult.Unsupported("宿主未提供触水状态：self.inwater")
+                return boolResult(ok)
+            }
+            // OverCliftBoolean 448-452：是否位于悬崖上
+            "isoverclift", "isovercliff" -> {
+                val ok = host.isOverCliff()
+                    ?: return LogicResult.Unsupported("宿主未提供悬崖地形状态：self.isOverClift")
+                return boolResult(ok)
+            }
+            // OverPassableTileBoolean 472-478：地块可通行性（type= 为移动类型）
+            "isoverpassabletile" -> {
+                val ok = host.isOverPassableTile()
+                    ?: return LogicResult.Unsupported("宿主未提供地块可通行性：self.isOverPassableTile(type=)")
+                return boolResult(ok)
+            }
+            // TransportingUnitWithTagsBoolean 774-805：载具内是否存在匹配标签单位（includes= 为标签）
+            "transportingunitwithtags" -> {
+                val tag = argOf(call, "includes", 0) ?: call.args["withtag"]
+                val ok = host.isTransportingUnitWithTags(tag)
+                    ?: return LogicResult.Unsupported("宿主未提供载具挂载标签状态：self.transportingUnitWithTags(includes=)")
+                return boolResult(ok)
+            }
+            // isTransportUnloading 811-815：载具是否正在卸载
+            "istransportunloading" -> {
+                val ok = host.isTransportUnloading()
+                    ?: return LogicResult.Unsupported("宿主未提供卸载状态：self.isTransportUnloading")
+                return boolResult(ok)
+            }
+            // IsEnergyRechargingBoolean 58：能量是否回充中
+            "isenergyrecharging" -> {
+                val ok = host.isEnergyRecharging()
+                    ?: return LogicResult.Unsupported("宿主未提供能量回充状态：self.isEnergyRecharging")
+                return boolResult(ok)
+            }
+            // HasParent 73：是否存在父级挂载实体
+            "hasparent" -> {
+                val ok = host.hasParent()
+                    ?: return LogicResult.Unsupported("宿主未提供父级挂载状态：self.hasParent")
+                return boolResult(ok)
+            }
+            // HasResourcesBoolean 74：是否持有资源
+            "hasresources" -> {
+                val ok = host.hasResources()
+                    ?: return LogicResult.Unsupported("宿主未提供资源持有状态：self.hasResources")
+                return boolResult(ok)
+            }
+            // IsResourceLargerThan 1377-1430：source 资源量 > (compareTarget 资源量 + byMoreThan) * multiplyTargetBy
+            "isresourcelargerthan" -> {
+                val sourceName = argOf(call, "source", 0)?.let { stripQuotes(it) }
+                    ?: return LogicResult.Unsupported("self.isResourceLargerThan 需要 source 资源名参数")
+                val targetName = argOf(call, "comparetarget", 1)?.let { stripQuotes(it) }
+                    ?: return LogicResult.Unsupported("self.isResourceLargerThan 需要 compareTarget 资源名参数")
+                val byMoreThan = call.args["bymorethan"]?.toDoubleOrNull() ?: 0.0
+                val multiplyTargetBy = call.args["multiplytargetby"]?.toDoubleOrNull() ?: 1.0
+                val source = host.getResourceAmount(sourceName)
+                    ?: return LogicResult.Unsupported("宿主未提供资源 $sourceName 存量（IsResourceLargerThan 1397 行）")
+                val target = host.getResourceAmount(targetName)
+                    ?: return LogicResult.Unsupported("宿主未提供资源 $targetName 存量（IsResourceLargerThan 1405 行）")
+                return boolResult(source > (target + byMoreThan) * multiplyTargetBy)
+            }
+            // IsReversingBoolean 1877-1889：是否正在倒车
+            "isreversing" -> {
+                val ok = host.isReversing()
+                    ?: return LogicResult.Unsupported("宿主未提供倒车状态：self.isReversing")
+                return boolResult(ok)
+            }
+            // IsOnTeam（neutral 锁定）672-680：是否处于中立队
+            "isonneutralteam" -> {
+                val ok = host.isOnNeutralTeam()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍中立状态：self.isOnNeutralTeam")
+                return boolResult(ok)
+            }
+            // IsControlledByAI 1894-1907：是否由 AI 控制
+            "iscontrolledbyai" -> {
+                val ok = host.isControlledByAI()
+                    ?: return LogicResult.Unsupported("宿主未提供 AI 控制状态：self.isControlledByAI")
+                return boolResult(ok)
+            }
+            // TeamDefeatedTech 55 / TeamWipedOut 56 / TeamVictory 57：队伍结局状态
+            "teamdefeatedtech" -> {
+                val ok = host.getTeamDefeatedTech()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍科技状态：self.teamDefeatedTech")
+                return boolResult(ok)
+            }
+            "teamwipedout" -> {
+                val ok = host.getTeamWipedOut()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍全歼状态：self.teamWipedOut")
+                return boolResult(ok)
+            }
+            "teamvictory" -> {
+                val ok = host.getTeamVictory()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍获胜状态：self.teamVictory")
+                return boolResult(ok)
+            }
+            // GameModeBoolean 100-120：game.nukesEnabled（归一化后为 nukesenabled）
+            "nukesenabled" -> {
+                val ok = host.getGameNukesEnabled()
+                    ?: return LogicResult.Unsupported("宿主未提供游戏模式状态：game.nukesEnabled")
+                return boolResult(ok)
+            }
+            // EnergyBoolean full/empty 注册别名 43/44；AmmoBoolean empty 注册别名 67（由现有宿主状态本地推导）
+            "isenergyfull" -> {
+                val energy = host.getEnergy()
+                val maxEnergy = host.getMaxEnergy()
+                if (maxEnergy <= 0.0) return LogicResult.Unsupported("宿主未提供能量上限：self.isEnergyFull")
+                return boolResult(energy >= maxEnergy)
+            }
+            "isenergyempty" -> return boolResult(host.getEnergy() <= 0.0)
+            "isammoempty" -> {
+                val ammo = host.getAmmo()
+                    ?: return LogicResult.Unsupported("宿主未提供弹药值：self.isAmmoEmpty（AmmoBoolean 67/1190 行）")
+                return boolResult(ammo <= 0.0)
+            }
+            // NumberOfUnitsInTeam 86/87：hasUnitInTeam / noUnitInTeam 由队伍数量本地推导
+            "hasunitinteam" -> {
+                val count = host.getNumberOfUnitsInTeam()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍单位数：self.hasUnitInTeam")
+                return boolResult(count > 0.0)
+            }
+            "nounitinteam" -> {
+                val count = host.getNumberOfUnitsInTeam()
+                    ?: return LogicResult.Unsupported("宿主未提供队伍单位数：self.noUnitInTeam")
+                return boolResult(count == 0.0)
+            }
+            // SpeedBoolean atTopSpeed 30/265-277：滑移速度（velocityX/velocityY）是否达到移动速度上限
+            "maxspeed", "isattopspeed" -> {
+                val moveSpeed = host.getMoveSpeed()
+                val vx = host.getVelocityX()
+                val vy = host.getVelocityY()
+                if (moveSpeed == null || vx == null || vy == null) {
+                    return LogicResult.Unsupported("宿主未提供速度状态：self.maxspeed/self.isAtTopSpeed（SpeedBoolean 265 行，需移动速度与速度向量）")
+                }
+                return boolResult(kotlin.math.hypot(vx, vy) > moveSpeed - 0.1f)
+            }
             else -> return null
         }
     }
@@ -992,6 +1203,15 @@ class LogicEvaluator(private val host: LogicHost) {
                 ?: return NumberResult.Unsupported("self.transportingCount 宿主未提供搭载数（TransportingCountBoolean 505 行）")
             "pricecredits" -> host.getPriceCredits()?.let { return NumberResult.Ok(it) }
                 ?: return NumberResult.Unsupported("self.priceCredits 宿主未提供造价（PriceCreditsBoolean 897 行）")
+            // --- 游戏 / 队伍数值（LogicBooleanGameFunctions 22-96 行注册表；game. 前缀已被归一化剥离） ---
+            "mapwidth" -> host.getGameMapWidth()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("game.mapWidth 宿主未提供地图宽度（GameMapWidthBoolean 122-132 行）")
+            "mapheight" -> host.getGameMapHeight()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("game.mapHeight 宿主未提供地图高度（GameMapHeightBoolean 136-146 行）")
+            "numberofunitsinteam" -> host.getNumberOfUnitsInTeam()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.numberOfUnitsInTeam 宿主未提供队伍单位数（NumberOfUnitsInTeam 85 行）")
+            "nukesenabled" -> host.getGameNukesEnabled()?.let { return NumberResult.Ok(if (it) 1.0 else 0.0) }
+                ?: return NumberResult.Unsupported("game.nukesEnabled 宿主未提供游戏模式状态（GameModeBoolean 100-120 行）")
             "resource" -> {
                 val resName = argOf(call, "type", 0)?.let { stripQuotes(it) }
                     ?: return NumberResult.Unsupported("self.resource(type) 需要资源名参数（ResourceCountBoolean 1213-1219 行）")
@@ -1206,8 +1426,9 @@ object TriggerParser {
         "addwaypoint", "clearallwaypoints", "clearactivewaypoint",
         // AnimationAction（AnimationAction.java）
         "finishplayinglastanimation", "stoplastanimation", "playanimation", "playanimationifnotplaying",
-        // SpawnUnitAction / AttachmentAction
+        // SpawnUnitAction / AttachmentAction（AttachmentAction.java 47-51：挂载子键 + 脱离父级）
         "produceunits", "spawnunits", "disconnectfromparent",
+        "attachmentsaddnewunits", "attachmentsdeletenumunits", "attachmentsdisconnect", "attachmentsunload",
         // ResourceAction（ResourceAction.java）
         "resourceamount", "resourceamountsetvalue", "resourceamountaddotherresource",
         "resourceamountmultiplyby", "addresourceswithlogic", "setresourceswithlogic",
@@ -1359,6 +1580,35 @@ object LogicCatalog {
         "globalteamtags" to ArgSpec(listOf("includes"), "LogicBooleanGameFunctions 39; TeamTagBoolean 710"),
         "hasflag" to ArgSpec(listOf("id"), "LogicBooleanGameFunctions 40; HasFlagBoolean 606 id 0-31"),
         "isoveropenland" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 37; OverPassableTile LAND"),
+        // v4 补齐：航点 / 地图边界 / 地形 / 挂载 / 队伍状态（源码注册表 22-91 行）
+        "hasactivewaypoint" to ArgSpec(listOf("type"), "HasActiveWaypoint 316; type= 命令类型过滤"),
+        "isinmap" to ArgSpec(emptyList(), "InMapBoolean 380"),
+        "inwater" to ArgSpec(emptyList(), "TouchWaterBoolean 397"),
+        "isinwater" to ArgSpec(emptyList(), "TouchWaterBoolean 397 别名"),
+        "isoverclift" to ArgSpec(emptyList(), "OverCliftBoolean 448"),
+        "isovercliff" to ArgSpec(emptyList(), "OverCliftBoolean 448 别名"),
+        "isoverpassabletile" to ArgSpec(listOf("type"), "OverPassableTileBoolean 472; type= 移动类型"),
+        "transportingunitwithtags" to ArgSpec(listOf("includes"), "TransportingUnitWithTagsBoolean 774"),
+        "istransportunloading" to ArgSpec(emptyList(), "isTransportUnloading 811"),
+        "isenergyrecharging" to ArgSpec(emptyList(), "IsEnergyRechargingBoolean 58"),
+        "hasparent" to ArgSpec(emptyList(), "HasParent 73"),
+        "hasresources" to ArgSpec(emptyList(), "HasResourcesBoolean 74"),
+        "isresourcelargerthan" to ArgSpec(listOf("source", "compareTarget", "byMoreThan", "multiplyTargetBy"), "IsResourceLargerThan 1377"),
+        "isreversing" to ArgSpec(emptyList(), "IsReversingBoolean 1877"),
+        "isonneutralteam" to ArgSpec(emptyList(), "IsOnTeam neutral 672"),
+        "iscontrolledbyai" to ArgSpec(emptyList(), "IsControlledByAI 1894"),
+        "teamdefeatedtech" to ArgSpec(emptyList(), "TeamDefeatedTech 55"),
+        "teamwipedout" to ArgSpec(emptyList(), "TeamWipedOut 56"),
+        "teamvictory" to ArgSpec(emptyList(), "TeamVictory 57"),
+        "nukesenabled" to ArgSpec(emptyList(), "GameModeBoolean 100; game.nukesEnabled"),
+        // Energy/Ammo 注册别名 43/44/67；队伍数量派生 86/87；速度上限 30
+        "isenergyfull" to ArgSpec(emptyList(), "EnergyBoolean full 43"),
+        "isenergyempty" to ArgSpec(emptyList(), "EnergyBoolean empty 44"),
+        "isammoempty" to ArgSpec(emptyList(), "AmmoBoolean empty 67"),
+        "hasunitinteam" to ArgSpec(emptyList(), "NumberOfUnitsInTeam 86"),
+        "nouniteam" to ArgSpec(emptyList(), "NumberOfUnitsInTeam 87"),
+        "maxspeed" to ArgSpec(emptyList(), "SpeedBoolean atTopSpeed 30/265"),
+        "isattopspeed" to ArgSpec(emptyList(), "SpeedBoolean atTopSpeed 30 别名"),
     )
 
     /**
@@ -1416,6 +1666,11 @@ object LogicCatalog {
         "eventdata" to ArgSpec(listOf("name", "default"), "ReadEventMemoryLogicBoolean 1066-1082"),
         "id" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 995; UnitIdBoolean"),
         "squareroot" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionSquareRoot 125（源码注册名）"),
+        // v4 补齐：地图 / 队伍 / 游戏模式数值（game. 前缀已被归一化剥离）
+        "mapwidth" to ArgSpec(emptyList(), "GameMapWidthBoolean 122; game.mapWidth"),
+        "mapheight" to ArgSpec(emptyList(), "GameMapHeightBoolean 136; game.mapHeight"),
+        "numberofunitsinteam" to ArgSpec(emptyList(), "NumberOfUnitsInTeam 85"),
+        "nukesenabled" to ArgSpec(emptyList(), "GameModeBoolean 100（布尔取 1/0）"),
     )
 
     /** 源码确认的动作键（归一化小写）。未列入的动作键执行时走 hostAction / Unsupported。 */

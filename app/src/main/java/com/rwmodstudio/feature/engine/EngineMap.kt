@@ -119,6 +119,14 @@ data class TileProps(
     val blocksBuildingPlacement: Boolean = false,
 )
 
+/** tileset 位图内某 tile 的源矩形（像素，含两端）。对齐 Tileset.computeTileRect 316-325。 */
+data class TileBitmapRect(
+    val x0: Int,
+    val y0: Int,
+    val x1: Int,
+    val y1: Int,
+)
+
 /** 一个 tileset（对齐 Tileset：firstGid、尺寸、spacing/margin、columns、tileCount、image、每 tile 属性）。 */
 data class TilesetInfo(
     val firstGid: Int,
@@ -136,7 +144,33 @@ data class TilesetInfo(
     val tileProps: Map<Int, TileProps>,
     /** localId -> 原始属性表（unit/customUnit/team/type 等单位出生信息保留在此）。 */
     val rawProps: Map<Int, Map<String, String>>,
-)
+    /** 位图文件名（basename，对齐 Tileset.java:253 GameEngine.getFilename 作为 imageKey）。 */
+    val imageKey: String = "",
+    /** 该 tileset 是否含单位出生瓦片（Tileset.java:290-292 检测 unit/customUnit）。 */
+    val containsUnits: Boolean = false,
+    /** 内嵌 base64 位图（`embedded_png` 属性，Tileset.java:227-247/255-258）；外置位图为 null。 */
+    val embeddedBase64: String? = null,
+) {
+    /**
+     * 计算 localId 在位图中的源矩形（对齐 Tileset.computeTileRect 316-325）。
+     * 步距 = tileWidth + spacing（源码 276-277 行 stride 仅按 spacing 计算，margin 不参与步距）。
+     * columns 缺失时按位图宽度 / 步距回推（对齐 Tileset.initTextureMetrics 303 行）。
+     */
+    fun tileBitmapRect(localId: Int): TileBitmapRect {
+        val strideX = tileWidth + spacing
+        val strideY = tileHeight + spacing
+        val cols = when {
+            columns > 0 -> columns
+            imageWidth > 0 && strideX > 0 -> (imageWidth / strideX).coerceAtLeast(1)
+            else -> 1
+        }
+        val col = ((localId % cols) + cols) % cols
+        val row = localId / cols
+        val x0 = col * strideX
+        val y0 = row * strideY
+        return TileBitmapRect(x0, y0, x0 + tileWidth, y0 + tileHeight)
+    }
+}
 
 /** 地图上某格的 gid 引用（便于渲染/调试追溯）。 */
 data class MapTileRef(
@@ -179,6 +213,18 @@ data class MapLayerData(
     val isGroundOverlayLayer: Boolean = false,
     /** 原始 gid（含翻转位）；空数组表示与 tiles 一致（旧数据兼容）。 */
     val rawTiles: IntArray = IntArray(0),
+    /** 在 TMX `<layer>` 列表中的原始序号（TileMap.java:1096 layerIndex，绘制次序基准）。 */
+    val layerIndex: Int = 0,
+    /** 层级属性表（MapLayer.java:438-445 `<properties>`）。 */
+    val properties: Map<String, String> = emptyMap(),
+    /** 地表细节层 "grounddetails"（TileMap.java:1104；LayerBufferManager.java:515-520 紧跟 Ground 绘制）。 */
+    val isGroundDetailsLayer: Boolean = false,
+    /** 地表细节第二层 "grounddetails2"（TileMap.java:1107-1109；LayerBufferManager.java:522-527）。 */
+    val isGroundDetails2Layer: Boolean = false,
+    /** 地形层（Ground / Items / grounddetails，对齐 MapLayer.java:424-429 isTerrainLayer）。 */
+    val isTerrainLayer: Boolean = false,
+    /** "set" / "set-disabled" 层（TileMap.java:1094 源码不纳入 mapLayers；此处保留解析结果仅作标记）。 */
+    val isDisabledSetLayer: Boolean = false,
 )
 
 /** 单位出生点（来自 Units 层 tile 属性或 objectgroup 单位对象）。 */
@@ -245,6 +291,8 @@ data class MapObjectInfo(
     /** gid 解析出的 tileset 内 localId；无 gid 或未命中为 -1。 */
     val tileIndex: Int = -1,
     val kind: MapObjectKind,
+    /** 对象内嵌 `<image source>`（MapObject.java:112-115）；无 image 为 null。 */
+    val imageSource: String? = null,
 ) {
     /** 大小写不敏感取属性。 */
     fun prop(key: String): String? =
@@ -259,6 +307,22 @@ data class EnginePoint(val x: Float, val y: Float)
  * a/b 为左上角偏移格，c/d 为右下角偏移格；按单位所在格 + 偏移格范围写入阻挡。
  */
 data class FootprintRect(val col0: Int, val row0: Int, val col1: Int, val row1: Int)
+
+/**
+ * 已登记建筑占地记录（供 Movement / Renderer / Simulator 查询，对齐 PathCostMap.buildBuildingCost 424-443）。
+ * @param rect 占地格矩形（含两端，已裁剪到地图边界）。
+ * @param label 单位/对象名（仅调试与渲染标识，可空）。
+ * @param movementType 通行类型；AIR 不写入阻挡（418-419）。
+ * @param isConstruction 是否为建造期占地（源码 430-434：BUILDING 类型用 getConstructionFootprint，其余用 getFootprint）。
+ * @param team 所属队伍（-1 中立，可空表示未记录）。
+ */
+data class MapFootprintRecord(
+    val rect: FootprintRect,
+    val label: String,
+    val movementType: String,
+    val isConstruction: Boolean = false,
+    val team: Int? = null,
+)
 
 /**
  * 静态邻近单位（供 buildUnitProximityCost 使用，PathCostMap.java:447-496）。
@@ -313,6 +377,10 @@ class EngineMap(
     val objectsLayer: MapLayerData? = layers.firstOrNull { it.isObjectsLayer }
     val groundOverlayLayer: MapLayerData? = layers.firstOrNull { it.isGroundOverlayLayer }
     val unitsLayer: MapLayerData? = layers.firstOrNull { it.isUnitsLayer }
+    /** 地表细节层 "grounddetails"（TileMap.java:1104）。 */
+    val groundDetailsLayer: MapLayerData? = layers.firstOrNull { it.isGroundDetailsLayer }
+    /** 地表细节第二层 "grounddetails2"（TileMap.java:1107-1109）。 */
+    val groundDetails2Layer: MapLayerData? = layers.firstOrNull { it.isGroundDetails2Layer }
 
     /** name="map_info" 对象（MissionEngine.java:325）。 */
     val mapInfo: MapObjectInfo? get() = objectInfos.firstOrNull { it.kind == MapObjectKind.MAP_INFO }
@@ -329,6 +397,38 @@ class EngineMap(
     /** 大小写不敏感按名称查找对象（对齐 MapObjectLayer.findObjectByName 32-40）。 */
     fun findObject(name: String): MapObjectInfo? =
         objectInfos.firstOrNull { it.name.equals(name, ignoreCase = true) }
+
+    /**
+     * 渲染用 tile 层有序列表（对齐 LayerBufferManager.java:514-535 绘制次序）：
+     * Ground → grounddetails → grounddetails2 → Items/Objects（其余层不参与地形平铺）。
+     */
+    fun renderTileLayers(): List<MapLayerData> {
+        val out = ArrayList<MapLayerData>()
+        groundLayer?.let(out::add)
+        groundDetailsLayer?.let(out::add)
+        groundDetails2Layer?.let(out::add)
+        layers.filter { it.isItemsLayer || it.isObjectsLayer }.forEach(out::add)
+        return out
+    }
+
+    /**
+     * 地图层绘制次序排名（数值小先画；供 Renderer 排序）。
+     * 对齐 LayerBufferManager 514-535 的绘制顺序：Ground 0、grounddetails 1、grounddetails2 2、Items 3、Objects 4、
+     * PathingOverride 5、Units 6、其他 7。
+     */
+    fun layerDrawRank(name: String?): Int {
+        val lower = name?.lowercase() ?: return 7
+        return when (lower) {
+            "ground" -> 0
+            "grounddetails" -> 1
+            "grounddetails2" -> 2
+            "items" -> 3
+            "objects" -> 4
+            "pathingoverride" -> 5
+            "units" -> 6
+            else -> 7
+        }
+    }
 
     /** tileset 顺序即 tmx 文件顺序；lastGid = 下一 tileset.firstGid - 1，末尾为 Int.MAX_VALUE（对齐 Tileset.lastGid）。 */
     private val lastGids: IntArray = IntArray(tilesets.size) { i ->
@@ -348,6 +448,9 @@ class EngineMap(
      */
     private var buildingBlocked: BooleanArray? = null
 
+    /** 已登记建筑占地记录（additive，供 Renderer/Simulator 复盘占地范围；与 buildingBlocked 同步维护）。 */
+    private val buildingRecords = ArrayList<MapFootprintRecord>()
+
     /**
      * 单位邻近代价图 f（对齐 PathCostMap.buildUnitProximityCost 447-496）。
      * 静态单位半径+5 内 +6，半径+10 内 +6*0.333≈2；A* 按 getTileCost 136 行 f*10 计入代价。
@@ -365,21 +468,58 @@ class EngineMap(
 
     /** 注册（或覆盖）一个建筑占地矩形为阻挡；LAND/BUILDING 通行会查询，AIR 忽略。 */
     fun registerBuildingFootprint(rect: FootprintRect, movementType: String = "LAND") {
+        registerBuildingFootprint(rect, movementType, label = "", isConstruction = false, team = null)
+    }
+
+    /**
+     * 注册建筑占地（additive 重载）。
+     * @param label 单位/对象名，供渲染与调试。
+     * @param isConstruction 建造期占地（BUILDING 移动类型对应源码 getConstructionFootprint，430-434）。
+     * @param team 所属队伍，-1 中立。
+     */
+    fun registerBuildingFootprint(
+        rect: FootprintRect,
+        movementType: String = "LAND",
+        label: String = "",
+        isConstruction: Boolean = false,
+        team: Int? = null,
+    ) {
         if (movementType.uppercase() == "AIR") return
         val arr = buildingBlocked ?: BooleanArray(widthTiles * heightTiles)
-        for (row in rect.row0..rect.row1) {
-            for (col in rect.col0..rect.col1) {
-                if (inBounds(col, row)) arr[row * widthTiles + col] = true
-            }
+        for (cell in footprintCells(rect)) {
+            arr[cell.second * widthTiles + cell.first] = true
         }
         buildingBlocked = arr
+        buildingRecords.add(MapFootprintRecord(rect, label, movementType.uppercase(), isConstruction, team))
         invalidateDerivedCaches()
     }
 
     /** 清空所有已注册建筑 footprint（重新装载/重建代价图前调用，对齐 buildBuildingCost 416 行 e 数组重建）。 */
     fun clearBuildingFootprints() {
         buildingBlocked = null
+        buildingRecords.clear()
         invalidateDerivedCaches()
+    }
+
+    /** 占地矩形内裁剪到地图边界的格坐标列表（对齐源码 437 行 isInBounds 判定）。 */
+    fun footprintCells(rect: FootprintRect): List<Pair<Int, Int>> {
+        val out = ArrayList<Pair<Int, Int>>()
+        for (row in rect.row0..rect.row1) {
+            for (col in rect.col0..rect.col1) {
+                if (inBounds(col, row)) out.add(col to row)
+            }
+        }
+        return out
+    }
+
+    /** 当前已登记的建筑占地记录（只读快照，供 Renderer/Simulator 使用）。 */
+    fun recordedFootprints(): List<MapFootprintRecord> = buildingRecords.toList()
+
+    /** 该格是否被任一已登记占地覆盖（不区分通行类型；渲染/放置校验用）。 */
+    fun occupiesFootprint(col: Int, row: Int): Boolean {
+        if (!inBounds(col, row)) return false
+        val arr = buildingBlocked ?: return false
+        return arr[row * widthTiles + col]
     }
 
     /** footprint 变更后使依赖阻挡格的派生缓存（clearance 图、连通组图）失效重建。 */
@@ -599,6 +739,22 @@ class EngineMap(
         return propsForGid(layerGid(layer, col, row))
     }
 
+    /** PathingOverride 层某格属性（TileMap.java:1113-1115 groundOverlayLayer；PathCostMap.java:375-402 全覆盖地表代价）。 */
+    fun groundOverlayPropsAt(col: Int, row: Int): TileProps? = propsForGid(layerGid(groundOverlayLayer, col, row))
+
+    /**
+     * 参与地形阻挡判定的有效地表属性：PathingOverride 层存在瓦片时覆盖 Ground 层（对齐 PathCostMap.java:375-402）；
+     * 否则返回 Ground 层属性。内置地图返回逐格属性。
+     */
+    fun effectiveGroundPropsAt(col: Int, row: Int): TileProps? {
+        if (inlineGround != null) {
+            return if (inBounds(col, row)) inlineGround[row * widthTiles + col] else null
+        }
+        val overlay = groundOverlayPropsAt(col, row)
+        if (overlay != null) return overlay
+        return groundPropsAt(col, row)
+    }
+
     /** 内置地形整图底色 ARGB；普通 TMX 地图返回 null（渲染器走贴图/默认网格分支）。 */
     fun terrainColorArgb(): Long? = terrainKind?.groundColor
 
@@ -662,7 +818,7 @@ class EngineMap(
         if (type == "AIR") return true
         if (type == "NONE") return false
 
-        val ground = groundPropsAt(col, row) ?: TileProps()
+        val ground = effectiveGroundPropsAt(col, row) ?: TileProps()
         val override = overridePropsAt(col, row)
         if (terrainBlocked(type, ground, override)) return false
         if (buildingFootprintBlockedAt(col, row, type)) return false
@@ -682,7 +838,7 @@ class EngineMap(
     private fun isHardBlockedTile(col: Int, row: Int, type: String): Boolean {
         if (!inBounds(col, row)) return true
         if (type == "AIR" || type == "NONE") return false
-        val ground = groundPropsAt(col, row) ?: TileProps()
+        val ground = effectiveGroundPropsAt(col, row) ?: TileProps()
         val override = overridePropsAt(col, row)
         return terrainBlocked(type, ground, override) || buildingFootprintBlockedAt(col, row, type)
     }
@@ -737,10 +893,11 @@ class EngineMap(
     /** 软阻挡通行代价（0 或 small-rock=40）；硬阻挡返回 -1（PathCostMap.buildTerrainCost 366-372）。 */
     private fun tileCost(type: String, col: Int, row: Int): Float {
         if (!inBounds(col, row)) return -1f
-        val ground = groundPropsAt(col, row) ?: TileProps()
+        val ground = effectiveGroundPropsAt(col, row) ?: TileProps()
         val override = overridePropsAt(col, row)
-        var cost = ground.movementBlockLevel.coerceAtLeast(0)
-        if (override != null) cost += override.movementBlockLevel.coerceAtLeast(0)
+        // 源码 366-372：override 阻挡等级优先于 ground（override 非 0 时覆盖 ground 等级）。
+        val overrideLevel = override?.movementBlockLevel?.coerceAtLeast(0) ?: 0
+        val cost = if (overrideLevel != 0) overrideLevel else ground.movementBlockLevel.coerceAtLeast(0)
         return cost.toFloat()
     }
 
@@ -1060,7 +1217,10 @@ object EngineMapLoader {
         val factory = DocumentBuilderFactory.newInstance()
         factory.setFeature("http://apache.org/xml/features/nonvalidating/load-external-dtd", false)
         val builder = factory.newDocumentBuilder()
-        val doc = builder.parse(ByteArrayInputStream(tmxText.toByteArray(Charsets.UTF_8)))
+        // 去掉 BOM / 前导空白与 XML 声明，避免声明前存在空白时 Xerces 报「处理指令目标 xml 不允许」。
+        val xml = tmxText.trimStart('\uFEFF', ' ', '\t', '\r', '\n')
+            .replaceFirst(Regex("^<\\?xml[^>]*\\?>\\s*"), "")
+        val doc = builder.parse(ByteArrayInputStream(xml.toByteArray(Charsets.UTF_8)))
         val mapEl = doc.documentElement
 
         val width = mapEl.intAttr("width", 0)
@@ -1086,7 +1246,7 @@ object EngineMapLoader {
         val layerEls = mapEl.getElementsByTagName("layer")
         for (i in 0 until layerEls.length) {
             val el = layerEls.item(i) as Element
-            val layer = parseLayer(el, warnings)
+            val layer = parseLayer(el, i, warnings)
             layers.add(layer)
             if (layer.isUnitsLayer) {
                 extractUnitsFromLayer(layer, tilesets, tileWidth, tileHeight, units, warnings)
@@ -1224,6 +1384,16 @@ object EngineMapLoader {
             tileProps[localId] = props.toTileProps(name, imageSource)
         }
 
+        // Tileset 级属性（Tileset.java:227-247 embedded_png）；只取 tileset 自身 <properties> 子节点，不含 per-tile 瓦片属性。
+        val tsPropsEl = effective.getElementsByTagName("properties").item(0) as? Element
+        val tsProps = tsPropsEl?.let { parseProperties(it) } ?: emptyMap()
+        val embeddedPng = tsProps.entries.firstOrNull { it.key.equals("embedded_png", ignoreCase = true) }?.value
+        val imageKey = File(imageSource).name
+        // Tileset.java:290-292：含 unit/customUnit 的 tileset 标记 containsUnits。
+        val containsUnits = rawProps.values.any {
+            it.containsKey("unit") || it.containsKey("customUnit")
+        }
+
         return TilesetInfo(
             firstGid = firstGid,
             name = name,
@@ -1238,6 +1408,9 @@ object EngineMapLoader {
             imageHeight = imageHeight,
             tileProps = tileProps,
             rawProps = rawProps,
+            imageKey = imageKey,
+            containsUnits = containsUnits,
+            embeddedBase64 = embeddedPng,
         )
     }
 
@@ -1261,6 +1434,7 @@ object EngineMapLoader {
 
     private fun parseLayer(
         layerEl: Element,
+        layerIndex: Int,
         warnings: MutableList<String>,
     ): MapLayerData {
         val name = layerEl.getAttribute("name")
@@ -1275,6 +1449,12 @@ object EngineMapLoader {
         val isGroundOverlay = lower == "pathingoverride"
         val isUnits = lower == "units"
         val isSet = lower == "set" || lower == "set-disabled" || opacity == 0f
+        val isGroundDetails = lower == "grounddetails"
+        val isGroundDetails2 = lower == "grounddetails2"
+        val isDisabledSet = lower == "set" || lower == "set-disabled"
+        // MapLayer.java:424-429：Ground / Items / grounddetails 为地形层。
+        val isTerrain = isGround || isItems || isGroundDetails
+        val layerProps = parseProperties(layerEl)
 
         val tiles = IntArray(width * height)
         val rawTiles = IntArray(width * height)
@@ -1301,6 +1481,12 @@ object EngineMapLoader {
             isObjectsLayer = isObjects,
             isGroundOverlayLayer = isGroundOverlay,
             rawTiles = rawTiles,
+            layerIndex = layerIndex,
+            properties = layerProps,
+            isGroundDetailsLayer = isGroundDetails,
+            isGroundDetails2Layer = isGroundDetails2,
+            isTerrainLayer = isTerrain,
+            isDisabledSetLayer = isDisabledSet,
         )
     }
 
@@ -1427,6 +1613,9 @@ object EngineMapLoader {
         // 源码 103-105 行：rotation 属性读入后减 90°；这里保留原始角度供调用方换算。
         val rotation = objEl.floatAttr("rotation", 0f)
         val props = parseProperties(objEl)
+        // MapObject.java:112-115：对象内嵌 <image source>。
+        val imageEl = objEl.getElementsByTagName("image").item(0) as? Element
+        val imageSource = imageEl?.getAttribute("source")?.ifEmpty { null }
         val rawGid = if (objEl.hasAttribute("gid")) objEl.intAttr("gid", -1) else -1
         val cleanGid = if (rawGid > 0) rawGid and 0x1FFFFFFF else -1
         val (tilesetIndex, tileIndex) = if (cleanGid > 0) {
@@ -1457,6 +1646,7 @@ object EngineMapLoader {
             tilesetIndex = tilesetIndex,
             tileIndex = tileIndex,
             kind = kind,
+            imageSource = imageSource,
         )
     }
 

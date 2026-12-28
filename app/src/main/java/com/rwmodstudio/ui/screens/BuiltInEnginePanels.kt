@@ -36,7 +36,7 @@ import java.io.File
 // ============================================================================
 
 @Composable
-internal fun LogPanel(snapshot: SimSnapshot?) {
+internal fun LogPanel(snapshot: SimSnapshot?, missionStatus: String? = null) {
     if (snapshot == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("暂无模拟数据", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.55f))
@@ -44,6 +44,8 @@ internal fun LogPanel(snapshot: SimSnapshot?) {
         return
     }
     val primary = snapshot.units.firstOrNull { it.isPrimary }
+    val announcements = snapshot.announcements
+    val statusLabel = missionBadgeLabel(missionStatus)
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
         Text(
             buildString {
@@ -57,10 +59,30 @@ internal fun LogPanel(snapshot: SimSnapshot?) {
                     if (it.isAttacking) append("  攻击中")
                 }
                 append("  地图=${snapshot.mapLabel}")
+                append("  状态=${statusLabel ?: "进行中"}")
             },
             fontSize = 10.sp, color = RustedPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis
         )
+        Text(
+            cameraStatusText(snapshot.cameraX, snapshot.cameraY, snapshot.cameraZoom),
+            fontSize = 9.sp, color = RustedOnBackground.copy(alpha = 0.62f), maxLines = 1, overflow = TextOverflow.Ellipsis
+        )
         Spacer(Modifier.height(3.dp))
+        // 任务播报 / 波次消息（来源 snapshot.announcements，契约字段）
+        if (announcements.isNotEmpty()) {
+            Text(
+                "播报 / 任务（${announcements.size}）",
+                fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary,
+                modifier = Modifier.padding(vertical = 2.dp)
+            )
+            val announceLines = announcementDisplayLines(announcements, maxCount = 20)
+            LazyColumn(Modifier.fillMaxWidth().weight(0.35f), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+                items(announceLines) { line ->
+                    Text(line, fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+            Spacer(Modifier.height(3.dp))
+        }
         if (snapshot.logs.isEmpty()) {
             Text("暂无日志", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.55f))
         } else {
@@ -287,7 +309,7 @@ internal fun ConfigPanel(
 // ---------- 状态 / 内存 / 资源 / 次级单位 / 队列 / 载员 / 挂件 / 残骸 / 特效 ----------
 
 @Composable
-internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
+internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?, missionStatus: String? = null) {
     if (snapshot == null || spec == null) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("暂无状态数据", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.55f))
@@ -296,6 +318,26 @@ internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
         LazyColumn(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
+            // 相机 / 任务状态 / 播报（播报来自 snapshot.announcements；胜负读模拟器强类型终态）
+            item {
+                Text("相机 / 任务", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
+            }
+            item {
+                Text(
+                    cameraStatusText(snapshot.cameraX, snapshot.cameraY, snapshot.cameraZoom) +
+                        "  · 任务状态=${missionBadgeLabel(missionStatus) ?: "进行中"}",
+                    fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                )
+            }
+            val announceLines = announcementDisplayLines(snapshot.announcements, maxCount = 20)
+            if (announceLines.isEmpty()) {
+                item { Text("无任务播报 / 波次消息", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(announceLines) { line ->
+                    Text(line, fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.9f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                }
+            }
+
             // 触发器
             item {
                 Text("触发器状态（${snapshot.triggers.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)

@@ -7,6 +7,7 @@ import java.util.zip.GZIPOutputStream
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 /**
@@ -784,6 +785,260 @@ class EngineMapTest {
         val softCliff = map.groundPropsAt(1, 0)
         assertTrue(softCliff!!.isCliff, "cliff-soft 应置 isCliff")
         assertFalse(softCliff.isLava)
+    }
+
+    // region 内置四地形：逐格属性 + 通行矩阵（对齐 PathCostMap.buildTerrainCost 336-372）
+
+    @Test
+    fun builtInTerrains_exhaustivePropsAndPassabilityMatrix() {
+        // 陆地三种：GRASS / DESERT / RUINS 均为默认陆地属性，无任何特殊阻挡标记。
+        for (t in listOf(BuiltInTerrain.GRASS, BuiltInTerrain.DESERT, BuiltInTerrain.RUINS)) {
+            val map = BuiltInMaps.create(t)
+            val c = map.tileCenter(map.widthTiles / 2, map.heightTiles / 2)
+            val p = map.groundPropsAt(map.widthTiles / 2, map.heightTiles / 2)!!
+            assertFalse(p.isWater, "${t.label} 不应为水域")
+            assertFalse(p.isLava, "${t.label} 不应为岩浆")
+            assertFalse(p.isCliff, "${t.label} 不应为崖")
+            assertFalse(p.hasLargeObject, "${t.label} 不应含大物体")
+            assertFalse(p.isResourcePool, "${t.label} 不应为资源点")
+            assertFalse(p.isWaterBridge, "${t.label} 不应为桥")
+            assertFalse(p.blocksBuildingPlacement, "${t.label} 不应阻挡建筑放置")
+            assertEquals(0, p.movementBlockLevel, "${t.label} 阻挡等级应为 0")
+
+            // 可通行：LAND / BUILDING / HOVER / OVER_CLIFF / OVER_CLIFF_WATER / AIR。
+            assertTrue(map.isPassableAt(c.x, c.y, "LAND"), "${t.label} LAND 应可通行")
+            assertTrue(map.isPassableAt(c.x, c.y, "BUILDING"), "${t.label} BUILDING 应可通行")
+            assertTrue(map.isPassableAt(c.x, c.y, "HOVER"), "${t.label} HOVER 应可通行")
+            assertTrue(map.isPassableAt(c.x, c.y, "OVER_CLIFF"), "${t.label} OVER_CLIFF 应可通行")
+            assertTrue(map.isPassableAt(c.x, c.y, "OVER_CLIFF_WATER"), "${t.label} OVER_CLIFF_WATER 应可通行")
+            assertTrue(map.isPassableAt(c.x, c.y, "AIR"), "${t.label} AIR 应全通")
+            // 不可通行：WATER 只能走水/桥（PathCostMap.java:354）。
+            assertFalse(map.isPassableAt(c.x, c.y, "WATER"), "${t.label} WATER 不能上纯陆地")
+        }
+
+        // 海洋：仅 isWater=true，其余属性默认。
+        val ocean = BuiltInMaps.create(BuiltInTerrain.OCEAN)
+        val oc = ocean.tileCenter(ocean.widthTiles / 2, ocean.heightTiles / 2)
+        val op = ocean.groundPropsAt(ocean.widthTiles / 2, ocean.heightTiles / 2)!!
+        assertTrue(op.isWater, "海洋应为水域")
+        assertFalse(op.isLava)
+        assertFalse(op.isCliff)
+        assertFalse(op.hasLargeObject)
+        assertFalse(op.isResourcePool)
+        assertFalse(op.blocksBuildingPlacement)
+        assertEquals(0, op.movementBlockLevel)
+
+        assertTrue(ocean.isPassableAt(oc.x, oc.y, "WATER"), "海洋 WATER 应可通行")
+        assertTrue(ocean.isPassableAt(oc.x, oc.y, "HOVER"), "海洋 HOVER 应可通行")
+        assertTrue(ocean.isPassableAt(oc.x, oc.y, "OVER_CLIFF_WATER"), "海洋 OVER_CLIFF_WATER 应可通行")
+        assertTrue(ocean.isPassableAt(oc.x, oc.y, "AIR"), "海洋 AIR 应全通")
+        assertFalse(ocean.isPassableAt(oc.x, oc.y, "LAND"), "海洋 LAND 不可下海")
+        assertFalse(ocean.isPassableAt(oc.x, oc.y, "BUILDING"), "海洋 BUILDING 不可下海")
+        assertFalse(ocean.isPassableAt(oc.x, oc.y, "OVER_CLIFF"), "海洋 OVER_CLIFF 不能入水")
+    }
+
+    // endregion
+
+    // region PathingOverride（groundOverlayLayer）覆盖地表判定
+
+    @Test
+    fun groundOverlayLayer_replacesGroundTerrainBlock() {
+        val w = 4
+        val h = 4
+        val ground = IntArray(w * h) { 1 } // 全陆地
+        val overlay = IntArray(w * h) // 空
+        overlay[0] = 100 // (0,0) 覆写为水域
+
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="$w" height="$h" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="Land" tilewidth="20" tileheight="20">
+              <image source="bitmaps/land.png" width="60" height="60"/>
+             </tileset>
+             <tileset firstgid="100" name="Overlay" tilewidth="20" tileheight="20">
+              <image source="bitmaps/overlay.png" width="20" height="20"/>
+              <tile id="0"><properties><property name="water" value=""/></properties></tile>
+             </tileset>
+             <layer name="Ground" width="$w" height="$h"><data encoding="csv">${ground.joinToString(",")}</data></layer>
+             <layer name="PathingOverride" width="$w" height="$h"><data encoding="csv">${overlay.joinToString(",")}</data></layer>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+
+        // Ground 层仍是陆地；PathingOverride 层在 (0,0) 给出水域属性。
+        // 普通地块无 tile 属性时 groundPropsAt 返回 null（等同默认陆地），不可强解非空。
+        assertFalse(map.groundPropsAt(0, 0)?.isWater ?: false, "Ground 层 (0,0) 仍为陆地")
+        assertTrue(map.groundOverlayPropsAt(0, 0)!!.isWater, "PathingOverride 层 (0,0) 应为水域")
+        assertTrue(map.effectiveGroundPropsAt(0, 0)!!.isWater, "有效地表属性应取覆写层水域")
+
+        // 覆写格对 LAND 阻挡，普通陆地格可通行；WATER 在覆写格可通行。
+        var c = map.tileCenter(0, 0)
+        assertFalse(map.isPassableAt(c.x, c.y, "LAND"), "覆写水域格 LAND 不可通行")
+        assertTrue(map.isPassableAt(c.x, c.y, "WATER"), "覆写水域格 WATER 可通行")
+        c = map.tileCenter(1, 0)
+        assertTrue(map.isPassableAt(c.x, c.y, "LAND"), "未覆写陆地格 LAND 可通行")
+    }
+
+    // endregion
+
+    // region 建筑占地记录（additive footprint API）
+
+    @Test
+    fun footprintRecord_registerLabeledConstructionAndQuery() {
+        val map = buildMap(5, 5) { _, _ -> landProps }
+
+        map.registerBuildingFootprint(
+            rect = FootprintRect(1, 1, 2, 2),
+            movementType = "LAND",
+            label = "barracks",
+            isConstruction = true,
+            team = 0,
+        )
+
+        val records = map.recordedFootprints()
+        assertEquals(1, records.size)
+        val rec = records.single()
+        assertEquals("barracks", rec.label)
+        assertEquals("LAND", rec.movementType)
+        assertTrue(rec.isConstruction)
+        assertEquals(0, rec.team)
+        assertEquals(FootprintRect(1, 1, 2, 2), rec.rect)
+
+        // 占地格查询与格枚举（裁剪到地图边界）。
+        assertTrue(map.occupiesFootprint(1, 1))
+        assertTrue(map.occupiesFootprint(2, 2))
+        assertFalse(map.occupiesFootprint(3, 3))
+        assertEquals(4, map.footprintCells(FootprintRect(1, 1, 2, 2)).size)
+
+        // 出界矩形裁剪：(-1,-1)..(1,1) 仅保留地图内 4 格。
+        val clipped = map.footprintCells(FootprintRect(-1, -1, 1, 1))
+        assertEquals(4, clipped.size)
+        assertTrue(clipped.contains(0 to 0))
+    }
+
+    @Test
+    fun footprintRecord_airIgnoredAndBatchClearsPrevious() {
+        val map = buildMap(5, 5) { _, _ -> landProps }
+
+        // AIR 不写入阻挡也不记录（PathCostMap.java:418-419）。
+        map.registerBuildingFootprint(FootprintRect(0, 0, 1, 1), "AIR")
+        assertTrue(map.recordedFootprints().isEmpty())
+        assertFalse(map.occupiesFootprint(0, 0))
+
+        map.registerBuildingFootprint(FootprintRect(1, 1, 1, 1), "LAND", label = "t1")
+        assertEquals(1, map.recordedFootprints().size)
+
+        // 批量注册先清空旧记录（对齐 buildBuildingCost 416 行 e 数组重建）。
+        map.registerBuildingFootprints(listOf(FootprintRect(3, 3, 3, 3)), "BUILDING")
+        assertEquals(1, map.recordedFootprints().size)
+        assertEquals("BUILDING", map.recordedFootprints().single().movementType)
+        assertTrue(map.occupiesFootprint(3, 3))
+        assertFalse(map.occupiesFootprint(1, 1))
+    }
+
+    // endregion
+
+    // region 绘制层次序 / 遮挡层信息
+
+    @Test
+    fun renderLayers_orderAndDrawRank() {
+        val w = 3
+        val h = 3
+        val layerData = IntArray(w * h)
+        fun csv() = layerData.joinToString(",")
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="$w" height="$h" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="T" tilewidth="20" tileheight="20"><image source="bitmaps/t.png" width="20" height="20"/></tileset>
+             <layer name="Ground" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="grounddetails" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="grounddetails2" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="Items" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="Objects" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="PathingOverride" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+             <layer name="Units" width="$w" height="$h"><data encoding="csv">${csv()}</data></layer>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+
+        assertNotNull(map.groundDetailsLayer)
+        assertNotNull(map.groundDetails2Layer)
+        assertNotNull(map.groundOverlayLayer)
+
+        val order = map.renderTileLayers().map { it.name }
+        assertEquals(listOf("Ground", "grounddetails", "grounddetails2", "Items", "Objects"), order)
+
+        assertEquals(0, map.layerDrawRank("Ground"))
+        assertEquals(1, map.layerDrawRank("grounddetails"))
+        assertEquals(2, map.layerDrawRank("grounddetails2"))
+        assertEquals(3, map.layerDrawRank("Items"))
+        assertEquals(4, map.layerDrawRank("Objects"))
+        assertEquals(5, map.layerDrawRank("PathingOverride"))
+        assertEquals(6, map.layerDrawRank("Units"))
+        assertEquals(7, map.layerDrawRank("unknown-layer"))
+
+        // 细节层标记与地形层标记。
+        val details = map.layers.first { it.name == "grounddetails" }
+        assertTrue(details.isGroundDetailsLayer)
+        assertTrue(details.isTerrainLayer)
+        assertEquals(1, details.layerIndex)
+    }
+
+    // endregion
+
+    // region tileset additive 字段与对象内嵌位图
+
+    @Test
+    fun tilesetAdditiveFields_imageKeyUnitsEmbeddedAndRect() {
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="3" height="3" tilewidth="20" tileheight="20">
+             <tileset firstgid="1" name="T" tilewidth="20" tileheight="20" spacing="2">
+              <properties><property name="embedded_png" value="ZmFrZQ=="/></properties>
+              <image source="ridges/land.png" width="64" height="42"/>
+              <tile id="0"><properties><property name="unit" value="tank"/></properties></tile>
+             </tileset>
+             <layer name="Ground" width="3" height="3"><data encoding="csv">1,1,1,1,1,1,1,1,1</data></layer>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+        val ts = map.tilesets.single()
+
+        assertEquals("land.png", ts.imageKey, "imageKey 应为位图文件名")
+        assertTrue(ts.containsUnits, "含 unit 瓦片应标记 containsUnits")
+        assertEquals("ZmFrZQ==", ts.embeddedBase64, "应保留 tileset 级 embedded_png")
+
+        // 步距 = tileWidth + spacing = 22；columns 由位图宽度 64 / 22 = 2 回推（initTextureMetrics 303）。
+        val r0 = ts.tileBitmapRect(0)
+        assertEquals(0, r0.x0); assertEquals(0, r0.y0)
+        assertEquals(20, r0.x1); assertEquals(20, r0.y1)
+        val r1 = ts.tileBitmapRect(1)
+        assertEquals(22, r1.x0); assertEquals(0, r1.y0)
+        assertEquals(42, r1.x1)
+        val r2 = ts.tileBitmapRect(2)
+        assertEquals(0, r2.x0); assertEquals(22, r2.y0)
+    }
+
+    @Test
+    fun mapObject_imageSourceParsed() {
+        val tmx = """
+            <?xml version="1.0" encoding="UTF-8"?>
+            <map version="1.0" orientation="orthogonal" width="5" height="5" tilewidth="20" tileheight="20">
+             <objectgroup name="Objects">
+              <object name="deco" x="40" y="20" width="20" height="20">
+               <image source="bitmaps/obj.png"/>
+              </object>
+             </objectgroup>
+            </map>
+        """.trimIndent()
+        val map = EngineMapLoader.parse(tmx, null, null).map
+        val obj = map.objectInfos.single()
+        // 对齐 MapObject.java:112-115：对象内嵌 <image source> 原样保留为像素坐标体系，源码不做像素→格矩形换算。
+        assertEquals("bitmaps/obj.png", obj.imageSource)
+        assertEquals(40f, obj.x, 0.01f)
+        assertEquals(20f, obj.y, 0.01f)
+        assertEquals(20f, obj.width, 0.01f)
+        assertEquals(20f, obj.height, 0.01f)
     }
 
     // endregion

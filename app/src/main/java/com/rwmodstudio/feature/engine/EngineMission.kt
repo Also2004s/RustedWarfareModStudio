@@ -248,8 +248,16 @@ sealed class MissionEvent {
     /** 相机移动。 */
     data class CameraMove(val x: Float, val y: Float, val zoom: Int?) : MissionEvent()
 
-    /** 全局 / 界面消息。 */
-    data class Message(val text: String) : MissionEvent()
+    /**
+     * 全局 / 界面消息。
+     * @param delayPerCharMs 逐字延迟毫秒（TriggerExecutor.java:37-48："slow"=18ms，否则为毫秒数；null 表示未设置）。
+     * @param textColor 文本颜色 ARGB（TriggerExecutor.java:49-52；null 表示未设置）。
+     */
+    data class Message(
+        val text: String,
+        val delayPerCharMs: Int? = null,
+        val textColor: Int? = null,
+    ) : MissionEvent()
 
     /** 开局简报。 */
     data class Briefing(val title: String, val text: String) : MissionEvent()
@@ -370,12 +378,16 @@ data class MissionWaveEntry(
 )
 
 /**
- * 生存地图波次条目（对齐 MissionWave.java:49-150 的解析）。
- * 仅落地解析与字段；波次到点出生（activate / attack_point 选取）由模拟器侧接线，见交付清单。
+ * 生存地图波次条目（对齐 MissionWave.java:49-150 的解析；运行时激活见 MissionEngine.updateSurvivalWaves）。
  */
 data class MissionWaveInfo(
-    /** 该波开始时刻（秒；MissionWave.timeSeconds，mm:ss 换算）。 */
+    /** 该波声明的开始时刻（秒；MissionWave.timeSeconds，mm:ss 换算）。 */
     val timeSeconds: Int,
+    /**
+     * 累计激活时刻（秒；MissionEngine.loadSurvivalWaves:717-718：startTimeSeconds = 上一波 startTimeSeconds + 本波 timeSeconds）。
+     * 纯提示行（`!`）timeSeconds=0，不推进累计时刻。
+     */
+    val startTimeSeconds: Int = 0,
     /** 波次播报文本（MissionWave.messageText；可空）。 */
     val messageText: String?,
     val lockSpawn: Boolean,
@@ -512,7 +524,7 @@ class EngineMission(val map: EngineMap) {
     val triggers: List<MissionTrigger>
     val objectives: List<ObjectiveState>
 
-    /** 生存波次表（MissionWave.java:49-150 解析；到点出生由模拟器接线）。 */
+    /** 生存波次表（MissionWave.java:49-150 解析；到点出生由 [tick] 推进，见 [updateSurvivalWaves]）。 */
     val waves: List<MissionWaveInfo>
 
     /** 任务状态（上层只读；由 tick 推进）。 */
@@ -528,6 +540,40 @@ class EngineMission(val map: EngineMap) {
         private set
 
     private var briefingShown = false
+    /** camera_start 初始相机是否已下发（MissionEngine.java:459-465 在 loadMap 时应用一次）。 */
+    private var cameraStartApplied = false
+
+    // —— 生存波次运行时状态（MissionEngine.java:113-117 / 726-737 / 967-977）——
+    /** 已激活的波次数量（MissionEngine.waveNumber：下一波索引）。 */
+    private var waveNumber: Int = 0
+    /** 出生点锁定（MissionEngine.spawnLocked:115；lockSpawn/unlockSpawn 切换，MissionWave.activate:166-171）。 */
+    private var spawnLocked: Boolean = false
+    private var hasSpawnPoint: Boolean = false
+    private var waveSpawnPoint: EnginePoint? = null
+
+    /**
+     * 已激活波次数（MissionEngine.waveNumber；当前未激活波次即下一波）。供 Simulator/UI 读取。
+     */
+    val activatedWaveCount: Int get() = waveNumber
+
+    /** 当前（下一个待激活）波次；全部激活后为 null（MissionEngine.getCurrentWave:726-731）。 */
+    val currentWave: MissionWaveInfo? get() = waves.getOrNull(waveNumber)
+
+    /** 出生点是否被锁定（对应 MissionEngine.spawnLocked）。 */
+    val isSpawnLocked: Boolean get() = spawnLocked
+
+    /** 是否存在 camera_start 初始相机标记（MissionEngine.java:459-465）。 */
+    val hasCameraStart: Boolean get() = cameraStart != null
+
+    /**
+     * 距离指定波次激活的剩余毫秒；波次已激活或为 null 时返回 null。
+     * 对齐 MissionEngine.java:692：剩余秒 = startTimeSeconds - gameTimeMillis/1000。
+     */
+    fun remainingMs(wave: MissionWaveInfo? = currentWave): Long? {
+        val w = wave ?: return null
+        val deadlineMs = w.startTimeSeconds * 1000L
+        return (deadlineMs - elapsedMs).coerceAtLeast(0)
+    }
 
     private val _events = ArrayList<MissionEvent>()
     private val _errors = ArrayList<String>()
@@ -674,6 +720,16 @@ class EngineMission(val map: EngineMap) {
         if (status != MissionStatus.RUNNING) return
         elapsedMs += deltaMs
 
+        // camera_start 初始相机（MissionEngine.java:459-465：loadMap 时 centerViewpoint + targetZoom，仅一次）。
+        if (!cameraStartApplied) {
+            cameraStartApplied = true
+            val start = cameraStart
+            if (start != null) {
+                world.centerCamera(start.x, start.y, cameraStartZoom)
+                _events.add(MissionEvent.CameraMove(start.x, start.y, cameraStartZoom))
+            }
+        }
+
         // 开局简报（MissionEngine.java:979-984），仅展示一次。
         if (introText != null && !briefingShown) {
             briefingShown = true
@@ -682,6 +738,7 @@ class EngineMission(val map: EngineMap) {
             currentBriefing = introText
         }
 
+        updateSurvivalWaves(world)
         updateTriggers(world)
         evaluateMission(world)
     }
@@ -704,6 +761,73 @@ class EngineMission(val map: EngineMap) {
                 it.normalizedName.equals(id.trim().lowercase())
         }
         return p?.let { EnginePoint(it.x, it.y) }
+    }
+
+    // endregion
+
+    // region —— 生存波次运行时（MissionEngine.java:967-977 / MissionWave.activate:153-172）
+
+    /** 波次出生队伍（WaveUnitGroup.java:56：固定取队伍 1）。 */
+    private val waveTeam: Int = 1
+
+    /**
+     * 到点激活波次（MissionEngine.java:967-973：`startTimeSeconds * 1000 < gameTimeMillis` → activate()，waveNumber++）。
+     * 仅生存地图且已解析波次表时推进；纯提示波次（无单位条目）同样按累计时刻激活并播报。
+     */
+    private fun updateSurvivalWaves(world: MissionWorld) {
+        if (!isSurvival || waves.isEmpty()) return
+        if (waveNumber >= waves.size) return
+        val wave = waves[waveNumber]
+        if (wave.startTimeSeconds * 1000L < elapsedMs) {
+            activateWave(wave, world)
+            waveNumber++
+        }
+    }
+
+    /** 波次激活（MissionWave.activate:153-172）：选出生点 → 逐条出生 → 播报 → 解锁/锁定出生点。 */
+    private fun activateWave(wave: MissionWaveInfo, world: MissionWorld) {
+        if (!hasSpawnPoint) pickWaveSpawnPoint()
+        val point = waveSpawnPoint
+        if (wave.entries.isNotEmpty() && point == null) {
+            _errors.add("波次缺少 attack_point，无法出生: ${wave.rawLine}")
+            _events.add(MissionEvent.TriggerError("wave#$waveNumber", "no attack_point for wave"))
+        }
+        if (point != null) {
+            for (entry in wave.entries) {
+                val spawnEntry = SpawnEntry(unitType = entry.unitType, count = entry.count)
+                repeat(entry.count) {
+                    world.spawnUnit(entry.unitType, waveTeam, point.x, point.y, spawnEntry)
+                    _events.add(MissionEvent.UnitSpawned(entry.unitType, waveTeam, point.x, point.y, spawnEntry))
+                }
+            }
+        }
+        wave.messageText?.let { msg ->
+            world.showMessage(msg)
+            _events.add(MissionEvent.Message(msg))
+        }
+        // MissionWave.activate:163-165：未锁定时出生点换下一攻击点。
+        if (!spawnLocked) pickWaveSpawnPoint()
+        // MissionWave.activate:166-171：lockSpawn 锁定、unlockSpawn 解锁。
+        if (wave.lockSpawn) spawnLocked = true
+        if (wave.unlockSpawn) spawnLocked = false
+    }
+
+    /** 选取出生点（MissionEngine.pickSpawnPoint:734-737）；源码按 waveNumber 确定性随机，任务上下文无随机源，按索引轮换。 */
+    private fun pickWaveSpawnPoint() {
+        if (attackPoints.isEmpty()) {
+            hasSpawnPoint = false
+            waveSpawnPoint = null
+            return
+        }
+        waveSpawnPoint = attackPoints[waveNumber % attackPoints.size]
+        hasSpawnPoint = true
+    }
+
+    /** globalMessage 逐字延迟解析（TriggerExecutor.java:37-48："slow"=18ms，否则为毫秒数；未设置返回 null）。 */
+    private fun resolveMessageDelayMs(raw: String?): Int? {
+        val s = raw?.trim()?.lowercase() ?: return null
+        if (s == "slow") return 18
+        return s.toIntOrNull()
     }
 
     // endregion
@@ -863,7 +987,7 @@ class EngineMission(val map: EngineMap) {
         // globalMessage（TriggerExecutor.java:34-55）。
         t.globalMessage?.let { msg ->
             world.showMessage(msg)
-            _events.add(MissionEvent.Message(msg))
+            _events.add(MissionEvent.Message(msg, resolveMessageDelayMs(t.messageDelayPerChar), t.messageTextColor))
         }
 
         when (t.type) {
@@ -990,7 +1114,9 @@ class EngineMission(val map: EngineMap) {
 
         // 胜利 z2：无敌方匹配胜利模式（MissionEngine.java:1016-1028）。
         val victory = when (winCondition) {
-            MissionWinMode.NONE -> false
+            // 原版对缺失/非法 winCondition 直接抛 MapLoadException（MissionEngine.java:368-395）；
+            // 这里采取不中断装载的容错口径，但绝不能把 UNKNOWN 当成「无敌人匹配」而首帧判胜。
+            MissionWinMode.NONE, MissionWinMode.UNKNOWN -> false
             MissionWinMode.REQUIRED_OBJECTIVES ->
                 objectives.isNotEmpty() && objectives.all { it.completed }
             else -> world.units().none { world.isEnemyTeam(it.team) && matchesWaveMode(winCondition, it) }
@@ -998,7 +1124,7 @@ class EngineMission(val map: EngineMap) {
 
         // 失败 z3：无敌方（己方）匹配失败模式（MissionEngine.java:1029-1043）。
         val defeat = when (defeatCondition) {
-            MissionWinMode.NONE, MissionWinMode.REQUIRED_OBJECTIVES -> false
+            MissionWinMode.NONE, MissionWinMode.REQUIRED_OBJECTIVES, MissionWinMode.UNKNOWN -> false
             else -> world.units().none { world.isAlliedTeam(it.team) && matchesWaveMode(defeatCondition, it) }
         }
 
@@ -1270,12 +1396,12 @@ class EngineMission(val map: EngineMap) {
         text?.split(",")?.map { it.trim() }?.filter { it.isNotEmpty() } ?: emptyList()
 
     /**
-     * 解析 survivalWaves 文本（MissionWave.java:49-146）。
+     * 解析 survivalWaves 文本（MissionWave.java:49-146；累计时刻见 MissionEngine.loadSurvivalWaves:717-718）。
      * 行格式：`+mm:ss 播报文字 [选项:lockSpawn...] - 数量 单位类型, ...`；`!播报文字` 为纯提示行。
-     * 解析失败记入错误表；波次到点出生由模拟器侧接线。
+     * 解析失败记入错误表；波次到点出生由 [updateSurvivalWaves] 推进。
      */
     private fun parseSurvivalWaves(text: String): List<MissionWaveInfo> {
-        val out = ArrayList<MissionWaveInfo>()
+        val raw = ArrayList<MissionWaveInfo>()
         for (rawLine in text.split("\n")) {
             val line = rawLine.trim()
             if (line.isEmpty()) continue
@@ -1303,8 +1429,9 @@ class EngineMission(val map: EngineMap) {
                             }
                         }
                     }
-                    out.add(MissionWaveInfo(
+                    raw.add(MissionWaveInfo(
                         timeSeconds = timeSeconds,
+                        startTimeSeconds = timeSeconds,
                         messageText = message,
                         lockSpawn = lockSpawn,
                         unlockSpawn = unlockSpawn,
@@ -1315,15 +1442,20 @@ class EngineMission(val map: EngineMap) {
                 }
                 line.startsWith("!") -> {
                     val msg = Regex("\\!(.*)").matchEntire(line)?.groupValues?.get(1)?.trim()
-                    out.add(MissionWaveInfo(
-                        timeSeconds = 0, messageText = msg, lockSpawn = false,
+                    raw.add(MissionWaveInfo(
+                        timeSeconds = 0, startTimeSeconds = 0, messageText = msg, lockSpawn = false,
                         unlockSpawn = false, noTimer = false, entries = emptyList(), rawLine = line,
                     ))
                 }
                 else -> _errors.add("未知波次格式: $line")
             }
         }
-        return out
+        // MissionEngine.loadSurvivalWaves:717-718：startTimeSeconds = 上一波 startTimeSeconds + 本波 timeSeconds。
+        var cumulative = 0
+        return raw.map { wave ->
+            cumulative += wave.timeSeconds
+            wave.copy(startTimeSeconds = cumulative)
+        }
     }
 
     private fun parseWaveTime(raw: String, line: String): Int {

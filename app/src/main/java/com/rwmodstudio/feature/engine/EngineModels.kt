@@ -7,6 +7,82 @@ import java.security.MessageDigest
 import java.util.Locale
 import java.util.zip.ZipFile
 
+/**
+ * 中→英 ini 文本映射函数（纯 JVM，便于单测）。
+ *
+ * 内置引擎加载/校验面对的必须是还原后的标准英文键：调用方可在 [EngineProjectLoader.load] 注入
+ * 自定义 translator（生产环境可委托 `TranslationEngine.translateToEnglish`）；缺省走
+ * [BuiltinIniTranslator] 的内置常用键表。翻译只作用于内存解析文本，不改写原文件；逐行映射以保留行号。
+ */
+typealias IniTextTranslator = (String) -> String
+
+/**
+ * 内置中→英回退键表（节名 / 节名前缀 / 常用键 / 中文布尔值）。
+ *
+ * 仅覆盖最常见的 Rust 模组中文写法；完整中英映射以 `TranslationDict` 为准，生产环境应注入
+ * TranslationEngine  backed translator。字典未加载或未收录的节/键保持原文，不静默错判。
+ */
+object BuiltinIniTranslator {
+    private val sectionPrefix = linkedMapOf(
+        "炮塔_" to "turret_",
+        "抛射体_" to "projectile_",
+        "效果_" to "effect_",
+        "行动_" to "action_",
+        "附属_" to "attachment_",
+        "可建造_" to "canBuild_",
+        "全局资源_" to "global_resource_"
+    )
+    private val sectionName = mapOf(
+        "核心" to "core",
+        "图像" to "graphics",
+        "攻击" to "attack",
+        "运动" to "movement"
+    )
+    private val keyName = mapOf(
+        "禁止加载" to "dont_load",
+        "生命值" to "maxHp",
+        "颜色" to "color"
+    )
+
+    private fun translateSection(raw: String): String {
+        sectionPrefix.entries.firstOrNull { raw.startsWith(it.key) }?.let { (zh, en) ->
+            return en + raw.substring(zh.length)
+        }
+        return sectionName[raw] ?: raw
+    }
+
+    private fun translateKey(raw: String): String = keyName[raw] ?: raw
+
+    private fun translateValue(raw: String): String {
+        // 独立布尔 token：真 → true，假 → false（与 TranslationEngine 中文布尔口径一致）
+        if (raw == "真") return "true"
+        if (raw == "假") return "false"
+        return raw
+    }
+
+    fun translate(text: String): String {
+        val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        return lines.joinToString("\n") { line ->
+            val trimmed = line.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#") || trimmed.startsWith(";")) return@joinToString line
+            if (trimmed.startsWith("[")) {
+                val close = trimmed.indexOf(']')
+                if (close < 0) return@joinToString line
+                val name = trimmed.substring(1, close).trim()
+                val tail = trimmed.substring(close + 1)
+                return@joinToString line.substring(0, line.indexOf('[')) + "[" + translateSection(name) + "]" + tail
+            }
+            // 原版 IniParser 只认半角冒号 `:`；全角冒号行原样保留，由解析器报 syntax-fullwidth-colon。
+            val colon = trimmed.indexOf(':')
+            if (colon <= 0) return@joinToString line
+            val rawKey = trimmed.substring(0, colon).trim()
+            val value = trimmed.substring(colon + 1).trim()
+            val indent = line.substring(0, line.indexOf(rawKey))
+            indent + translateKey(rawKey) + ": " + translateValue(value)
+        }
+    }
+}
+
 enum class IssueSeverity(val label: String) {
     ERROR("错误"), WARNING("警告"), UNSUPPORTED("未模拟"), INFO("提示")
 }
@@ -444,7 +520,12 @@ class ProjectIndex(
 
         for (s in doc.sections) {
             merged[s.name] = s.props
-                .filter { it.rawKey != "copyFrom" && it.rawKey != "@copyFromSection" && it.rawKey != "@copyFrom_skipThisSection" }
+                .filter {
+                    // 仅核心节的 copyFrom 是文件级继承（已由 mergeUnit 单独处理）；
+                    // 炮塔/腿/动作等节内的 copyFrom 是该子节的父节引用，必须保留供 Spec 解析。
+                    (it.rawKey != "copyFrom" || s.name != "core") &&
+                        it.rawKey != "@copyFromSection" && it.rawKey != "@copyFrom_skipThisSection"
+                }
                 .associate { it.key to it.value }
                 .toMutableMap()
         }
@@ -544,16 +625,23 @@ class ProjectIndex(
         rest: String,
         prefix: String
     ): UnitRecord? {
+        // 原版只按路径严格匹配（FileHelper.java:219-221、MergedFileLoader.java:189-191），
+        // 不做 basename/stem 同名兜底：同名不同目录的 copyFrom 路径写错目录时应解析失败，
+        // 不得串到另一同名文件（真实模组 16 组重名 stem，见审计 2.6.3 / 3.4）。
         val relLower = candidateRel.lowercase(Locale.ROOT)
-        val noExt = relLower.removeSuffix(".ini").removeSuffix(".template")
-        val stem = rest.substringAfterLast('/').removeSuffix(".ini").removeSuffix(".template").lowercase(Locale.ROOT)
-        layer.firstOrNull {
-            val r = it.rel.lowercase(Locale.ROOT)
-            r == noExt || r == "$noExt.ini" ||
-                (r.startsWith("units/") && r.substring("units/".length) == noExt)
-        }?.let { return it }
-        layer.firstOrNull { it.doc.file.nameWithoutExtension.lowercase(Locale.ROOT) == stem }?.let { return it }
-        return null
+        // 原版单位记录路径相对 units/（已去前缀）；调用方可能仍带 units/ 前缀（如 units/tanks/tank.ini）。
+        // 仅对原版层允许去掉这一个固定根前缀，绝不做任意目录 basename/stem 兜底。
+        val candidates = if (layer.isNotEmpty() && layer.all { it.origin == DocOrigin.VANILLA }) {
+            listOf(relLower, relLower.removePrefix("units/"))
+        } else listOf(relLower)
+        return layer.firstOrNull { rec ->
+            val r = rec.rel.lowercase(Locale.ROOT)
+            candidates.any { cand ->
+                val noExt = cand.removeSuffix(".ini").removeSuffix(".template")
+                r == noExt || r == "$noExt.ini" ||
+                    (r.startsWith("units/") && r.substring("units/".length) == noExt)
+            }
+        }
     }
 
     // ======================================================================
@@ -587,7 +675,7 @@ class ProjectIndex(
             s = s.substring(7)
         }
         val prefix = when {
-            s.startsWith("CORE:", true) -> AssetPrefix.CORE.also { s = s.substring(6) }
+            s.startsWith("CORE:", true) -> AssetPrefix.CORE.also { s = s.substring(5) }
             s.startsWith("SHARED:", true) -> AssetPrefix.SHARED.also { s = s.substring(7) }
             s.startsWith("ROOT:", true) -> AssetPrefix.ROOT.also { s = s.substring(5) }
             s.startsWith("NEW_PATH|maps2", true) -> AssetPrefix.NEWPATH.also { s = s.substring("NEW_PATH|maps2".length) }
@@ -626,7 +714,6 @@ class ProjectIndex(
 
     private fun matchesVanillaAsset(rest: String, prefix: AssetPrefix): Boolean {
         if (rest.isEmpty()) return false
-        val leaf = rest.substringAfterLast('/').lowercase(Locale.ROOT)
         val restLower = rest.lowercase(Locale.ROOT)
         val relCandidates = buildSet {
             add(restLower)
@@ -636,11 +723,9 @@ class ProjectIndex(
                 AssetPrefix.BARE -> add(restLower)
                 AssetPrefix.NEWPATH -> add("maps/$restLower")
             }
-            if (leaf.isNotEmpty()) add(leaf)
         }
-        return vanillaAssetPaths.any { p ->
-            p in relCandidates || p.substringAfterLast('/').lowercase(Locale.ROOT) == leaf
-        }
+        // 只按全路径匹配（审计 2.6.5）：leaf 名兜底可能把 A 目录资源误判为 B 目录资源存在，已移除。
+        return vanillaAssetPaths.any { it in relCandidates }
     }
 
     private enum class AssetPrefix { CORE, SHARED, ROOT, BARE, NEWPATH }
@@ -673,7 +758,7 @@ private val BUILTIN_UNIT_NAMES: Set<String> = setOf(
 
 private fun splitCopyPrefix(ref: String): Pair<String, String> = when {
     ref.startsWith("ROOT:", true) -> "ROOT" to ref.substring(5)
-    ref.startsWith("CORE:", true) -> "CORE" to ref.substring(6)
+    ref.startsWith("CORE:", true) -> "CORE" to ref.substring(5)
     ref.startsWith("SHARED:", true) -> "SHARED" to ref.substring(7)
     ref.startsWith("NEW_PATH|maps2", true) -> "NEWPATH" to ref.substring("NEW_PATH|maps2".length)
     ref.startsWith("SHADOW:", true) -> "BARE" to ref.substring(7) // SHADOW: 仅图片前缀，单位引用按裸名处理
@@ -694,7 +779,7 @@ private fun joinRel(base: String, rest: String): String {
 
 internal fun parseBool(value: String?): Boolean {
     val t = value?.trim()?.lowercase(Locale.ROOT) ?: return false
-    return t == "true" || t == "1"
+    return t == "true" || t == "1" || t == "真"
 }
 
 private fun isWithin(root: File, rel: String): Boolean {
@@ -758,20 +843,22 @@ object EngineProjectLoader {
         providedRoot: String,
         vanillaInis: Map<String, String> = emptyMap(),
         extraModRoots: List<String> = emptyList(),
-        vanillaAssetPaths: Set<String> = emptySet()
+        vanillaAssetPaths: Set<String> = emptySet(),
+        translator: IniTextTranslator? = null
     ): ProjectIndex {
+        val tr: IniTextTranslator = translator ?: BuiltinIniTranslator::translate
         val currentFile = File(filePath)
         var root = findProjectRoot(filePath, providedRoot)
         val loadWarnings = mutableListOf<String>()
 
         // mod-info 解析 + 壳目录下移（ModInfo.java:375-396 fixSourceFolder / 399-441 getModInfoFile）
-        val modInfo = readModInfo(root)
+        val modInfo = readModInfo(root, tr)
         if (modInfo != null) {
             root = modInfo.sourceRoot
         }
 
         // 当前模组目录扫描
-        val currentScan = if (root.isDirectory) scanDirectory(root, DocOrigin.CURRENT) else ScanOutput()
+        val currentScan = if (root.isDirectory) scanDirectory(root, DocOrigin.CURRENT, tr) else ScanOutput()
         val otherDocs = currentScan.docs.filter { d ->
             d.file.absolutePath != currentFile.absolutePath &&
                 currentScan.records.firstOrNull { it.doc.file.absolutePath == d.file.absolutePath }?.dontLoad != true
@@ -782,7 +869,7 @@ object EngineProjectLoader {
                 currentFile.relativeTo(root).path.replace('\\', '/')
             } else currentFile.name
         } catch (_: Throwable) { currentFile.name }
-        val currentDoc = IniParser.parse(currentFile, relCurrent, currentText)
+        val currentDoc = IniParser.parse(currentFile, relCurrent, tr(currentText))
         val currentRecord = buildRecord(
             currentDoc, DocOrigin.CURRENT, relCurrent,
             currentScan.records.firstOrNull { it.rel == relCurrent }?.templateRel
@@ -792,7 +879,7 @@ object EngineProjectLoader {
         val hasRootTemplate = vanillaInis.keys.any { normalizeVanillaRel(it) == "all-units.template" }
         val vanillaDocs = vanillaInis.map { (key, text) ->
             val rel = normalizeVanillaRel(key)
-            IniParser.parse(File("vanilla", rel), rel, text)
+            IniParser.parse(File("vanilla", rel), rel, tr(text))
         }
         val vanillaRecords = vanillaDocs.map { doc ->
             val rel = doc.relativePath
@@ -808,7 +895,7 @@ object EngineProjectLoader {
                 when {
                     f.isFile && f.name.lowercase(Locale.ROOT).endsWith(".rwmod") -> {
                         readRwmodInis(f, loadWarnings).forEach { (rel, text) ->
-                            val doc = IniParser.parse(File("extra", rel), rel, text)
+                            val doc = IniParser.parse(File("extra", rel), rel, tr(text))
                             extraOut.add(doc)
                             extraRecords.add(buildRecord(doc, DocOrigin.EXTRA, rel, null))
                         }
@@ -817,7 +904,7 @@ object EngineProjectLoader {
                         loadWarnings.add("原版仅支持 .rwmod 压缩包，已忽略 .zip：${f.name}")
                     }
                     f.isDirectory -> {
-                        val scan = scanDirectory(f, DocOrigin.EXTRA)
+                        val scan = scanDirectory(f, DocOrigin.EXTRA, tr)
                         extraOut.addAll(scan.docs)
                         extraRecords.addAll(scan.records)
                     }
@@ -829,7 +916,7 @@ object EngineProjectLoader {
         }
 
         val records = listOf(currentRecord) + currentScan.records + extraRecords + vanillaRecords
-        val templates = currentScan.templates + vanillaTemplates(vanillaInis)
+        val templates = currentScan.templates + vanillaTemplates(vanillaInis, tr)
 
         val origin = buildMap {
             put(currentDoc.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.CURRENT)
@@ -867,7 +954,7 @@ object EngineProjectLoader {
         val templates: List<IniDocument> = emptyList()
     )
 
-    private fun scanDirectory(root: File, origin: DocOrigin): ScanOutput {
+    private fun scanDirectory(root: File, origin: DocOrigin, translator: IniTextTranslator): ScanOutput {
         val docs = mutableListOf<IniDocument>()
         val records = mutableListOf<UnitRecord>()
         val templates = mutableListOf<IniDocument>()
@@ -895,7 +982,7 @@ object EngineProjectLoader {
         // 第一遍：先全量登记 all-units.template，与同目录下单位文件的文件名先后顺序无关
         walk(root, 0) { f, rel ->
             if (f.name.equals("all-units.template", ignoreCase = true)) {
-                val tplText = try { f.readText() } catch (_: Throwable) { return@walk }
+                val tplText = try { translator(f.readText()) } catch (_: Throwable) { return@walk }
                 templates.add(IniParser.parse(f, rel, tplText))
                 templateDirs.add(rel.parentDir())
             }
@@ -905,7 +992,7 @@ object EngineProjectLoader {
         walk(root, 0) { f, rel ->
             if (f.name.equals("all-units.template", ignoreCase = true)) return@walk
             if (!f.name.lowercase(Locale.ROOT).endsWith(".ini")) return@walk
-            val text = try { f.readText() } catch (_: Throwable) { return@walk }
+            val text = try { translator(f.readText()) } catch (_: Throwable) { return@walk }
             val doc = IniParser.parse(f, rel, text)
             docs.add(doc)
             records.add(buildRecord(doc, origin, rel, nearestTemplateRel(rel, templateDirs)))
@@ -924,10 +1011,10 @@ object EngineProjectLoader {
         return best?.let { if (it.isEmpty()) "all-units.template" else "$it/all-units.template" }
     }
 
-    private fun vanillaTemplates(vanillaInis: Map<String, String>): List<IniDocument> {
+    private fun vanillaTemplates(vanillaInis: Map<String, String>, translator: IniTextTranslator): List<IniDocument> {
         val tpl = vanillaInis.entries.firstOrNull { normalizeVanillaRel(it.key) == "all-units.template" }
         return tpl?.let {
-            listOf(IniParser.parse(File("vanilla", "all-units.template"), "all-units.template", it.value))
+            listOf(IniParser.parse(File("vanilla", "all-units.template"), "all-units.template", translator(it.value)))
         } ?: emptyList()
     }
 
@@ -952,23 +1039,33 @@ object EngineProjectLoader {
     // mod-info.txt（ModInfo.java:399-441 / 467-530）
     // ------------------------------------------------------------------
 
-    private fun readModInfo(root: File): ModInfoMeta? {
+    /**
+     * 递归查找含 mod-info.txt 的目录（ModInfo.java:351-371）：
+     * depth ≤4；当前层先按 equalsIgnoreCase 找 mod-info.txt；条目数 >5 不再下钻；否则递归子目录。
+     */
+    private fun findModInfoDir(start: File, depth: Int): File? {
+        if (depth > 4) return null
+        val entries = try { start.listFiles() ?: return null } catch (_: Throwable) { return null }
+        entries.firstOrNull { it.isFile && it.name.equals("mod-info.txt", ignoreCase = true) }?.let { return start }
+        if (entries.size > 5) return null
+        entries.filter { it.isDirectory }.forEach { sub ->
+            findModInfoDir(sub, depth + 1)?.let { return it }
+        }
+        return null
+    }
+
+    private fun readModInfo(root: File, translator: IniTextTranslator): ModInfoMeta? {
         if (!root.isDirectory) return null
         val warnings = mutableListOf<String>()
         val errors = mutableListOf<String>()
 
-        // 壳目录下移：root 下恰有单层子目录含 mod-info.txt → sourceFolder 下移（fixSourceFolder:386-394）
-        var actualRoot = root
-        val rootInfo = File(root, "mod-info.txt")
-        if (!rootInfo.isFile) {
-            val subDirs = try { root.listFiles()?.filter { it.isDirectory }.orEmpty() } catch (_: Throwable) { emptyList() }
-            if (subDirs.size == 1) {
-                val sub = subDirs[0]
-                if (File(sub, "mod-info.txt").isFile) {
-                    actualRoot = sub
-                    warnings.add("mod-info.txt 位于嵌套子目录，已自动下移模组根目录：${sub.name}")
-                }
-            }
+        // 壳目录递归下钻：findModInfoFile（ModInfo.java:351-371）：depth≤4；当前层先找 mod-info.txt，
+        // 条目数 >5 不再下钻；fixSourceFolder:386-394 单层壳为快路径。根无 txt 而内层找到时记 error/warning（:420）。
+        val resolved = findModInfoDir(root, 1)
+        var actualRoot = resolved ?: root
+        if (resolved != null && resolved != root) {
+            errors.add("No mod-info.txt at ${root.name} but found one nested at: ${resolved.name} (Hint: This mod might have been extracted with an extra folder)")
+            warnings.add("mod-info.txt 位于嵌套子目录，已自动下移模组根目录：${resolved.name}")
         }
         val infoFile = File(actualRoot, "mod-info.txt")
         if (!infoFile.isFile) {
@@ -981,7 +1078,7 @@ object EngineProjectLoader {
             errors.add("读取 mod-info.txt 失败")
             return ModInfoMeta(actualRoot, null, null, null, null, null, null, false, false, 0L, warnings, errors)
         }
-        val doc = IniParser.parse(infoFile, "mod-info.txt", text)
+        val doc = IniParser.parse(infoFile, "mod-info.txt", translator(text))
         val modSec = doc.section("mod")
         val musicSec = doc.section("music")
         val title = modSec?.value("title")?.trim()
@@ -1207,6 +1304,11 @@ object EngineProjectLoader {
 internal fun parseEngineNumber(raw: String?): Double? {
     val t = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
     if (t.isEmpty()) return null
+    // IniFile.parseUnitValue:761-768 接受 `s` / `ms` 后缀；毫秒按 getTimeAsFrames:734-739 折算（1 帧 = 16.6667ms）。
+    if (t.endsWith("ms")) {
+        val n = t.dropLast(2).trim().toDoubleOrNull() ?: return null
+        return n / 16.666666
+    }
     if (t.endsWith("s")) {
         val n = t.dropLast(1).trim().toDoubleOrNull() ?: return null
         return n * 60.0 // Rusted Warfare 的 5s / 2.00s 表示秒，统一换算成 tick

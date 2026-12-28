@@ -1,6 +1,8 @@
 package com.rwmodstudio.feature.engine
 
 import java.util.Locale
+import com.rwmodstudio.core.translation.TranslationDict
+import com.rwmodstudio.core.translation.TranslationEngine
 
 /**
  * 内置验证器：目标是「验证通过 ≈ 原版 CustomUnitConfigParser 能成功加载该单位」。
@@ -18,14 +20,43 @@ import java.util.Locale
 object BuiltInValidator {
 
     // ======================================================================
+    // 中文兜底：读取翻译引擎已加载的中英词典，把中文节/键/值反向还原成英文后再分类。
+    // 词典未加载（词典为空）时回退原文；此时中文键无法识别，跳过「未知键」类报错，避免对中文模组误报，
+    // 但不跳过结构/引用类检查。
+    // ======================================================================
+    private val dict: TranslationDict? by lazy {
+        runCatching { TranslationEngine.getInstance().getTranslationDict() }.getOrNull()
+    }
+
+    /** 是否含中日韩字符（用于判断是否为待反向翻译的中文原文）。 */
+    private fun hasCjk(text: String): Boolean = text.any { it.code in 0x4E00..0x9FFF }
+
+    /** 中文节名 → 英文节名（词典未命中返回原文）。 */
+    private fun backSection(zh: String): String = dict?.getSectionTranslationBack(zh) ?: zh
+
+    /** 中文键 → 英文键（词典未命中返回原文）。 */
+    private fun backKey(zh: String): String = dict?.getTranslationBack(zh) ?: zh
+
+    /** 中文值 → 英文值（词典未命中返回原文）。 */
+    private fun backValue(zh: String): String = dict?.getValueTranslationBack(zh) ?: zh
+
+    /**
+     * 该键是否为「词典未能还原的中文原文」：含中文且反向翻译后仍是原文。
+     * 这种情况下不按未知键/布尔/枚举/数值硬性报错（加载器应在喂给引擎前完成翻译；词典就绪后会再分类）。
+     */
+    private fun isUnmappedCjkKey(rawKey: String): Boolean {
+        if (!hasCjk(rawKey)) return false
+        return backKey(rawKey).trim() == rawKey.trim()
+    }
+
+    // ======================================================================
     // 枚举真值表（来源：RWX 逆向源码）
     // ======================================================================
 
     /**
      * 事件名枚举。来源：`custom/UnitEventType.java` 6-23 行（18 项）；
      * 解析入口 `CustomUnitConfigParser.java` 2977 行 `IniFile.parseEnum(..., UnitEventType.class)`。
-     * 注：源码 parseEnum 未匹配会抛 ConfigParseException；但既有冒烟约定 `event-unknown` 为 WARNING，
-     * 与 `BuiltInEngineSmokeTest.validatorCatchesBrokenCode` 保持一致，不随意改动级别。
+     * 源码 parseEnum 未匹配抛 ConfigParseException → ERROR（拒绝加载）。
      */
     /** EffectManager.java 内置 spriteSheet 名称（stripIndex 可直接引用，不是本文件的 [effect_*] 节）。 */
     private val builtinEffectStrips = setOf(
@@ -45,7 +76,7 @@ object BuiltInValidator {
     /**
      * 移动类型枚举。来源：`game/units/UnitMovementType.java`；
      * 解析入口 `CustomUnitConfigParser.java` 1883 行 `UnitMovementType.fromString(...)`（值先转大写）。
-     * 既有约定 `movement-type-unknown` 为 WARNING。
+     * 未匹配抛 IllegalArgumentException → ERROR（拒绝加载）。
      */
     private val movementTypes = setOf(
         "NONE", "LAND", "BUILDING", "AIR", "WATER", "HOVER", "OVER_CLIFF", "OVER_CLIFF_WATER"
@@ -54,9 +85,9 @@ object BuiltInValidator {
     /**
      * 攻击机动行为枚举。来源：`game/units/UnitBehaviorType.java`；
      * ini 键 `attackMovement`（`CustomUnitConfigParser.java` 2016-2026 行），忽略大小写。
-     * 既有约定 `attack-movement-unknown` 为 WARNING。
+     * 注意：Parser 分支只识别 normal/strafing/bomber；枚举虽有 moveaway 但未映射（未匹配静默回退 normal，不抛）。
      */
-    private val attackMovementTypes = setOf("normal", "strafing", "moveaway", "bomber")
+    private val attackMovementTypes = setOf("normal", "strafing", "bomber")
 
     /**
      * `[movement]landOnGround` 合法值。来源：`CustomUnitConfigParser.java` 1981-1991 行，
@@ -361,20 +392,25 @@ object BuiltInValidator {
         "frame", "sweepoffset", "sweepoffsetfromtargetradius", "sweepspeed", "areadamage", "arearadius", "areaexpandtime",
         "areahitairandlandatsametime", "areahitunderwateralways", "areaignoreunitscloserthan", "armourignoreamount",
         "ballistic", "ballisticdelaymoveheight", "ballisticheight", "beamimage", "beamimagestart", "beamimageend",
-        "beamimageoffsetrate", "buildingdamagemultiplier", "color", "converthittosourceteam", "deflectionpower",
-        "disableleadtargeting", "effectoncreate", "explodeeffect", "explodeeffectonshield", "flameweapon", "friendlyfire",
-        "gravity", "hitsound", "image", "initialunguidedspeedheight", "initialunguidedspeedx", "initialunguidedspeedy",
+        "beamimageoffsetrate", "beamimagestartrotated", "beamimageendrotated", "buildingdamagemultiplier", "color",
+        "converthittosourceteam", "deflectionpower", "disableleadtargeting", "effectoncreate", "explodeeffect",
+        "explodeeffectonshield", "explodeonendoflife", "flameweapon", "friendlyfire",
+        "gravity", "truegravity", "hitsound", "hulldamagemultiplier", "image", "initialunguidedspeedheight",
+        "initialunguidedspeedx", "initialunguidedspeedy",
         "instant", "instantreuselast", "instantreuselastacrossturrets", "instantreuselastalsochangeturretaim",
         "instantreuselastkeepareadamagelist", "interceptprojectileremovetargetlifeonly", "invisible", "largehiteffect",
         "lasereffect", "leadtargetingspeedcalculation", "lightcastonground", "lightcolor", "lightingeffect", "lightsize",
         "movewithparent", "mutator", "nukeweapon", "pushforce", "pushvelocity", "retargetinginflight", "retargetinginflightsearchdelay",
-        "retargetinginflightsearchlead", "retargetinginflightsearchrange", "shadowframe", "shielddamagemultiplier",
+        "retargetinginflightsearchlead", "retargetinginflightsearchrange", "retargetinginflightsearchonlytags",
+        "shadowframe", "shadowimage", "shielddamagemultiplier",
         "shielddefectionmultiplier", "shouldrevealfog", "tags", "targetground", "targetgroundheightoffset",
         "targetgroundincludetargetheight", "targetgroundspread", "teamcolorratio", "teamcolorratiosourceratio",
         "teleportsource", "traileffect", "traileffectrate", "turnspeed", "turnspeedwhennear", "unloaduptoxunitsfromsource",
         "wobbleamplitude", "wobblefrequency", "autotargetingondeadtarget", "autotargetingondeadtargetlead",
         "autotargetingondeadtargetrange", "alwaysvisibleinfog", "ignoreparentshootdamagemultiplier", "spawnprojectilesonendoflife",
-        "spawnunit"
+        "spawnprojectilesonexplode", "spawnprojectilesoncreate", "spawnunit",
+        // §7.1 字段名误录修正：ini 键 areaDamageNoFalloff（字段 fullSplashDamage）；areaRadiusFromEdge（字段 splashRadiusBonus）
+        "areadamagenofalloff", "arearadiusfromedge"
     )
 
     /** `[effect_*]` 键。来源：`custom/EffectTemplate.java`。 */
@@ -543,10 +579,11 @@ object BuiltInValidator {
         "converttokeepcurrenttags", "forcenano", "showrangeuiguide", "friendlyfire", "flameweapon", "instant", "nukeweapon",
         "invisible", "alwaysvisibleinfog", "disableleadtargeting", "movewithparent", "teleportsource", "shouldrevealfog",
         "isfixedfiring", "dieonattack", "removeonattack",
-        // 投射物布尔键（CustomProjectileTemplate.java 各 getBoolean 读取项）
-        "targetground", "areahitairandlandatsametime", "areahitunderwateralways", "fullsplashdamage",
+        // 投射物布尔键（CustomProjectileTemplate.java 各 getBoolean 读取项）；ini 键 areaDamageNoFalloff（字段 fullSplashDamage）
+        "targetground", "areahitairandlandatsametime", "areahitunderwateralways", "areadamagenofalloff",
         "arearadiusfromedge", "interceptprojectileremovetargetlifeonly", "instantreuse",
         "instantreuseacrossturrets", "instantreusealsochangeturretaim", "largehiteffect", "hitsound",
+        "drawunderunits", "explodeonendoflife",
         // 效果节布尔键（EffectTemplate.java 各 getBoolean 读取项）
         "shadow", "drawunderunits", "attachedtounit", "liveafterattacheddies", "atmospheric", "physics",
         "animateframepingpong", "animateframelooping", "beamimagestartrotated", "beamimageendrotated"
@@ -559,8 +596,15 @@ object BuiltInValidator {
     private val unitRefKeys = setOf(
         "convertto", "whenbuildingtemporarilyconvertto", "guibuildunit", "aiconsidersameasbuilding", "unitshowninui",
         "descriptionaddfromunit", "descriptionaddunitstats", "textaddunitname", "spawnunits", "produceunits",
-        "unitsspawnedondeath", "spawnunit", "addunitsintotransport", "oncreatespawnunitof"
+        "unitsspawnedondeath", "spawnunit", "addunitsintotransport", "oncreatespawnunitof", "upgradedfrom",
+        "overrideandreplace"
     )
+
+    /**
+     * canBuild_*_name 特判的内置动作 id（Parser:659 setRally / :676 reclaim / :693 repair）：
+     * 这些 stringId 在原版不解析为单位类型，仅 else 分支（:708-716）才按单位名查 UnitTypeEnum。
+     */
+    private val canBuildBuiltinActionIds = setOf("setrally", "reclaim", "repair")
 
     /**
      * 引用：炮塔名（解析到本文件 [turret_*] 节）。
@@ -640,7 +684,15 @@ object BuiltInValidator {
         // strictLevel：源码 <0 抛异常（1204 行）；上限 1 见 numericUpperBounds
         "strictlevel" to NumericRule(min = 0.0, int = true, label = "严格级别"),
         // techLevel：源码 <1 抛异常（1509 行）；上限 3 见 numericUpperBounds
-        "techlevel" to NumericRule(min = 1.0, int = true, label = "科技等级")
+        "techlevel" to NumericRule(min = 1.0, int = true, label = "科技等级"),
+        // autoTriggerOnEventRecursionLimit：源码 <0 抛 ConfigParseException（2965 行）；上限 50 见 numericUpperBounds
+        "autotriggeroneventrecursionlimit" to NumericRule(min = 0.0, int = true, label = "事件递归上限"),
+        // wobbleFrequency：源码 <=0 抛 RuntimeException（CPT:165 行）→ 排他下限 0
+        "wobblefrequency" to NumericRule(min = 0.0, exclusiveMin = true, int = false, label = "摆动频率"),
+        // teamColorRatio：源码 <0 或 >1 抛 RuntimeException（CPT:212；EffectTemplate:429）→ 0..1
+        "teamcolorratio" to NumericRule(min = 0.0, int = false, label = "队伍配色比例"),
+        // teamColorRatio_sourceRatio：源码 <0 或 >1 抛 RuntimeException（CPT:216）→ 0..1
+        "teamcolorratiosourceratio" to NumericRule(min = 0.0, int = false, label = "队伍配色来源比例")
     )
 
     /**
@@ -657,8 +709,11 @@ object BuiltInValidator {
         // autoTargetingOnDeadTargetRange / retargetingInFlightSearchRange：>1500 抛异常（CPT:204/207）
         "autotargetingondeadtargetrange" to (1500.0 to "死亡目标自动索敌范围"),
         "retargetinginflightsearchrange" to (1500.0 to "飞行中重定位搜索范围"),
-        // autoTriggerOnEventRecursionLimit：源码 >50 抛异常（2968 行）
-        "autotriggeroneventrecursionlimit" to (50.0 to "事件递归上限")
+        // autoTriggerOnEventRecursionLimit：源码 >50 抛异常（2967 行；报错文案写 100，实际判断门限为 >50）
+        "autotriggeroneventrecursionlimit" to (50.0 to "事件递归上限"),
+        // teamColorRatio / teamColorRatio_sourceRatio：源码 >1 抛异常（CPT:212/216；EffectTemplate:429）
+        "teamcolorratio" to (1.0 to "队伍配色比例"),
+        "teamcolorratiosourceratio" to (1.0 to "队伍配色来源比例")
     )
 
     /** 仅记录「未模拟」的动作/媒体键（内置模拟器内核不执行，但不代表原版无法加载）。 */
@@ -740,11 +795,15 @@ object BuiltInValidator {
             if (firstLine != null) {
                 add(IssueSeverity.WARNING, s.line, s.rawName, "重复的节 [${s.rawName}]（第一次出现在第 $firstLine 行），后面的同名节会覆盖前面的值", "duplicate-section")
             } else seenSections[s.name] = s.line
+            // 源码 Parser 2427-2429：hiddenAction_/canBuild_ 前缀重复键直接 throw RuntimeException → ERROR；
+            // 其余重复键仅日志警告，strictLevel>=1 才转 ConfigParseException（2432-2434）。
+            val dupIsStrict = s.name.startsWith("hiddenAction_", true) || s.name.startsWith("canBuild_", true)
             val seenKeys = mutableMapOf<String, Int>()
             for (p in s.props) {
                 val first = seenKeys[p.key]
                 if (first != null) {
-                    add(IssueSeverity.WARNING, p.line, s.rawName, "节内重复属性 ${p.rawKey}（第一次出现在第 $first 行），后者覆盖前者", "duplicate-key")
+                    val sev = if (dupIsStrict) IssueSeverity.ERROR else IssueSeverity.WARNING
+                    add(sev, p.line, s.rawName, "节内重复属性 ${p.rawKey}（第一次出现在第 $first 行），后者覆盖前者", "duplicate-key")
                 } else seenKeys[p.key] = p.line
             }
         }
@@ -794,15 +853,20 @@ object BuiltInValidator {
             val bucket = bucketFor(s.name)
             val knownKeys = if (bucket != null) knownKeysFor(bucket) else emptySet()
             for (p in s.props) {
-                val key = p.key
+                // 词典已还原的中文键（如 质量→mass）按英文键分类；词典未命中则保留原文并由
+                // cjkUnmapped 跳过未知键/类型误报。
+                val key = if (hasCjk(p.rawKey)) normalizeIniKey(backKey(p.rawKey)) else p.key
                 val value = p.value
                 val sec = s.rawName
+                // 词典未还原的中文原文：跳过数值/布尔/枚举/颜色等硬性类型报错（翻译由加载器在喂引擎前完成），
+                // 结构/引用类检查不受影响。
+                val cjkUnmapped = isUnmappedCjkKey(p.rawKey)
 
                 // ---- 数值校验（源码解析失败抛异常 → ERROR；范围/整数只按源码 throw 校验）----
                 if (key in numericParseKeys || numericRules.containsKey(key)) {
                     val rule = numericRules[key]
-                    if (!containsLogicPlaceholder(value)) {
-                        val d = parseEngineNumber(value)
+                    if (!containsLogicPlaceholder(value) && !cjkUnmapped) {
+                        val d = parseValidatorNumber(value)
                         if (d == null) {
                             add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey}（${rule?.label ?: "数值"}）应为数字，当前为「${value.take(40)}」", "numeric-invalid")
                         } else if (rule != null && rule.int && d != d.toInt().toDouble()) {
@@ -829,26 +893,29 @@ object BuiltInValidator {
                 }
 
                 // ---- 纯布尔键 ----
-                if (key in booleanKeys && !isPlaceholderValue(value) && key !in logicBooleanKeys) {
+                if (key in booleanKeys && !isPlaceholderValue(value) && key !in logicBooleanKeys && !cjkUnmapped) {
                     val v = value.trim().lowercase(Locale.ROOT)
-                    if (v !in setOf("true", "false", "1", "0")) {
+                    // 源码 CPT:61-69：friendlyFire 先匹配字面量 "only-ignoreEnemy"，成立则置 onlyIgnoreEnemy=true，不走布尔解析
+                    val friendlyFireSpecial = key == "friendlyfire" && v == "only-ignoreenemy"
+                    if (!friendlyFireSpecial && v !in setOf("true", "false", "1", "0")) {
                         add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey} 应为 true/false（或 1/0），当前为「$value」", "boolean-invalid")
                     }
                 }
 
                 // ---- 颜色键 ----
-                if (key in colorKeys && !isPlaceholderValue(value)) {
+                if (key in colorKeys && !isPlaceholderValue(value) && !cjkUnmapped) {
                     if (!isColorValue(value.trim())) {
                         add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey} 不是合法颜色值：「$value」（支持 #RRGGBB / #AARRGGBB / 0x...）", "color-invalid")
                     }
                 }
 
                 // ---- 枚举键 ----
-                when (key) {
+                if (!cjkUnmapped) when (key) {
                     "movementtype" -> if (!isPlaceholderValue(value)) {
                         val mv = value.trim().uppercase(Locale.ROOT)
                         if (mv !in movementTypes) {
-                            add(IssueSeverity.WARNING, p.line, sec, "movementType「$value」不在源码枚举内（可选：${movementTypes.joinToString("/")}）", "movement-type-unknown")
+                            // 源码 Parser:1883 UnitMovementType.fromString 未匹配抛 IllegalArgumentException → ERROR
+                            add(IssueSeverity.ERROR, p.line, sec, "movementType「$value」不在源码枚举内（可选：${movementTypes.joinToString("/")}）", "movement-type-unknown")
                         }
                     }
                     "attackmovement" -> if (!isPlaceholderValue(value)) {
@@ -870,7 +937,8 @@ object BuiltInValidator {
                         }
                     }
                     "drawlayer" -> if (!isPlaceholderValue(value)) {
-                        val dv = value.trim().lowercase(Locale.ROOT)
+                        // 源码 Parser 1561-1577 用 String.equals（大小写敏感），未匹配抛 RuntimeException
+                        val dv = value.trim()
                         if (dv !in drawLayers) {
                             add(IssueSeverity.ERROR, p.line, sec, "drawLayer「$value」不合法（可选：${drawLayers.joinToString("/")}）", "enum-invalid")
                         }
@@ -951,7 +1019,12 @@ object BuiltInValidator {
                     checkActionRefs(value, actionNames, actionIds) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                 }
                 if (key in unitRefKeys || Regex("""^(builtfrom|canbuild)\d*name$""").matches(key)) {
-                    checkUnitRefs(index, coreNames, value) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
+                    // 源码 throw 的三类：upgradedFrom(617)、canBuild 目标(716)、overrideAndReplace(833)；其余引用保持 WARNING
+                    val strictRef = key == "upgradedfrom" || key == "overrideandreplace" ||
+                        Regex("""^(builtfrom|canbuild)\d*name$""").matches(key)
+                    // canBuild 特判内置动作 id（setRally/reclaim/repair）不算单位引用；builtFrom 引用仍按单位解析。
+                    val skipBuiltinActions = Regex("""^canbuild\d*name$""").matches(key)
+                    checkUnitRefs(index, coreNames, value, strictRef, skipBuiltinActions) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                 }
                 if (key in turretRefKeys) {
                     // 源码 CustomUnitConfigParser.java:2105-2112：未声明任何 [turret*] 节时自动补一个名为 "1" 的默认炮塔
@@ -983,15 +1056,15 @@ object BuiltInValidator {
                 }
 
                 // ---- 图片存在性（SHADOW:/CORE:/SHARED: 等前缀由 ProjectIndex.hasProjectAsset 兜底，依赖线路 L 语义）----
-                if (key in imageKeys) {
+                if (key in imageKeys && !isTexturePlaceholder(value)) {
                     if (!isTemplate && !index.hasProjectAsset(value)) {
                         add(IssueSeverity.WARNING, p.line, sec, "${p.rawKey} 指向的图片未找到：$value（相对项目根/单位目录找不到，CORE:/SHARED:/SHADOW: 由内置原版资源兜底）", "image-missing")
                     }
                 }
 
-                // ---- hiddenAction 节写 isVisible 无效（源码 2745-2749 行：抛异常）----
+                // ---- hiddenAction 节写 isVisible：源码 Parser 2746 行 throw RuntimeException → ERROR ----
                 if (s.name.startsWith("hiddenAction", true) && key == "isvisible") {
-                    add(IssueSeverity.WARNING, p.line, sec, "hiddenAction 节写 isVisible 无效（该节定义上就是隐藏动作，不会显示在面板）", "hidden-isvisible")
+                    add(IssueSeverity.ERROR, p.line, sec, "hiddenAction 节写 isVisible 无效（该节定义上就是隐藏动作，不会显示在面板）", "hidden-isvisible")
                 }
 
                 if (key == "addactioncooldownapplytoactions" && value.equals("true", true) &&
@@ -1002,10 +1075,16 @@ object BuiltInValidator {
                     add(IssueSeverity.WARNING, p.line, sec, "设置了 alsoTriggerActionRepeat，但当前节没有 alsoTriggerAction", "also-trigger")
                 }
 
-                // ---- 未知键（源码静默忽略未识别键 → WARNING）；媒体/未模拟键不在此拦截 ----
-                if (bucket != null && !isSpecialKey(p.rawKey, key) && key !in knownKeys &&
+                // ---- 未知键（源码 IniFile.checkForUnusedKeys 106/108 行 throw RuntimeException → ERROR）----
+                // 豁免（IniFile.java:85/90/92）：template_ 整节；@define / @global 前缀键；值为字面量 IGNORE；
+                // 词典未能还原的中文原文（加载器翻译前不硬性报错）。
+                val isTemplateSection = s.name.startsWith("template_", true)
+                val isDefineGlobal = p.rawKey.startsWith("@define", true) || p.rawKey.startsWith("@global", true)
+                val valueIsIgnore = value.trim().equals("IGNORE", true)
+                if (bucket != null && !isTemplateSection && !isDefineGlobal && !valueIsIgnore &&
+                    !isUnmappedCjkKey(p.rawKey) && !isSpecialKey(p.rawKey, key) && key !in knownKeys &&
                     key !in mediaKeys && key !in unsupportedKeys) {
-                    add(IssueSeverity.WARNING, p.line, sec, "未在源码解析表中的键「${p.rawKey}」（可能是拼写错误，或属于尚未被验证器收录的辅助类）", "unknown-key")
+                    add(IssueSeverity.ERROR, p.line, sec, "未在源码解析表中的键「${p.rawKey}」（可能是拼写错误，或属于尚未被验证器收录的辅助类）", "unknown-key")
                 }
 
                 unsupportedKeys[key]?.let { label ->
@@ -1125,6 +1204,29 @@ object BuiltInValidator {
         }
     }
 
+    /**
+     * 校验器本地数值解析：在 Models `parseEngineNumber` 基础上补 `ms` 后缀（源码 IniFile.parseUnitValue
+     * 761-768 行接受可选 `s`/`ms` 时间后缀；毫秒值在此按原始数值参与范围校验，不做 tick 换算）。
+     */
+    private fun parseValidatorNumber(raw: String?): Double? {
+        val t = raw?.trim()?.lowercase(Locale.ROOT) ?: return null
+        if (t.isEmpty()) return null
+        if (t.endsWith("ms")) {
+            return t.dropLast(2).trim().toDoubleOrNull()
+        }
+        return parseEngineNumber(raw)
+    }
+
+    /**
+     * 阴影/贴图占位值（源码不加载外部贴图）：AUTO/AUTO_ANIMATED 由主贴图自动生成，NONE/空/中文「无」为空阴影。
+     * 来源：CustomUnitConfigParser.java 1372-1400 行；这些值不参与图片存在性校验。
+     */
+    private fun isTexturePlaceholder(v: String): Boolean {
+        val t = v.trim().trim('"', '\'')
+        return t.isEmpty() || t.equals("AUTO", true) || t.equals("AUTO_ANIMATED", true) ||
+            t.equals("NONE", true) || t.equals("无", true)
+    }
+
     /** 表达式圆括号配对（忽略引号内字符）。 */
     private fun parenBalanceOk(v: String): Boolean {
         var depth = 0
@@ -1180,7 +1282,8 @@ object BuiltInValidator {
     ) {
         val parts = splitTopLevel(raw, ',').map { it.trim() }.filter { it.isNotEmpty() }
         if (parts.isEmpty()) {
-            report(IssueSeverity.WARNING, "$rawKey 为空", "event-empty")
+            // 源码 parseCustomEventEntries：事件列表 0 项抛 ConfigParseException（Parser 2973 行）→ ERROR
+            report(IssueSeverity.ERROR, "$rawKey 期望至少 1 个事件选项，当前为空（Parser 2973 行）", "event-empty")
             return
         }
         // 事件参数支持表（Parser 2994-3020 行：未列入的参数 / 事件不支持该参数 → ERROR）
@@ -1192,7 +1295,8 @@ object BuiltInValidator {
         for (part in parts) {
             val event = normalizeIniKey(part.substringBefore('('))
             if (event.isNotEmpty() && event !in eventNames) {
-                report(IssueSeverity.WARNING, "$rawKey 中的事件「$event」不在源码 UnitEventType 枚举内（可能是新版本事件或拼写错误）", "event-unknown")
+                // 源码 Parser:2977 IniFile.parseEnum(..., UnitEventType.class) 未匹配抛 ConfigParseException → ERROR
+                report(IssueSeverity.ERROR, "$rawKey 中的事件「$event」不在源码 UnitEventType 枚举内（可能是新版本事件或拼写错误）", "event-unknown")
             }
             if (part.contains('(') && !part.endsWith(")")) {
                 report(IssueSeverity.ERROR, "$rawKey 事件参数括号未闭合：$part", "event-paren")
@@ -1377,12 +1481,13 @@ object BuiltInValidator {
                     )
                 }
             }
-            // 类型混用：布尔属性作为数值函数参数（其余位置参数为表达式时不做强类型推断，避免误报）。
+            // 类型混用：布尔属性作为数值函数参数。布尔属性表为逆向归纳、未逐条对照 VariableScope 全集，
+            // 命中为启发式，按 WARNING 处理（避免漏列布尔名时误报）。
             for (arg in site.positional) {
                 val bare = normalizeIniKey(arg.removePrefix("self.").removePrefix("game."))
                 if (bare in boolOnlyPropertyNames) {
                     report(
-                        IssueSeverity.ERROR,
+                        IssueSeverity.WARNING,
                         "$rawKey 函数「${site.name}」把布尔属性「$bare」用作数值参数（源码 parseNumberBlock 要求数值）",
                         "logic-type-mix"
                     )
@@ -1480,12 +1585,18 @@ object BuiltInValidator {
         }
     }
 
-    private fun checkUnitRefs(index: ProjectIndex, coreNames: Set<String>, raw: String, report: (IssueSeverity, String, String) -> Unit) {
+    private fun checkUnitRefs(index: ProjectIndex, coreNames: Set<String>, raw: String, strict: Boolean, skipBuiltinActions: Boolean = false, report: (IssueSeverity, String, String) -> Unit) {
     for (token in refTokens(raw)) {
         val lower = token.lowercase(Locale.ROOT)
+        // canBuild_*_name 特判内置动作 id（Parser:659/676/693）：setRally/repair/reclaim 不解析为单位，不判缺失。
+        if (skipBuiltinActions && lower in canBuildBuiltinActionIds) continue
         // 名称引用按 unitByName（区分大小写 + altNames）；路径式引用退回 copyFrom 路径解析；内置枚举短名（UnitTypeEnum）不判缺失
-        if (!index.isBuiltinUnit(token) && index.unitByName(token) == null && index.resolveUnitRef(token) == null && lower !in coreNames) {
-            report(IssueSeverity.WARNING, "引用的单位「$token」未在当前项目中找到（可能依赖原版/其他模组）", "unit-ref-missing")
+        val unresolved = !index.isBuiltinUnit(token) && index.unitByName(token) == null && index.resolveUnitRef(token) == null && lower !in coreNames
+        if (unresolved) {
+            // strict：upgradedFrom / canBuild 目标 / overrideAndReplace 源码加载期 throw ConfigParseException（Parser 617/716/833）→ ERROR；
+            // 其余运行期单位引用保持 WARNING。目标可能由原版/其他模组提供，索引解析不到时不升级为 ERROR。
+            val sev = if (strict) IssueSeverity.ERROR else IssueSeverity.WARNING
+            report(sev, "引用的单位「$token」未在当前项目中找到（可能依赖原版/其他模组）", "unit-ref-missing")
         }
     }
 }
@@ -1683,6 +1794,31 @@ object BuiltInValidator {
             } else actionByName[suffix] = s.line
         }
 
+        // ---- 必填键：源码 strict getter 缺失即 throw（沿继承链合并后判断；仅当对应节存在时校验）----
+        // 文档含词典未能还原的中文键时，必填键/枚举类型检查无法按英文键名求值，跳过必填缺失判定（翻译由加载器在喂引擎前完成）。
+        // dont_load: true 模板在 Parser:1183-1185 直接 return null，不作为单位加载，strict getter 不会执行，跳过全部必填校验。
+        val docHasUnmappedCjk = doc.sections.any { sec -> sec.props.any { isUnmappedCjkKey(it.rawKey) } }
+        fun requireKey(sec: String, key: String, rule: String, source: String) {
+            if (docHasUnmappedCjk || isTemplate) return
+            if (doc.section(sec) == null) return
+            val v = mergedVal(sec, key)
+            if (v == null || v.isBlank()) {
+                err(sec, lineOf(sec, key), "缺少必填键 $key（$source）", rule)
+            }
+        }
+        requireKey("core", "maxHp", "required-core", "Parser:1680 getIntStrict")
+        requireKey("core", "mass", "required-core", "Parser:1488 getIntStrict")
+        requireKey("core", "radius", "required-core", "Parser:1695 getIntStrict")
+        requireKey("movement", "movementType", "required-movement", "Parser:1883 getValueStrict")
+        requireKey("attack", "canAttack", "required-attack", "Parser:2280 getBooleanStrict")
+        if (!docHasUnmappedCjk && !isTemplate) for (s in projectileSections) {
+            // 读继承合并后的值（父模板同节键经 mergeUnit 合入 merged），避免把继承 life 误判为缺失。
+            val life = mergedVal(s.rawName, "life")
+            if (life == null || life.isBlank()) {
+                err(s.rawName, s.line, "投射物缺少必填键 life（CPT:76 getFloatStrict）", "required-projectile")
+            }
+        }
+
         // ---- 资源节代号：非法字符 / 重名（Parser 1456/1459/1464 行 throw RuntimeException）----
         val resourceSections = doc.sections.filter {
             it.name.startsWith("resource_", true) || it.name.startsWith("global_resource_", true)
@@ -1735,6 +1871,24 @@ object BuiltInValidator {
         // resourceRate 与 switchPriceWithStreamingCost=true 互斥（Parser 1547 行 throw）
         if (switchPrice && !mergedVal("core", "resourceRate").isNullOrBlank()) {
             err("core", lineOf("core", "resourceRate"), "resourceRate 不能与 switchPriceWithStreamingCost=true 同时使用（Parser 1547 行）", "conflict-resource-rate")
+        }
+
+        // autoTriggerCooldownTime：未开 allowDangerousHighCPU 时 <5 抛 RuntimeException（Parser 1483 行）
+        val cooldown = parseEngineNumber(mergedVal("core", "autoTriggerCooldownTime"))
+        if (cooldown != null && cooldown < 5.0f &&
+            !parseBool(mergedVal("core", "autoTriggerCooldownTime_allowDangerousHighCPU"))
+        ) {
+            err("core", lineOf("core", "autoTriggerCooldownTime"),
+                "autoTriggerCooldownTime 在未开 allowDangerousHighCPU 时不能小于 5（Parser 1483 行）", "cooldown-too-low")
+        }
+
+        // scaleTurretImagesTo>0 必须先设置 image_turret（Parser 1421 行 throw RuntimeException）
+        val scaleTurret = parseEngineNumber(mergedVal("graphics", "scaleTurretImagesTo"))
+        if (scaleTurret != null && scaleTurret > 0.0f &&
+            mergedVal("graphics", "imageTurret").isNullOrBlank()
+        ) {
+            err("graphics", lineOf("graphics", "scaleTurretImagesTo"),
+                "scaleTurretImagesTo>0 要求先设置 image_turret（Parser 1421 行）", "scale-turret-no-image")
         }
 
         // canNotBeDirectlyAttacked 与 canOnlyBeAttackedByUnitsWithTags 互斥（Parser 1742 行 throw）
@@ -1915,8 +2069,21 @@ object BuiltInValidator {
             }
             val totalF = parseEngineNumber(ev("totalFrames"))
             val end = parseEngineNumber(ev("animateFrameEnd"))
+            if (totalF != null && totalF < 1.0) {
+                err(s.rawName, s.prop("totalFrames")!!.line, "TOTAL_FRAMES 必须 >=1（EffectTemplate:488 行）", "anim-frame-range")
+            }
             if (totalF != null && end != null && end > totalF) {
                 err(s.rawName, s.prop("animateFrameEnd")!!.line, "animateFrameEnd 不能大于 TOTAL_FRAMES（EffectTemplate:527 行）", "anim-frame-range")
+            }
+        }
+
+        // ---- 腿/臂节校验（LegConfig.java）----
+        for (s in doc.sections) {
+            if (!s.name.startsWith("leg_", true) && !s.name.startsWith("arm_", true)) continue
+            fun lv(key: String): String? = s.prop(key)?.value?.trim()
+            if (parseBool(lv("drawUnderAllUnits")) && parseBool(lv("drawOverBody"))) {
+                err(s.rawName, s.prop("drawUnderAllUnits")!!.line,
+                    "drawUnderAllUnits 与 drawOverBody 不能同时为 true（LegConfig:293 行）", "leg-draw-conflict")
             }
         }
 
@@ -1935,6 +2102,10 @@ object BuiltInValidator {
             }
             if (!av("guiBuildUnit").isNullOrBlank() && !av("convertTo").isNullOrBlank()) {
                 err(s.rawName, s.prop("guiBuildUnit")!!.line, "guiBuildUnit 与 convertTo 不能用于同一动作（Parser 2787 行）", "conflict-gui-build")
+            }
+            // 动作内 switchPriceWithStreamingCost=true 与 streamingCost 互斥（Parser 2717 行 throw）
+            if (parseBool(av("switchPriceWithStreamingCost")) && !av("streamingCost").isNullOrBlank()) {
+                err(s.rawName, s.prop("streamingCost")!!.line, "streamingCost 与 switchPriceWithStreamingCost=true 不能同时使用（Parser 2717 行）", "conflict-action-streaming")
             }
             if (!av("unitShownInUI").isNullOrBlank() && !av("iconImage").isNullOrBlank()) {
                 err(s.rawName, s.prop("unitShownInUI")!!.line, "unitShownInUI 与 iconImage 不能同时使用（Parser 2801 行）", "conflict-unit-ui")

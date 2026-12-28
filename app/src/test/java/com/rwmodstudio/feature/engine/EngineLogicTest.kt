@@ -56,6 +56,30 @@ class EngineLogicTest {
         var tagsField: String? = null,
         var flagField: Boolean? = null,
         var overOpenLandField: Boolean? = null,
+        var ammoField: Double? = null,
+        var activeWaypoint: Boolean? = null,
+        var inMap: Boolean? = null,
+        var touchingWater: Boolean? = null,
+        var overCliff: Boolean? = null,
+        var overPassable: Boolean? = null,
+        var transportingTag: Boolean? = null,
+        var transportUnloading: Boolean? = null,
+        var energyRecharging: Boolean? = null,
+        var hasParentFlag: Boolean? = null,
+        var hasResourcesFlag: Boolean? = null,
+        var reversing: Boolean? = null,
+        var neutralTeam: Boolean? = null,
+        var controlledByAi: Boolean? = null,
+        var teamDefeatedTechFlag: Boolean? = null,
+        var teamWipedOutFlag: Boolean? = null,
+        var teamVictoryFlag: Boolean? = null,
+        var nukesEnabled: Boolean? = null,
+        var mapWidth: Double? = null,
+        var mapHeight: Double? = null,
+        var unitsInTeam: Double? = null,
+        var moveSpeedField: Double? = null,
+        var velocityXField: Double? = null,
+        var velocityYField: Double? = null,
     ) : LogicHost {
         val memory: HashMap<String, String> = HashMap()
         val unsupported: ArrayList<String> = ArrayList()
@@ -107,6 +131,31 @@ class EngineLogicTest {
             tagsField?.split(",")?.map { it.trim() }?.contains(tag ?: "")
         override fun hasFlag(id: Int): Boolean? = flagField
         override fun hasOverOpenLand(): Boolean? = overOpenLandField
+
+        override fun getAmmo(): Double? = ammoField
+        override fun getMoveSpeed(): Double? = moveSpeedField
+        override fun getVelocityX(): Double? = velocityXField
+        override fun getVelocityY(): Double? = velocityYField
+        override fun hasActiveWaypoint(): Boolean? = activeWaypoint
+        override fun isInMap(): Boolean? = inMap
+        override fun isTouchingWater(): Boolean? = touchingWater
+        override fun isOverCliff(): Boolean? = overCliff
+        override fun isOverPassableTile(): Boolean? = overPassable
+        override fun isTransportingUnitWithTags(tag: String?): Boolean? = transportingTag
+        override fun isTransportUnloading(): Boolean? = transportUnloading
+        override fun isEnergyRecharging(): Boolean? = energyRecharging
+        override fun hasParent(): Boolean? = hasParentFlag
+        override fun hasResources(): Boolean? = hasResourcesFlag
+        override fun isReversing(): Boolean? = reversing
+        override fun isOnNeutralTeam(): Boolean? = neutralTeam
+        override fun isControlledByAI(): Boolean? = controlledByAi
+        override fun getTeamDefeatedTech(): Boolean? = teamDefeatedTechFlag
+        override fun getTeamWipedOut(): Boolean? = teamWipedOutFlag
+        override fun getTeamVictory(): Boolean? = teamVictoryFlag
+        override fun getGameNukesEnabled(): Boolean? = nukesEnabled
+        override fun getGameMapWidth(): Double? = mapWidth
+        override fun getGameMapHeight(): Double? = mapHeight
+        override fun getNumberOfUnitsInTeam(): Double? = unitsInTeam
 
         override fun addActionCooldown(frames: Int, applyTo: String?): Boolean {
             cooldowns.add(frames to applyTo)
@@ -1071,5 +1120,137 @@ class EngineLogicTest {
         assertFalse(keys.contains("setanimation"))
         assertFalse(keys.contains("addglobalresource"))
         assertFalse(keys.contains("setunittarget"))
+    }
+
+    // -------------------------------------------------------------------------
+    // 17. v4 补齐：宿主状态布尔 / 数值（源码注册表 22-96 行；宿主缺失返回 Unsupported，不假 false）
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `new host-backed booleans evaluate from state and stay unsupported`() {
+        val ev = evaluator(
+            FakeHost(
+                activeWaypoint = true, inMap = true, touchingWater = false,
+                overCliff = true, overPassable = false, transportingTag = true, transportUnloading = true,
+                energyRecharging = true, hasParentFlag = true, hasResourcesFlag = true, reversing = true,
+                neutralTeam = true, controlledByAi = true, teamDefeatedTechFlag = true, teamWipedOutFlag = true,
+                teamVictoryFlag = true, nukesEnabled = true,
+            )
+        )
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasActiveWaypoint()", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isInMap", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.inwater", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isOverClift", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.isOverPassableTile", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.transportingUnitWithTags(includes='infantry')", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isTransportUnloading", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isEnergyRecharging", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasParent", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasResources", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isReversing", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isOnNeutralTeam", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isControlledByAI", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.teamDefeatedTech", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.teamWipedOut", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.teamVictory", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("game.nukesEnabled", ctx()))
+
+        val evNone = evaluator(FakeHost())
+        assertTrue(evNone.evaluateBoolean("self.hasActiveWaypoint()", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isInMap", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.inwater", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isOverCliff", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isOverPassableTile", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.transportingUnitWithTags(includes='x')", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isTransportUnloading", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isEnergyRecharging", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.hasParent", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.hasResources", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isReversing", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isOnNeutralTeam", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.isControlledByAI", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.teamDefeatedTech", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.teamWipedOut", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("self.teamVictory", ctx()) is LogicResult.Unsupported)
+        assertTrue(evNone.evaluateBoolean("game.nukesEnabled", ctx()) is LogicResult.Unsupported)
+    }
+
+    @Test
+    fun `new game and team numbers evaluate and stay unsupported`() {
+        val ev = evaluator(FakeHost(mapWidth = 1024.0, mapHeight = 768.0, unitsInTeam = 5.0, nukesEnabled = false))
+        assertEquals(1024.0, (ev.evaluateNumber("game.mapWidth", ctx()) as NumberResult.Ok).value, 1e-9)
+        assertEquals(768.0, (ev.evaluateNumber("game.mapHeight", ctx()) as NumberResult.Ok).value, 1e-9)
+        assertEquals(5.0, (ev.evaluateNumber("self.numberOfUnitsInTeam", ctx()) as NumberResult.Ok).value, 1e-9)
+        assertEquals(0.0, (ev.evaluateNumber("game.nukesEnabled", ctx()) as NumberResult.Ok).value, 1e-9)
+
+        val evNone = evaluator(FakeHost())
+        assertTrue(evNone.evaluateNumber("game.mapWidth", ctx()) is NumberResult.Unsupported)
+        assertTrue(evNone.evaluateNumber("game.mapHeight", ctx()) is NumberResult.Unsupported)
+        assertTrue(evNone.evaluateNumber("self.numberOfUnitsInTeam", ctx()) is NumberResult.Unsupported)
+        assertTrue(evNone.evaluateNumber("game.nukesEnabled", ctx()) is NumberResult.Unsupported)
+    }
+
+    @Test
+    fun `energy ammo and team derived booleans`() {
+        val half = evaluator(FakeHost(energyField = 50.0, maxEnergyField = 60.0))
+        assertEquals(LogicResult.False, half.evaluateBoolean("self.isEnergyFull", ctx()))
+        assertEquals(LogicResult.False, half.evaluateBoolean("self.isEnergyEmpty", ctx()))
+        val empty = evaluator(FakeHost(energyField = 0.0, maxEnergyField = 60.0))
+        assertEquals(LogicResult.True, empty.evaluateBoolean("self.isEnergyEmpty", ctx()))
+        val full = evaluator(FakeHost(energyField = 60.0, maxEnergyField = 60.0))
+        assertEquals(LogicResult.True, full.evaluateBoolean("self.isEnergyFull", ctx()))
+
+        val ammo = evaluator(FakeHost(ammoField = 0.0))
+        assertEquals(LogicResult.True, ammo.evaluateBoolean("self.isAmmoEmpty", ctx()))
+        val ammoNone = evaluator(FakeHost())
+        assertTrue(ammoNone.evaluateBoolean("self.isAmmoEmpty", ctx()) is LogicResult.Unsupported)
+
+        val team = evaluator(FakeHost(unitsInTeam = 3.0))
+        assertEquals(LogicResult.True, team.evaluateBoolean("self.hasUnitInTeam", ctx()))
+        assertEquals(LogicResult.False, team.evaluateBoolean("self.noUnitInTeam", ctx()))
+        val alone = evaluator(FakeHost(unitsInTeam = 0.0))
+        assertEquals(LogicResult.False, alone.evaluateBoolean("self.hasUnitInTeam", ctx()))
+        assertEquals(LogicResult.True, alone.evaluateBoolean("self.noUnitInTeam", ctx()))
+        val teamNone = evaluator(FakeHost())
+        assertTrue(teamNone.evaluateBoolean("self.hasUnitInTeam", ctx()) is LogicResult.Unsupported)
+    }
+
+    @Test
+    fun `isResourceLargerThan compares two host resources`() {
+        val ev = evaluator(FakeHost(resources = mapOf("metal" to 100.0, "crystal" to 30.0)))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.isResourceLargerThan(source='metal', compareTarget='crystal')", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.isResourceLargerThan(source='crystal', compareTarget='metal')", ctx()))
+        val evMissing = evaluator(FakeHost())
+        assertTrue(evMissing.evaluateBoolean("self.isResourceLargerThan(source='a', compareTarget='b')", ctx()) is LogicResult.Unsupported)
+    }
+
+    @Test
+    fun `top speed derives from velocity and move speed`() {        val fast = evaluator(FakeHost(moveSpeedField = 5.0, velocityXField = 6.0, velocityYField = 0.0))
+        assertEquals(LogicResult.True, fast.evaluateBoolean("self.maxspeed", ctx()))
+        val slow = evaluator(FakeHost(moveSpeedField = 5.0, velocityXField = 1.0, velocityYField = 0.0))
+        assertEquals(LogicResult.False, slow.evaluateBoolean("self.isAtTopSpeed", ctx()))
+        val none = evaluator(FakeHost())
+        assertTrue(none.evaluateBoolean("self.maxspeed", ctx()) is LogicResult.Unsupported)
+    }
+
+    @Test
+    fun `v4 catalog exposes new booleans numbers and attachment action keys`() {
+        listOf(
+            "hasactivewaypoint", "isinmap", "inwater", "isoverclift", "isoverpassabletile",
+            "transportingunitwithtags", "istransportunloading", "isenergyrecharging", "hasparent",
+            "hasresources", "isreversing", "isresourcelargerthan", "isonneutralteam", "iscontrolledbyai", "teamdefeatedtech",
+            "teamwipedout", "teamvictory", "nukesenabled", "isenergyfull", "isenergyempty", "isammoempty",
+            "hasunitinteam", "nouniteam", "maxspeed",
+        ).forEach {
+            assertTrue(LogicCatalog.booleanFunctions.containsKey(it), "缺布尔函数目录: $it")
+        }
+        listOf("mapwidth", "mapheight", "numberofunitsinteam", "nukesenabled").forEach {
+            assertTrue(LogicCatalog.numberFunctions.containsKey(it), "缺数值函数目录: $it")
+        }
+        val keys = LogicCatalog.actionKeys
+        assertTrue(keys.contains("attachmentsaddnewunits"))
+        assertTrue(keys.contains("attachmentsdeletenumunits"))
+        assertTrue(keys.contains("attachmentsdisconnect"))
+        assertTrue(keys.contains("attachmentsunload"))
     }
 }

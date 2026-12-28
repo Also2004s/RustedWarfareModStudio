@@ -790,6 +790,151 @@ class EngineWeaponTest {
     }
 
     // ------------------------------------------------------------------
+    // 20. 反导门槛：高度 / 距离 / 落点距离 / 已锁定（Hook:59）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `intercept rejects below height and out of range missile`() {
+        // 高度门槛显式置 0（源码默认 interceptOverHeight=-999，TurretConfig.java:239；-50 高于 -999 会通过，
+        // 故 fixture 用 0 才能验证高度门控）；本体距离门槛默认 2000（TurretConfig.java:237）。
+        val turret = TurretParams(
+            index = 0, x = 0f, y = 0f, projectileIndex = 1, turnSpeed = 4f,
+            interceptTags = "missile", interceptOverHeight = 0f
+        )
+        val weapon = WeaponSystem(
+            WeaponParams(
+                maxAttackRange = 130f, shootDelayTicks = 75, turretSize = 20f,
+                turretTurnSpeed = 4f, canAttack = true, canAttackLandUnits = true,
+                turrets = listOf(turret), projectiles = mapOf(1 to tankProjectile())
+            )
+        )
+        val low = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 1, posZ = -50f
+        )
+        val far = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 3000f, y = 0f, ownerTeam = 1
+        )
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, turret, listOf(low)))
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, turret, listOf(far)))
+    }
+
+    @Test
+    fun `intercept gates by ground target point distance`() {
+        val turret = TurretParams(
+            index = 0, x = 0f, y = 0f, projectileIndex = 1, turnSpeed = 4f,
+            interceptTags = "missile", interceptTargetingGroundUnderDistance = 100f
+        )
+        val weapon = WeaponSystem(
+            WeaponParams(
+                maxAttackRange = 130f, shootDelayTicks = 75, turretSize = 20f,
+                turretTurnSpeed = 4f, canAttack = true, canAttackLandUnits = true,
+                turrets = listOf(turret), projectiles = mapOf(1 to tankProjectile())
+            )
+        )
+        val far = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 1
+        )
+        far.targetX = 200f; far.targetY = 0f; far.fliesToPosition = true
+        val near = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 1
+        )
+        near.targetX = 50f; near.targetY = 0f; near.fliesToPosition = true
+
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, turret, listOf(far)))
+        assertNotNull(weapon.findInterceptTarget(0f, 0f, 0, turret, listOf(near)))
+    }
+
+    @Test
+    fun `fireInterceptor launches child aimed at parent and locks it`() {
+        val weapon = interceptorWeapon("missile")
+        val incoming = projectileWith(
+            ProjectileParams(index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60, tags = "missile"),
+            x = 30f, y = 0f, ownerTeam = 1
+        )
+        val state = TurretState(angleDeg = 0f)
+        val child = weapon.fireInterceptor(
+            state, weapon.params.turrets[0], 0f, 0f, 0f, 0, listOf(incoming), "self", 0
+        )
+        assertNotNull(child)
+        assertEquals(incoming, child!!.parentProjectile)
+        assertTrue(child.fliesToPosition, "拦截者应飞向固定点（Hook:66）")
+        assertEquals(30f, child.targetX, 0.001f)
+        assertTrue(incoming.intercepted)
+        // 已被锁定的来袭弹不再被选中（hasInterceptor / intercepted 语义）
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(incoming)))
+    }
+
+    @Test
+    fun `existing interceptor child marks parent as locked`() {
+        val parent = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 1
+        )
+        val child = projectileWith(ProjectileParams(index = 2), ownerTeam = 0)
+        child.parentProjectile = parent
+        val weapon = interceptorWeapon("missile")
+        // 已有 child 以 parent 为父（Hook:72-82）：parent 不再被当作可拦截目标
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(parent, child)))
+    }
+
+    // ------------------------------------------------------------------
+    // 21. 伤害倍率顺序：护甲 → 护盾 → 血量；类别倍率（Projectile.java:324-329；
+    //     CustomUnit.java:4362-4374；BaseUnit.java:1611-1637）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `armour reduces before shield and hull damage`() {
+        // 护甲 5、护盾 10、血量 30；20 伤害：护甲抵扣 5 → 15；护盾吃 10 → 溢出 5 扣血
+        val state = WeaponUnitState(
+            emptyList(), hp = 30f, shield = 10f, armour = 5f, armourMinDamageToKeep = 1f
+        )
+        val applied = state.applyDamage(20f, armourIgnore = 0f)
+        assertEquals(0f, state.shield, 0.001f)
+        assertEquals(25f, state.hp, 0.001f)
+        assertEquals(5f, applied, 0.001f)
+    }
+
+    @Test
+    fun `air multiplier applies to flying direct hit`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 25f, speed = 5f, lifeTicks = 60, damageToAir = 0.5f
+        )
+        // fixture：projectileWith 初速 vx/vy=0（speed 由速度向量推导，与既有地面命中测试一致），
+        // 目标置于 5px 处，落在线段扫掠半径内；高度层同为空中（posZ≥5，Projectile.java:1594-1600）。
+        val p = projectileWith(params, targetId = "f", posZ = 20f)
+        val flying = TargetCandidate("f", 5f, 0f, team = 1, isFlying = true, posZ = 20f, hp = 30f)
+        val res = ProjectileStepper.stepProjectile(p, 1f, listOf(flying))
+        assertNotNull(res.directHit)
+        assertEquals(12.5f, res.directDamage, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 22. 未制导初速分量：initialUnguidedSpeedX/Y/Height（CPT:116-118；CustomUnit.java:1498-1500）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `unguided initial speed components are added to launch velocity`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60,
+            offsetX = 2f, offsetY = 1f, velocityZ = 3f
+        )
+        val weapon = tankWeapon(projectiles = mapOf(1 to params))
+        val state = TurretState(angleDeg = 0f)
+        val shot = weapon.fire(state, weapon.params.turrets[0], 0f, 0f, 0f, 50f, 0f, "self", 0)
+        assertNotNull(shot)
+        // 朝向 0°：guided = (5, 0)；加未制导分量 (2, 1)
+        assertEquals(7f, shot!!.vx, 0.001f)
+        assertEquals(1f, shot.vy, 0.001f)
+        assertEquals(3f, shot.velocityZ, 0.001f)
+        assertEquals(2f, shot.unguidedX, 0.001f)
+        assertEquals(1f, shot.unguidedY, 0.001f)
+
+        // 推进一 tick：未制导分量保留在速度向量中
+        ProjectileStepper.stepProjectile(shot, 1f, emptyList())
+        assertEquals(7f, shot.vx, 0.001f)
+        assertEquals(1f, shot.vy, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
     // 命中派生投射物（ProjectileTemplate.java:80-84；UnitSpawnEntry.java:7-33）
     // ------------------------------------------------------------------
 

@@ -131,9 +131,10 @@ class BuiltInEngineSmokeTest {
             assertTrue(report.errors.any { it.ruleId == "numeric-invalid" })
             assertTrue(report.errors.any { it.ruleId == "copyfrom-missing" })
             assertTrue(report.errors.any { it.ruleId == "numeric-range" })
-            assertTrue(report.warnings.any { it.ruleId == "event-unknown" })
+            // 原版 Parser:2977 事件名未知 throw、Parser:2746 hiddenAction isVisible throw → ERROR
+            assertTrue(report.errors.any { it.ruleId == "event-unknown" })
             assertTrue(report.warnings.any { it.ruleId == "image-missing" })
-            assertTrue(report.warnings.any { it.ruleId == "hidden-isvisible" })
+            assertTrue(report.errors.any { it.ruleId == "hidden-isvisible" })
         } finally {
             f.delete()
         }

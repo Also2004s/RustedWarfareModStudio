@@ -165,7 +165,7 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun illegalMovementType_reportsWarning() {
+    fun illegalMovementType_reportsError() {
         val dir = newTempDir()
         try {
             val report = validateText(
@@ -178,8 +178,8 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(
-                report.warnings.any { it.ruleId == "movement-type-unknown" },
-                "非法 movementType 应报 movement-type-unknown：${report.warnings.map { it.message }}"
+                report.errors.any { it.ruleId == "movement-type-unknown" },
+                "非法 movementType 应报 ERROR movement-type-unknown：${report.errors.map { it.message }}"
             )
         } finally {
             dir.deleteRecursively()
@@ -209,7 +209,7 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun unknownEvent_reportsWarning() {
+    fun unknownEvent_reportsError() {
         val dir = newTempDir()
         try {
             val report = validateText(
@@ -222,8 +222,8 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(
-                report.warnings.any { it.ruleId == "event-unknown" },
-                "未知事件应报 event-unknown：${report.warnings.map { it.message }}"
+                report.errors.any { it.ruleId == "event-unknown" },
+                "未知事件应报 ERROR event-unknown：${report.errors.map { it.message }}"
             )
         } finally {
             dir.deleteRecursively()
@@ -325,7 +325,7 @@ class EngineValidatorTest {
     // ======================================================================
 
     @Test
-    fun unknownKey_reportsWarning() {
+    fun unknownKey_reportsError() {
         val dir = newTempDir()
         try {
             val report = validateText(
@@ -337,8 +337,8 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(
-                report.warnings.any { it.ruleId == "unknown-key" },
-                "未收录的键应报 unknown-key：${report.warnings.map { it.message }}"
+                report.errors.any { it.ruleId == "unknown-key" },
+                "未收录的键应报 ERROR unknown-key：${report.errors.map { it.message }}"
             )
         } finally {
             dir.deleteRecursively()
@@ -477,7 +477,7 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun builtFromName_missingTarget_reportsWarning() {
+    fun builtFromName_missingTarget_reportsError() {
         val dir = newTempDir()
         try {
             val report = validateText(
@@ -490,8 +490,8 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(
-                report.warnings.any { it.ruleId == "unit-ref-missing" },
-                "builtFrom 目标单位缺失应报 unit-ref-missing：${report.warnings.map { it.message }}"
+                report.errors.any { it.ruleId == "unit-ref-missing" },
+                "builtFrom/canBuild 目标单位缺失应报 ERROR unit-ref-missing：${report.errors.map { it.message }}"
             )
         } finally {
             dir.deleteRecursively()
@@ -660,7 +660,7 @@ class EngineValidatorTest {
     }
 
     @Test
-    fun numberBoolMix_reportsError() {
+    fun numberBoolMix_reportsWarning() {
         val dir = newTempDir()
         try {
             val report = validateText(
@@ -673,8 +673,8 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(
-                report.errors.any { it.ruleId == "logic-type-mix" },
-                "布尔属性混入数值参数应报 logic-type-mix：${report.errors.map { it.message }}"
+                report.warnings.any { it.ruleId == "logic-type-mix" },
+                "布尔属性混入数值参数应报 WARNING logic-type-mix：${report.warnings.map { it.message }}"
             )
         } finally {
             dir.deleteRecursively()
@@ -1380,7 +1380,10 @@ class EngineValidatorTest {
                 [core]
                 name: minimal_ok
                 maxHp: 100
+                mass: 10
                 radius: 10
+                [attack]
+                canAttack: false
                 [graphics]
                 image: a.png
                 total_frames: 3
@@ -1390,6 +1393,438 @@ class EngineValidatorTest {
                 """.trimIndent()
             )
             assertTrue(report.errors.isEmpty(), "最小合法单位不应有错误：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ======================================================================
+    // 新增规则（对照 RWX 源码加载期 throw 条件）
+    // ======================================================================
+
+    @Test
+    fun cooldownTooLow_reportsErrorWithoutOverride() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "cd.ini",
+                """
+                [core]
+                name: cd_low
+                autoTriggerCooldownTime: 3
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "cooldown-too-low" }, "冷却<5 且未开 override 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun cooldownTooLow_withOverride_isAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "cd.ini",
+                """
+                [core]
+                name: cd_ok
+                autoTriggerCooldownTime: 3
+                autoTriggerCooldownTime_allowDangerousHighCPU: true
+                """.trimIndent()
+            )
+            assertTrue(report.errors.none { it.ruleId == "cooldown-too-low" }, "开 override 后冷却<5 不应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun scaleTurretImagesToWithoutTurretImage_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "st.ini",
+                """
+                [core]
+                name: st_no_turret
+                [graphics]
+                image: a.png
+                total_frames: 3
+                scaleTurretImagesTo: 2
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "scale-turret-no-image" }, "scaleTurretImagesTo>0 缺 image_turret 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun legDrawUnderAndOverBody_bothTrue_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "leg.ini",
+                """
+                [core]
+                name: leg_conflict
+                [leg_1]
+                drawUnderAllUnits: true
+                drawOverBody: true
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "leg-draw-conflict" }, "drawUnderAllUnits 与 drawOverBody 同真应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emptyAutoTriggerOnEvent_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ev.ini",
+                """
+                [core]
+                name: ev_empty
+                [action_x]
+                autoTriggerOnEvent:
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "event-empty" }, "空 autoTriggerOnEvent 应报 ERROR：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wobbleFrequencyNonPositive_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "wb.ini",
+                """
+                [core]
+                name: wb_bad
+                [graphics]
+                image: a.png
+                total_frames: 3
+                [projectile_1]
+                directDamage: 10
+                speed: 5
+                wobbleFrequency: 0
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "numeric-range" && it.message.contains("摆动频率") }, "wobbleFrequency<=0 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun teamColorRatioOutOfRange_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "tc.ini",
+                """
+                [core]
+                name: tc_bad
+                [graphics]
+                image: a.png
+                total_frames: 3
+                [projectile_1]
+                directDamage: 10
+                speed: 5
+                teamColorRatio: 1.5
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "numeric-range" && it.message.contains("队伍配色比例") }, "teamColorRatio>1 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun teamColorRatioWithinRange_isAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "tc.ini",
+                """
+                [core]
+                name: tc_ok
+                [graphics]
+                image: a.png
+                total_frames: 3
+                [projectile_1]
+                directDamage: 10
+                speed: 5
+                teamColorRatio: 0.5
+                teamColorRatio_sourceRatio: 0.5
+                """.trimIndent()
+            )
+            assertTrue(report.errors.none { it.ruleId == "numeric-range" }, "teamColorRatio 0..1 内不应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun actionStreamingCostWithSwitchPrice_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ac.ini",
+                """
+                [core]
+                name: ac_bad
+                [action_x]
+                switchPriceWithStreamingCost: true
+                streamingCost: 10
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "conflict-action-streaming" }, "动作内 streamingCost 与 switchPrice 同用应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun effectTotalFramesBelowOne_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ef.ini",
+                """
+                [core]
+                name: ef_bad
+                [effect_1]
+                image: a.png
+                totalFrames: 0
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "anim-frame-range" && it.message.contains("TOTAL_FRAMES") }, "效果 TOTAL_FRAMES<1 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun upgradedFromUnresolved_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "up.ini",
+                """
+                [core]
+                name: up_mod
+                [ai]
+                upgradedFrom: nonexistent_unit_xyz
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "unit-ref-missing" }, "upgradedFrom 目标缺失应报 ERROR：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ======================================================================
+    // 对照审计报告：放宽/兜底规则回归（合法值不得误报；中文未还原键不得当未知键）
+    // ======================================================================
+
+    @Test
+    fun friendlyFireOnlyIgnoreEnemy_isAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "f.ini",
+                """
+                [core]
+                name: ff_ok
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                [projectile_1]
+                life: 60
+                friendlyFire: only-ignoreEnemy
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.none { it.ruleId == "boolean-invalid" },
+                "friendlyFire=only-ignoreEnemy 为源码合法字面量（CPT:61-69），不应报布尔非法：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun timeValueWithMsSuffix_isAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "t.ini",
+                """
+                [core]
+                name: ms_ok
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                [movement]
+                movementType: LAND
+                moveSpeed: 500ms
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.none { it.ruleId == "numeric-invalid" },
+                "带 ms 时间后缀的数值为源码合法（IniFile 761-768），不应报数值非法：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun shadowPlaceholderValues_areNotMissingImage() {
+        val dir = newTempDir()
+        try {
+            // 主图真实落盘，避免主图缺失的 image-missing 干扰阴影占位值断言。
+            File(dir, "a.png").writeBytes(ByteArray(4))
+            val report = validateText(
+                dir, "s.ini",
+                """
+                [core]
+                name: shadow_ok
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                [graphics]
+                image: a.png
+                image_shadow: AUTO_ANIMATED
+                """.trimIndent()
+            )
+            assertTrue(
+                report.warnings.none { it.ruleId == "image-missing" },
+                "AUTO/AUTO_ANIMATED/NONE 为阴影占位值，不应报图片缺失：${report.warnings.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unmappedCjkKeys_areNotReportedAsUnknown() {
+        val dir = newTempDir()
+        try {
+            // 词典未加载时回退原文：中文节/键/值属于待翻译原文，不得判未知键或类型非法。
+            val report = validateText(
+                dir, "中文.ini",
+                """
+                [核心]
+                名称: 测试单位
+                最大生命: 100
+                质量: 10
+                半径: 10
+                [移动]
+                移动类型: 陆地
+                """.trimIndent()
+            )
+            val badRules = setOf("unknown-key", "numeric-invalid", "boolean-invalid", "color-invalid", "enum-invalid")
+            assertTrue(
+                report.errors.none { it.ruleId in badRules },
+                "未还原中文键不得判未知键/类型非法：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun hiddenActionIsVisible_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "h.ini",
+                """
+                [core]
+                name: hidden_vis
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                [hiddenAction_1]
+                isVisible: true
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "hidden-isvisible" },
+                "hiddenAction 节写 isVisible 应报 ERROR（Parser:2746）：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun duplicateKeyInHiddenActionSection_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "d.ini",
+                """
+                [core]
+                name: dup_action
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                [hiddenAction_1]
+                cooldownTime: 10
+                cooldownTime: 20
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "duplicate-key" },
+                "hiddenAction_ 节内重复键应报 ERROR（Parser:2427-2429）：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun canBuildTargetMissing_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "c.ini",
+                """
+                [core]
+                name: build_ref
+                maxHp: 100
+                mass: 10
+                radius: 10
+                [attack]
+                canAttack: false
+                canBuild_1_name: nonexistent_building
+                canBuild_1_pos: 1
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "unit-ref-missing" },
+                "canBuild 目标缺失应报 ERROR（Parser:716）：${report.errors.map { it.message }}"
+            )
         } finally {
             dir.deleteRecursively()
         }

@@ -35,6 +35,8 @@ data class EngineAnimationCfg(
     val playbackRate: String? = null,
     /** onActions 逗号分隔动作名（AnimationConfig.java:104-119）。 */
     val onActions: List<String> = emptyList(),
+    /** onActionsQueuedUnitPlayAt：队列动作播放时刻（tick，getFloat，缺省 0；AnimationConfig.java:121）。 */
+    val onActionsQueuedUnitPlayAt: Float = 0f,
 ) {
     /** 是否存在帧动画（end=-1 表示无帧动画 keyframe，AnimationConfig.java:123-126）。 */
     val hasFrameAnimation: Boolean get() = end >= 0 && end >= start
@@ -218,7 +220,41 @@ data class EngineTurretCfg(
     /** attachedTo 解析到的目标炮塔节名（小写），null = 未找到；对应 parentTurret（TurretConfig.java:413-423）。 */
     val attachedToSection: String? = null,
     /** linkDelayWithTurret 解析到的链接炮塔节名（小写），null = 未找到；对应 linkedTurret（TurretConfig.java:369-376）。 */
-    val linkedTurretSection: String? = null
+    val linkedTurretSection: String? = null,
+    /** copyFrom 解析到的父炮塔节名（小写），null = 未找到；TurretConfig.java:348-360 按名/数字索引查找父炮塔。 */
+    val parentTurretSection: String? = null,
+    /** 炮塔 copyFrom 链是否形成循环（TurretConfig.java:354-356 infinite loop detected）。 */
+    val turretCopyFromCycle: Boolean = false
+)
+
+/**
+ * 腿/臂节配置（LegConfig.java:105-160）。`leg_1..leg_20` / `arm_1..arm_20`；
+ * copyFrom 为 1-based 同类腿/臂索引，越界抛错（LegConfig.java:155-160）。
+ */
+data class EngineLegCfg(
+    val sectionName: String,
+    /** 原始序号（节名后缀）；腿/臂合并后的 legIndex。 */
+    val index: Int,
+    /** true=腿（leg_），false=臂（arm_）。 */
+    val isLeg: Boolean,
+    /** copyFrom 1-based 索引原始值；0/缺省 = 无父。 */
+    val copyFrom: Int? = null,
+    /** 解析到的父腿/臂节名（同类型）；null = 未找到。 */
+    val parentLegSection: String? = null,
+    /** copyFrom 索引越界（LegConfig.java:157-158）。 */
+    val copyFromOutOfRange: Boolean = false,
+    val offsetX: Float,
+    val offsetY: Float,
+    val attachX: Float?,
+    val attachY: Float?,
+    /** 腿贴图（image / legTexture）。 */
+    val image: String?,
+    val footImage: String?,
+    val shadowImage: String?,
+    val moveSpeed: Float,
+    val rotateSpeed: Float,
+    val spinRate: Float,
+    val hiddenStatic: Boolean
 )
 
 data class EngineProjectileCfg(
@@ -277,6 +313,8 @@ data class EngineProjectileCfg(
     val lightSize: Float = 0f,
     val color: Int? = null,
     val teamColorRatio: Float = 0f,
+    /** teamColorRatio_sourceRatio 源贴图染色比例（CPT:214）；缺省 = 1 - teamColorRatio。 */
+    val teamColorRatioSourceRatio: Float = 1f,
     val laserEffect: Boolean = false,
     val lightingEffect: Boolean = false,
     val drawUnderUnits: Boolean = false,
@@ -438,6 +476,8 @@ data class EngineUnitSpec(
     val canAttackUnderwaterUnits: Boolean,
     val turrets: List<EngineTurretCfg>,
     val projectiles: Map<String, EngineProjectileCfg>,
+    /** 腿/臂节（leg_ 与 arm_ 前缀，LegConfig.java:150-160）。 */
+    val legs: List<EngineLegCfg> = emptyList(),
     /** 可自动触发/动作节（含 autoTrigger / autoTriggerOnEvent 的任意节 + [action_*] + [hiddenAction_*]） */
     val actionSections: List<EngineActionSectionCfg>,
     /** `[effect_<name>]` 自定义特效模板（键小写），内置特效名走 EngineEffectCfg.builtin。 */
@@ -462,7 +502,10 @@ data class EngineUnitSpec(
             return fromMerged(index, merged)
         }
 
-        fun fromMerged(index: ProjectIndex, merged: Map<String, Map<String, String>>): EngineUnitSpec {
+        fun fromMerged(index: ProjectIndex, mergedInput: Map<String, Map<String, String>>): EngineUnitSpec {
+            // 炮塔/腿父链缺则补需要可变副本；不得修改调用方传入的合并表。
+            val merged: MutableMap<String, MutableMap<String, String>> =
+                mergedInput.mapValues { it.value.toMutableMap() }.toMutableMap()
             val notes = mutableListOf<String>()
             val core = merged["core"].orEmpty()
             val graphicsRaw = merged["graphics"].orEmpty()
@@ -666,6 +709,7 @@ data class EngineUnitSpec(
                     lightSize = p.f("lightsize", 0f),
                     color = p.colorOrNull("color"),
                     teamColorRatio = p.f("teamcolorratio", 0f),
+                    teamColorRatioSourceRatio = p.f("teamcolorratiosourceratio", 1f - p.f("teamcolorratio", 0f)),
                     laserEffect = p["lasereffect"].equals("true", true),
                     lightingEffect = p["lightingeffect"].equals("true", true),
                     drawUnderUnits = p["drawunderunits"].equals("true", true),
@@ -701,6 +745,33 @@ data class EngineUnitSpec(
 
             // ---------- turrets ----------
             val turretSections = merged.keys.filter { it.startsWith("turret_") }
+
+            // 炮塔 copyFrom 父链解析（TurretConfig.java:348-360）：按名/数字索引查父炮塔；
+            // 循环检测：沿父链回访到已见节即记循环（:354-356）。
+            val turretParent: Map<String, String?> = turretSections.associateWith { sec ->
+                val ref = merged[sec]?.get("copyfrom")?.trim()
+                resolveSectionRef(ref, turretSections, "turret_")
+            }
+            val turretCycle = mutableSetOf<String>()
+            fun turretCycleOf(sec: String): Boolean {
+                val seen = linkedSetOf<String>()
+                var cur = sec
+                while (true) {
+                    val p = turretParent[cur] ?: return false
+                    if (!seen.add(p)) { turretCycle += sec; return true }
+                    cur = p
+                }
+            }
+            // 缺则补：父炮塔已有键不覆盖子级（IniFile.merge:864-876），父链自身继承结果已在 merged 父节内。
+            for (sec in turretSections) {
+                val parent = turretParent[sec] ?: continue
+                val parentProps = merged[parent] ?: continue
+                val childMap = merged[sec] ?: continue
+                parentProps.forEach { (k, v) ->
+                    if (k != "copyfrom" && !childMap.containsKey(k)) childMap[k] = v
+                }
+            }
+
             val turrets = mutableListOf<EngineTurretCfg>()
             if (turretSections.isEmpty()) {
                 // CustomUnitConfigParser 2107-2114：没有 turret_ 节时补一个默认炮塔 (0,0)，shootDelay 用 attack 的
@@ -792,11 +863,55 @@ data class EngineUnitSpec(
                             onShootPlayAnimation = t["onshootplayanimation"]?.trim()?.takeIf { it.isNotEmpty() },
                             barrelHeight = t.f("barrelheight", Float.NaN).takeIf { !it.isNaN() },
                             attachedToSection = resolveSectionRef(t["attachedto"]?.trim(), turretSections, "turret_"),
-                            linkedTurretSection = resolveSectionRef(t["linkdelaywithturret"]?.trim(), turretSections, "turret_")
+                            linkedTurretSection = resolveSectionRef(t["linkdelaywithturret"]?.trim(), turretSections, "turret_"),
+                            parentTurretSection = turretParent[sec],
+                            turretCopyFromCycle = turretCycleOf(sec)
                         )
                     )
                 }
             }
+
+            // ---------- leg / arm 节（LegConfig.java:150-160, 220-227；CPT:2228-2245） ----------
+            val legSections = merged.keys.filter { it.matches(Regex("leg_\\d+")) }
+                .sortedBy { it.removePrefix("leg_").toIntOrNull() ?: 999 }
+            val armSections = merged.keys.filter { it.matches(Regex("arm_\\d+")) }
+                .sortedBy { it.removePrefix("arm_").toIntOrNull() ?: 999 }
+            val legs = mutableListOf<EngineLegCfg>()
+            fun buildLeg(sec: String, isLeg: Boolean, prefix: String): EngineLegCfg {
+                val p = merged[sec] ?: emptyMap()
+                val copyIdx = p["copyfrom"]?.trim()?.toIntOrNull()
+                var parentSec: String? = null
+                var oob = false
+                if (copyIdx != null && copyIdx != 0) {
+                    val parentName = "$prefix$copyIdx"
+                    if (copyIdx in 1..20 && merged.containsKey(parentName)) parentSec = parentName
+                    else oob = true // LegConfig.java:157-158 越界抛错
+                }
+                val legImage = p["imageleg"] ?: p["imagemiddle"]
+                val footImage = p["imagefoot"] ?: p["imageend"]
+                val shadowImage = p["imagefootshadow"] ?: p["imageendshadow"]
+                return EngineLegCfg(
+                    sectionName = sec,
+                    index = sec.removePrefix(prefix).toIntOrNull() ?: 1,
+                    isLeg = isLeg,
+                    copyFrom = copyIdx,
+                    parentLegSection = parentSec,
+                    copyFromOutOfRange = oob,
+                    offsetX = p.f("x", 0f),
+                    offsetY = p.f("y", 0f),
+                    attachX = p.f("attachx", Float.NaN).takeIf { !it.isNaN() },
+                    attachY = p.f("attachy", Float.NaN).takeIf { !it.isNaN() },
+                    image = legImage?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    footImage = footImage?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    shadowImage = shadowImage?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    moveSpeed = p.f("movespeed", 1f),
+                    rotateSpeed = p.f("rotatespeed", 3f),
+                    spinRate = p.f("spinrate", 0f),
+                    hiddenStatic = p["hidden"].equals("true", true)
+                )
+            }
+            legSections.forEach { legs += buildLeg(it, true, "leg_") }
+            armSections.forEach { legs += buildLeg(it, false, "arm_") }
 
             // ---------- action / autoTrigger 节 ----------
             val lineMap = index.currentDoc.sections.associateBy { it.name }
@@ -886,6 +1001,7 @@ data class EngineUnitSpec(
                 canAttackUnderwaterUnits = canAttackUnderwater,
                 turrets = turrets,
                 projectiles = projectiles,
+                legs = legs,
                 actionSections = actionSections,
                 customEffects = customEffects,
                 actionSpawnLists = actionSpawnLists,
@@ -904,7 +1020,7 @@ data class EngineUnitSpec(
         /** 动作名 → [animation_<action>] 节后缀（Parser:1665-1679）。 */
         private val ANIMATION_ACTIONS = listOf(
             "moving", "idle", "attack", "created", "underConstruction",
-            "queuedUnits", "repair", "reclaim"
+            "underConstructionWithLinkedBuiltTime", "queuedUnits", "repair", "reclaim"
         )
 
         private fun parseAnimations(
@@ -914,7 +1030,8 @@ data class EngineUnitSpec(
             val out = LinkedHashMap<String, EngineAnimationCfg>()
             for (action in ANIMATION_ACTIONS) {
                 val secName = "animation_$action"
-                val sec = merged[secName]
+                // merged 的节名键统一小写（IniParser 归一化），这里必须按小写查，输出键仍保留原版动作名 camelCase。
+                val sec = merged[secName.lowercase(Locale.ROOT)]
                 val cfg = if (sec != null) {
                     val onActions = sec["onactions"]?.split(',', '，')?.map { it.trim() }
                         ?.filter { it.isNotEmpty() } ?: emptyList()
@@ -930,7 +1047,8 @@ data class EngineUnitSpec(
                         blendIn = sec.f("blendin", -1f),
                         blendOut = sec.f("blendout", -1f),
                         playbackRate = sec["playbackrate"]?.trim()?.takeIf { it.isNotEmpty() },
-                        onActions = onActions
+                        onActions = onActions,
+                        onActionsQueuedUnitPlayAt = sec.f("onactionsqueuedunitplayat", 0f)
                     )
                 } else {
                     // 回退旧写法：graphics 段内 animation_moving_start / animation_idle_end 等
@@ -1078,6 +1196,8 @@ data class EngineUnitSpec(
             val r = ref?.trim() ?: return null
             if (r.isEmpty()) return null
             val lower = r.lowercase(Locale.ROOT)
+            // 先按完整节名精确匹配（attachedTo: turret_2 这类已带前缀的写法，原版 findProjectileConfigByName）。
+            sections.firstOrNull { it.equals(lower, ignoreCase = true) }?.let { return it }
             sections.firstOrNull { it == "$prefix$lower" }?.let { return it }
             val asInt = lower.toIntOrNull()
             if (asInt != null) {

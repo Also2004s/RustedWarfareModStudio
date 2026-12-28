@@ -4,8 +4,11 @@ import kotlin.math.abs
 import kotlin.math.sqrt
 import kotlin.test.Test
 import kotlin.test.assertEquals
-import kotlin.test.assertTrue
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNotSame
+import kotlin.test.assertSame
+import kotlin.test.assertTrue
 
 /**
  * 线路 B 运动模型测试。
@@ -606,5 +609,178 @@ class EngineMovementTest {
         repeat(40) { model.step(state, MoveTarget.Point(100f, 0f)) }
         assertTrue(state.x > 0f, "应能离开被建筑覆盖的出生格，实际 x=${state.x}")
         assertEquals(0f, state.blockedRecoveryTime, 0.001f, "z3 分支不计入卡住恢复计时，实际=${state.blockedRecoveryTime}")
+    }
+
+    // ------------------------------------------------------------------
+    // 流场路径（DynamicUnitPath / FlowField，PathSolver.buildFlowFieldPath 691-1022）
+    // ------------------------------------------------------------------
+
+    /** 10x6 格、每格 20px 的开放世界（流场测试用）。 */
+    private class GridWorld(private val blocked: Set<Int> = emptySet()) : MovementWorld {
+        override fun isPassableAt(x: Float, y: Float, movementType: String, radius: Float): Boolean {
+            val col = (x / 20f).toInt()
+            val row = (y / 20f).toInt()
+            return !blocked.contains(row * 10 + col)
+        }
+        override fun blockLevelAt(x: Float, y: Float): Int =
+            if (isPassableAt(x, y, "LAND", 0f)) 0 else -1
+        override fun buildingFootprintBlockedAt(col: Int, row: Int, movementType: String): Boolean =
+            blocked.contains(row * 10 + col)
+    }
+
+    @Test
+    fun flowField_openField_nextWaypointMovesCloserToTarget() {
+        val world = GridWorld()
+        val field = FlowFieldPathBuilder.build(world, endCol = 5, endRow = 2, movementType = "LAND", widthTiles = 10, heightTiles = 6)
+        assertNotNull(field)
+        val startX = 10f
+        val startY = 10f // col0 row0 中心
+        val wp = field!!.nextWaypoint(startX, startY, 20f, 20f)
+        assertNotNull(wp)
+        val targetX = 5 * 20f + 10f
+        val targetY = 2 * 20f + 10f
+        val startD = (startX - targetX) * (startX - targetX) + (startY - targetY) * (startY - targetY)
+        val wpD = (wp.x - targetX) * (wp.x - targetX) + (wp.y - targetY) * (wp.y - targetY)
+        assertTrue(wpD < startD, "流场路径点应比起点更靠近目标，startD=$startD wpD=$wpD")
+        // 目标格自身方向场为 0（FlowField.hasNoDirection 40-42）。
+        assertFalse(field.hasDirectionAt(5, 2))
+    }
+
+    @Test
+    fun flowField_avoidsWall_unreachableSideHasNoDirection() {
+        // 整列 col4 阻挡，仅 row2 留缺口；目标在 col8 row2。
+        val blocked = HashSet<Int>()
+        for (row in 0..5) {
+            if (row != 2) blocked.add(row * 10 + 4)
+        }
+        val world = GridWorld(blocked)
+        val field = FlowFieldPathBuilder.build(world, endCol = 8, endRow = 2, movementType = "LAND", widthTiles = 10, heightTiles = 6)
+        assertNotNull(field)
+        // 阻挡格本身无方向；不可达格距离场保持最大值。
+        assertEquals(0, field!!.directionAt(4, 0))
+        assertTrue(field.distanceAt(4, 0) == Int.MAX_VALUE)
+        // 起点 col0 row0 沿方向场应能取到朝目标的路径点。
+        val wp = field.nextWaypoint(10f, 10f, 20f, 20f)
+        assertNotNull(wp)
+    }
+
+    @Test
+    fun flowField_cacheReusesSameTargetAndRebuildsOnChange() {
+        val world = GridWorld()
+        val cache = FlowFieldCache(world)
+        val t1 = FlowFieldTarget(5, 2, "LAND")
+        val f1 = cache.getOrBuild(t1, widthTiles = 10, heightTiles = 6)
+        assertNotNull(f1)
+        // 同目标同类型复用缓存。
+        assertSame(f1, cache.getOrBuild(t1, 10, 6))
+
+        val t2 = FlowFieldTarget(8, 2, "LAND")
+        val f2 = cache.getOrBuild(t2, 10, 6)
+        assertNotNull(f2)
+        assertNotSame(f1, f2, "目标点变化后应重建流场")
+
+        // 失效后重建。
+        cache.invalidate(t1)
+        assertNotSame(f1, cache.getOrBuild(t1, 10, 6))
+    }
+
+    @Test
+    fun flowField_modelActiveWhenPathAttachedAndTargetReported() {
+        val model = MovementModel(tankParams(), GridWorld())
+        assertFalse(model.isFlowFieldActive())
+        val field = FlowFieldPathBuilder.build(GridWorld(), 5, 2, "LAND", 10, 6)
+        model.flowFieldPath = field
+        assertTrue(model.isFlowFieldActive())
+        assertEquals(FlowFieldTarget(5, 2, "LAND"), model.currentFlowFieldTarget())
+        val wp = model.flowFieldWaypoint(10f, 10f)
+        assertNotNull(wp)
+    }
+
+    // ------------------------------------------------------------------
+    // 建筑多格 footprint（PathCostMap.buildBuildingCost 406-444）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun footprint_buildingRectBlocksAllOccupiedCells() {
+        // 建筑占地 2 格：col3..4, row2（对齐 Rect a..c/b..d 整段写入 e 数组，435-439）。
+        val blocked = setOf(2 * 10 + 3, 2 * 10 + 4)
+        val world = GridWorld(blocked)
+        val model = MovementModel(tankParams(), world)
+        assertTrue(model.buildingFootprintBlocked(3, 2), "占地左格应被标记为建筑阻挡")
+        assertTrue(model.buildingFootprintBlocked(4, 2), "占地右格应被标记为建筑阻挡")
+        assertFalse(model.buildingFootprintBlocked(3, 3), "非占地格不应被标记")
+
+        assertTrue(model.isBlockedAt(3 * 20f + 10f, 2 * 20f + 10f), "建筑占地格完整阻挡")
+        assertTrue(model.isBlockedAt(4 * 20f + 10f, 2 * 20f + 10f), "占地第二格完整阻挡")
+        // 忽略建筑分支：假世界地形恒可通行，默认 isBlockedIgnoringBuildings=false → 不视为阻挡。
+        assertFalse(model.isBlockedAt(3 * 20f + 10f, 2 * 20f + 10f, ignoreBuildings = true))
+    }
+
+    // ------------------------------------------------------------------
+    // 软碰撞：查询半径动态 / 同组联动（OrderableUnit.java:495/502/1230-1239）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun softCollision_stationaryUnitsNotPairedWithinStationaryPadOnly() {
+        val params = tankParams().copy(radius = 10f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(16f, 0f, 0f) // 间距 16；静止 pad=5 → 查询圆 15
+        val units = listOf(
+            SoftCollisionUnit(a, params, isMovingUnit = false),
+            SoftCollisionUnit(b, params, isMovingUnit = false),
+        )
+        val pairs = MovementModel.selectNearbyPairs(units)
+        assertTrue(pairs.isEmpty(), "两侧同为静止单位时 16 > radius+5=15，不应配对，实际=${pairs.size}")
+    }
+
+    @Test
+    fun softCollision_movingUnitsPairedAtSameDistance() {
+        val params = tankParams().copy(radius = 10f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(16f, 0f, 0f) // 间距 16；移动 pad=7 → 查询圆 17
+        val units = listOf(
+            SoftCollisionUnit(a, params, isMovingUnit = true),
+            SoftCollisionUnit(b, params, isMovingUnit = true),
+        )
+        val pairs = MovementModel.selectNearbyPairs(units)
+        assertEquals(1, pairs.size, "移动单位 16 <= radius+7=17，应配对")
+    }
+
+    @Test
+    fun softCollision_waypointSyncHook_firesForSharedGroup() {
+        val params = tankParams().copy(radius = 10f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val calls = mutableListOf<Int>()
+        val hook = object : WaypointSyncHook {
+            override fun onAdvanceWaypoint(unit: SoftCollisionUnit) {
+                calls += unit.waypointSyncGroupId
+            }
+        }
+        val units = listOf(
+            SoftCollisionUnit(a, params, waypointSyncGroupId = 7),
+            SoftCollisionUnit(b, params, waypointSyncGroupId = 7),
+        )
+        MovementModel.resolveSoftCollisions(units, waypointSyncHook = hook)
+        assertEquals(2, calls.size, "同组配对双方都应触发联动推进回调")
+    }
+
+    @Test
+    fun softCollision_waypointSyncHook_skippedForDifferentGroup() {
+        val params = tankParams().copy(radius = 10f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val calls = mutableListOf<Int>()
+        val hook = object : WaypointSyncHook {
+            override fun onAdvanceWaypoint(unit: SoftCollisionUnit) {
+                calls += unit.waypointSyncGroupId
+            }
+        }
+        val units = listOf(
+            SoftCollisionUnit(a, params, waypointSyncGroupId = 7),
+            SoftCollisionUnit(b, params, waypointSyncGroupId = 9),
+        )
+        MovementModel.resolveSoftCollisions(units, waypointSyncHook = hook)
+        assertTrue(calls.isEmpty(), "不同同步组不应触发联动推进回调")
     }
 }

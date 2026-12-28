@@ -8,7 +8,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.compositeOver
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
@@ -58,6 +58,12 @@ internal fun layerRank(layer: String?): Int = when (layer?.lowercase()) {
 
 /** 队伍配色：0=玩家蓝，1=敌方红。 */
 internal fun teamColor(team: Int): Color = if (team == EngineSimulator.TEAM_PLAYER) Color(0xFF4C7FFF) else Color(0xFFF45555)
+
+/**
+ * 地面层判定（遮挡可得性辅助）：当前 EngineMap 仅提供可阻塞/地块属性，无高度/山脊/遮挡图层；
+ * 地面层（wreaks/bottom/ground）实体可能被顶层（ground2/air/top）物体遮挡，实际遮挡透明度需 EngineMap 追加字段（见报告）。
+ */
+internal fun isGroundLayer(drawLayer: String?): Boolean = layerRank(drawLayer) <= 2
 
 /** Int ARGB → Compose Color（保留 alpha 通道）。 */
 private fun argbColor(v: Int): Color = Color(v.toLong() and 0xFFFFFFFFL)
@@ -130,8 +136,8 @@ internal fun DrawScope.drawEngineScene(
         drawLine(Color(0xFF4EC9B0), Offset(t.x, t.y - 9f), Offset(t.x, t.y + 9f), strokeWidth = 1.4f)
     }
 
-    // 3) 效果 pass 1：光效 / 扬尘（digest §2.7 Effect.java:176,248；EffectManager 分两遍）
-    val pass1 = snap.effects.filter { it.kind == "light" || it.kind == "dust" }
+    // 3) 效果 pass 1：光效 / 扬尘 / 投射物拖尾（digest §2.7 Effect.java:176,248；EffectManager 分两遍）
+    val pass1 = snap.effects.filter { it.kind == "light" || it.kind == "dust" || it.kind == "trail" }
     val pass1Fallback = if (snap.effects.isEmpty()) snap.lights + snap.dusts else emptyList()
     for (e in pass1) drawEffect(spec, assets, e, ::worldToScreen, zoom, passTwo = false)
     for (e in pass1Fallback) drawEffect(spec, assets, e, ::worldToScreen, zoom, passTwo = false)
@@ -339,7 +345,8 @@ private fun DrawScope.drawUnitBody(
 
     val strip = assets.frameRect(bodyImg, unit.displayFrame, g.totalFrames, g.frameWidth, g.frameHeight, g.frameColumns)
     val scaleTo = if (g.scaleImagesTo > 0f) g.scaleImagesTo / strip.srcW.coerceAtLeast(1) else 1f
-    val bodyScale = g.imageScale * scaleTo
+    // animScale：动作动画 scaleStart→scaleEnd 关键帧插值（AnimationConfig.java:131-132；快照 SimUnitRender.animScale）。
+    val bodyScale = g.imageScale * scaleTo * unit.animScale.coerceAtLeast(0.1f)
     val destW = (strip.srcW * bodyScale * zoom).roundToInt().coerceAtLeast(1)
     val destH = (strip.srcH * bodyScale * zoom).roundToInt().coerceAtLeast(1)
     val offX = (refs?.imageOffsetX ?: g.imageOffsetX) * zoom
@@ -348,10 +355,6 @@ private fun DrawScope.drawUnitBody(
 
     // 主炮塔角度（锁定本体/阴影旋转时使用，digest §1.3 lock_body/shadow_rotation_with_main_turret）
     val mainTurretAngle = unit.turrets.firstOrNull()?.angleDeg
-    // HUE 模式滤镜（pureGreen 已在解码时置换；其余模式绘制时叠加）
-    val hueFilter = if (unit.teamColoringMode != "pureGreen" && unit.teamColoringMode != "disabled") {
-        assets.teamColorFilter(unit.team, unit.teamColoringMode, unit.teamColorsUseHue)
-    } else null
 
     // image_back：背部贴图，整图/帧条由 imageBackAlwaysFullImage 决定（Parser:1367-1368）
     val backRef = refs?.imageBack
@@ -395,7 +398,6 @@ private fun DrawScope.drawUnitBody(
             srcSize = IntSize(strip.srcW, strip.srcH),
             dstOffset = IntOffset(-destW / 2, -destH / 2),
             dstSize = IntSize(destW, destH),
-            colorFilter = hueFilter,
             filterQuality = FilterQuality.Medium
         )
 
@@ -455,13 +457,15 @@ private fun DrawScope.drawUnitShadow(
 
     if (g.shadowIsAuto || g.shadowIsAutoAnimated) {
         val bodyRef = refs?.image ?: g.image
-        val bodyImg = assets.get(bodyRef)
-        if (bodyImg != null) {
+        // 剪影贴图：整图 RGB 置黑、保留 alpha（BaseUnit.java:451-467），注册表按引用缓存；
+        // AUTO 按帧条逐帧裁切，AUTO_ANIMATED 整图剪影。
+        val silImg = assets.getSilhouette(bodyRef)
+        if (silImg != null) {
             // AUTO：逐帧剪影；AUTO_ANIMATED：整图剪影但按 shadowHasFrames 切帧（digest §1.4）
             val strip = if (g.shadowHasFrames) {
-                assets.frameRect(bodyImg, unit.displayFrame, g.totalFrames, g.frameWidth, g.frameHeight, g.frameColumns)
+                assets.frameRect(silImg, unit.displayFrame, g.totalFrames, g.frameWidth, g.frameHeight, g.frameColumns)
             } else {
-                BuiltInEngineAssetRegistry.FrameRect(0, 0, bodyImg.width, bodyImg.height, 1)
+                BuiltInEngineAssetRegistry.FrameRect(0, 0, silImg.width, silImg.height, 1)
             }
             val scaleTo = if (g.scaleImagesTo > 0f) g.scaleImagesTo / strip.srcW.coerceAtLeast(1) else 1f
             val shadowScale = g.imageScale * scaleTo
@@ -473,13 +477,12 @@ private fun DrawScope.drawUnitShadow(
                 rotate(shadowRot + 90f, Offset.Zero)
             }) {
                 drawImage(
-                    image = bodyImg,
+                    image = silImg,
                     srcOffset = IntOffset(strip.srcX, strip.srcY),
                     srcSize = IntSize(strip.srcW, strip.srcH),
                     dstOffset = IntOffset(-dw / 2, -dh / 2),
                     dstSize = IntSize(dw, dh),
                     alpha = 0.35f,
-                    colorFilter = ColorFilter.tint(Color.Black, BlendMode.SrcIn),
                     filterQuality = FilterQuality.Medium
                 )
             }
@@ -534,12 +537,14 @@ private fun DrawScope.drawWreck(
     val wreakImg = assets.get(wreck.imageRef)
     // 透明度：直接使用模拟器快照给的 alpha，UI 不自行按寿命二次衰减（remainingTicks/lifeTicks 仅面板展示）
     val alpha = wreck.alpha.coerceIn(0f, 1f)
+    val g = spec.graphics
+    val strip = wreakImg?.let { assets.frameRect(it, wreck.frame, g.totalFrames, g.frameWidth, g.frameHeight, g.frameColumns) }
 
     // 残骸阴影：shadowImage 贴图按 shadowFrame 切帧；否则用残骸贴图剪影（digest §3：残骸仍可画阴影，CustomUnit.java:739）
     val shadowImg = if (assets.isPlaceholder(wreck.shadowImage)) null else assets.get(wreck.shadowImage)
     if (shadowImg != null) {
-        val sw = shadowImg.width * spec.graphics.imageScale * zoom
-        val sh = shadowImg.height * spec.graphics.imageScale * zoom
+        val sw = shadowImg.width * g.imageScale * zoom
+        val sh = shadowImg.height * g.imageScale * zoom
         drawImage(
             image = shadowImg,
             dstOffset = IntOffset(center.x.roundToInt() - sw.roundToInt() / 2, center.y.roundToInt() - sh.roundToInt() / 2 + (spec.radius * zoom * 0.35f).roundToInt()),
@@ -547,11 +552,13 @@ private fun DrawScope.drawWreck(
             alpha = 0.3f * alpha,
             filterQuality = FilterQuality.Medium
         )
-    } else if (wreakImg != null) {
-        val sw = wreakImg.width * spec.graphics.imageScale * zoom
-        val sh = wreakImg.height * spec.graphics.imageScale * zoom
+    } else if (wreakImg != null && strip != null) {
+        val sw = strip.srcW * g.imageScale * zoom
+        val sh = strip.srcH * g.imageScale * zoom
         drawImage(
             image = wreakImg,
+            srcOffset = IntOffset(strip.srcX, strip.srcY),
+            srcSize = IntSize(strip.srcW, strip.srcH),
             dstOffset = IntOffset(center.x.roundToInt() - sw.roundToInt() / 2, center.y.roundToInt() - sh.roundToInt() / 2 + (spec.radius * zoom * 0.35f).roundToInt()),
             dstSize = IntSize(sw.roundToInt().coerceAtLeast(1), sh.roundToInt().coerceAtLeast(1)),
             alpha = 0.25f * alpha,
@@ -566,15 +573,18 @@ private fun DrawScope.drawWreck(
         )
     }
 
-    if (wreakImg != null) {
-        val dw = (wreakImg.width * spec.graphics.imageScale * zoom).roundToInt().coerceAtLeast(1)
-        val dh = (wreakImg.height * spec.graphics.imageScale * zoom).roundToInt().coerceAtLeast(1)
+    if (wreakImg != null && strip != null) {
+        // 残骸贴图按帧条裁切（image_wreak 可为帧条；wreck.frame 取帧；spec.graphics 帧宽高/列数）。
+        val dw = (strip.srcW * g.imageScale * zoom).roundToInt().coerceAtLeast(1)
+        val dh = (strip.srcH * g.imageScale * zoom).roundToInt().coerceAtLeast(1)
         withTransform({
             translate(center.x, center.y)
             rotate(wreck.headingDeg + 90f, Offset.Zero)
         }) {
             drawImage(
                 image = wreakImg,
+                srcOffset = IntOffset(strip.srcX, strip.srcY),
+                srcSize = IntSize(strip.srcW, strip.srcH),
                 dstOffset = IntOffset(-dw / 2, -dh / 2),
                 dstSize = IntSize(dw, dh),
                 alpha = alpha,
@@ -617,22 +627,21 @@ private fun DrawScope.drawTurret(
     val turretRotation = t.angleDeg + 90f + t.idleSpinAngle
 
     if (tImg != null) {
-        val scaleTo = if (g.scaleTurretImagesTo > 0f) g.scaleTurretImagesTo / tImg.width.coerceAtLeast(1) else 1f
+        val strip = assets.frameRect(tImg, 0, g.totalFrames, g.frameWidth, g.frameHeight, g.frameColumns)
+        val scaleTo = if (g.scaleTurretImagesTo > 0f) g.scaleTurretImagesTo / strip.srcW.coerceAtLeast(1) else 1f
         val turretScale = g.turretImageScale * scaleTo
-        val dw = (tImg.width * turretScale * zoom).roundToInt().coerceAtLeast(1)
-        val dh = (tImg.height * turretScale * zoom).roundToInt().coerceAtLeast(1)
-        val hueFilter = if (colored && unit.teamColoringMode != "pureGreen" && unit.teamColoringMode != "disabled") {
-            assets.teamColorFilter(unit.team, unit.teamColoringMode, unit.teamColorsUseHue)
-        } else null
+        val dw = (strip.srcW * turretScale * zoom).roundToInt().coerceAtLeast(1)
+        val dh = (strip.srcH * turretScale * zoom).roundToInt().coerceAtLeast(1)
         withTransform({
             translate(baseX - offX, baseY - offY)
             rotate(turretRotation, Offset.Zero) // 炮塔旋转 = targetX + 90° + idleSpinAngle（GameViewUtils.java:211）
         }) {
             drawImage(
                 image = tImg,
+                srcOffset = IntOffset(strip.srcX, strip.srcY),
+                srcSize = IntSize(strip.srcW, strip.srcH),
                 dstOffset = IntOffset(-dw / 2, -dh / 2),
                 dstSize = IntSize(dw, dh),
-                colorFilter = hueFilter,
                 filterQuality = FilterQuality.Medium
             )
         }
@@ -764,10 +773,11 @@ private fun DrawScope.drawProjectile(
 
     val img = assets.get(p.image)
     if (img != null) {
-        // 有 image：整图帧 0（CPT:82）；scale=drawSize 缩放
+        // 有 image：按帧条裁切（CPT:82；frameWidth/Height/Columns）；scale=drawSize 缩放
         val drawSize = p.scale.coerceAtLeast(0.1f)
-        val dw = (img.width * drawSize * zoom).roundToInt().coerceAtLeast(1)
-        val dh = (img.height * drawSize * zoom).roundToInt().coerceAtLeast(1)
+        val strip = assets.frameRect(img, p.frameIndex, 1, p.frameWidth, p.frameHeight, p.frameColumns)
+        val dw = (strip.srcW * drawSize * zoom).roundToInt().coerceAtLeast(1)
+        val dh = (strip.srcH * drawSize * zoom).roundToInt().coerceAtLeast(1)
         val tint = if (p.teamColorRatio > 0f) team.copy(alpha = p.teamColorRatio) else null
         withTransform({
             translate(centerZ.x, centerZ.y)
@@ -775,6 +785,8 @@ private fun DrawScope.drawProjectile(
         }) {
             drawImage(
                 image = img,
+                srcOffset = IntOffset(strip.srcX, strip.srcY),
+                srcSize = IntSize(strip.srcW, strip.srcH),
                 dstOffset = IntOffset(-dw / 2, -dh / 2),
                 dstSize = IntSize(dw, dh),
                 colorFilter = tint?.let { ColorFilter.tint(it, BlendMode.SrcIn) },
@@ -813,8 +825,10 @@ private fun DrawScope.drawBeam(
     val dir = Offset(cos(rad).toFloat(), sin(rad).toFloat())
     // 快照未带光束起止世界坐标；长度由 drawSize/scale 估算（缺口见回报）
     val beamLen = max(50f, 40f * p.scale.coerceAtLeast(0.5f)) * zoom
-    val rear = Offset(center.x - dir.x * beamLen / 2f, center.y - dir.y * beamLen / 2f)
-    val front = Offset(center.x + dir.x * beamLen / 2f, center.y + dir.y * beamLen / 2f)
+    // beamImageOffsetRate：沿光束方向偏移（CPT:90-171；Projectile.java 光束贴图偏移）。
+    val beamOff = p.beamImageOffsetRate.coerceIn(0f, 1f) * beamLen
+    val rear = Offset(center.x - dir.x * beamLen / 2f - dir.x * beamOff, center.y - dir.y * beamLen / 2f - dir.y * beamOff)
+    val front = Offset(center.x + dir.x * beamLen / 2f - dir.x * beamOff, center.y + dir.y * beamLen / 2f - dir.y * beamOff)
 
     val beamImg = assets.get(p.beamImage)
     if (beamImg != null) {
@@ -1110,11 +1124,14 @@ internal fun rotateEffectOffset(relX: Float, relY: Float, deg: Float): Pair<Floa
     return relX * c - relY * s to relX * s + relY * c
 }
 
-/** 投射物队伍染色混合：ratio=0 用原色；ratio>0 原色与队伍色按 alpha 叠加（Projectile.java teamColorRatio）。 */
+/**
+ * 投射物队伍色通道混合（CustomUnit.java:1515-1522；ProjectileTemplate.java:218-220）：
+ * 通道 = 原色*teamColorRatioSourceRatio(默认1.0) + 队伍色*ratio，clamp；ratio<=0 原色。
+ * 像素级纯算法见 [blendColorArgb]。
+ */
 internal fun blendProjectileColor(base: Color, team: Color, ratio: Float): Color {
     if (ratio <= 0f) return base
-    val r = ratio.coerceIn(0f, 1f)
-    return base.copy(alpha = 1f - r).compositeOver(team.copy(alpha = r))
+    return argbColor(blendColorArgb(base.toArgb(), team.toArgb(), ratio))
 }
 
 /** 按 ref 查自定义特效模板（CUSTOM:xxx / 裸名；BUILTIN: 走内置）。 */

@@ -5,6 +5,7 @@ import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.math.atan2
 import kotlin.math.sqrt
+import java.util.PriorityQueue
 
 /**
  * 线路 B：原版运动模型（对齐 RWX `OrderableUnit.java`）。
@@ -19,9 +20,12 @@ import kotlin.math.sqrt
  *
  * 已对齐（见对应函数注释与行号）：
  * - 软碰撞：分组/互指目标门控、onCollision 跳过/回调、nearbyUnits 10 槽最近选取、除数减速、1.7/5.0 质量倍率、
- *   运输/挂载/静止倍率、非可移动按无限质量、质量拆分；卡住恢复计时 blockedRecoveryTime/misses。
+ *   运输/挂载/静止倍率、非可移动按无限质量、质量拆分；卡住恢复计时 blockedRecoveryTime/misses；
+ *   查询半径动态 radius+7（移动）/radius+5（静止）（OrderableUnit.java:495/502）；同组 waypointSyncGroupId 联动推进。
  * - 路径重试 pathRetryTimer 阈值决策（3019-3038）通过 PathRetryHook 接出；bomber 俯冲/撤退航线（navigateToPosition 2594-2611）。
- * 未复刻（详见回报清单，附源码证据）：编队槽位、运输事件回调（在 EngineTransport）、DynamicUnitPath 流场路径。
+ * - 流场路径（DynamicUnitPath/FlowField，PathSolver.buildFlowFieldPath 691-1022）：目标点距离/方向场、Dijkstra 代价、
+ *   缓存与多单位共享、方向场跟随取路径点；与现有 A* 的切换由 flowFieldActiveProvider 门控（OrderableUnit 3025/3031）。
+ * 未复刻（详见回报清单，附源码证据）：编队槽位、运输事件回调（在 EngineTransport）、流场线程化异步求解/孤立组 fake-end 回退。
  */
 
 /**
@@ -83,10 +87,31 @@ interface MovementWorld {
 
     /**
      * 忽略建筑占地后的阻挡判定（对应 `PathEngine.isTileBlockedIgnoringBuildings`，PathEngine.java:100-102）。
+     * 返回 true 表示该格在忽略建筑 footprint 后可通行。
      * 仅用于 `applyPositionChange` 1020-1029 的 z3 分支：出生格被建筑占地覆盖、而目标格在忽略建筑后可通行时，
      * 不沿墙边钳制（z3=true）。默认 false：接入方未提供建筑忽略判定时按原行为处理。
      */
     fun isBlockedIgnoringBuildings(x: Float, y: Float, movementType: String): Boolean = false
+
+    /**
+     * 显式忽略建筑的阻挡查询（additive overload，PathEngine.java:100-102）。
+     * @param ignoreBuildings true 时忽略已注册建筑 footprint，仅按地形判定；false 走旧单参逻辑。
+     */
+    fun isBlockedIgnoringBuildings(
+        x: Float, y: Float, movementType: String, ignoreBuildings: Boolean,
+    ): Boolean = isBlockedIgnoringBuildings(x, y, movementType)
+
+    /**
+     * 格坐标是否被已注册建筑 footprint 占据（对齐 PathCostMap.buildBuildingCost 435-439 写入 e 数组）。
+     * 默认 false：旧接入方未提供多格占地数据时按单格/无建筑占地处理。AIR/NONE 由调用方过滤。
+     */
+    fun buildingFootprintBlockedAt(col: Int, row: Int, movementType: String): Boolean = false
+
+    /**
+     * 该格寻路软代价增量（对齐 PathCostMap.f 单位邻近代价，PathCostMap.java:447-496；getTileCost 136 行 f*10 计入）。
+     * 硬阻挡走 isPassableAt/blockLevelAt；这里只返回可通行格上的软代价（0..127）。默认 0。
+     */
+    fun softCostAt(x: Float, y: Float, movementType: String): Float = 0f
 
     /** 地形格子宽度（像素），默认 20（原版 tileWorldSizeX）。 */
     fun tileWidth(): Float = 20f
@@ -181,6 +206,256 @@ sealed class MoveTarget {
     object Stop : MoveTarget()
 }
 
+// ------------------------------------------------------------------
+// 流场路径（对齐 RWX DynamicUnitPath / FlowField / FlowFieldPathPositionProvider）
+// 参考源码：
+// - DynamicUnitPath.java:26-81（positionProvider/flowField/getDirectionAt）
+// - FlowField.java:22-57（direction/flag 数组）
+// - FlowFieldPathPositionProvider.java:89-106（getCellPositionAt：方向场跟随取路径点）
+// - PathSolver.java:691-1022（buildFlowFieldPath：目标点向外 Dijkstra 距离/方向场）
+// ------------------------------------------------------------------
+
+/**
+ * 流场方向编码（对齐 `DynamicUnitPath.directionToDelta`，DynamicUnitPath.java:84-118）。
+ * 0 = 无方向（目标格/阻挡/不可达）；1..8 对应 8 邻域方向，存储的方向向量为「前驱格 → 当前格」，
+ * 跟随取点时取反得到前驱格（Provider 101-104 行 `i3 = i - c.worldX`）。
+ */
+private val FLOW_DX = intArrayOf(1, 1, 0, -1, -1, -1, 0, 1)
+private val FLOW_DY = intArrayOf(0, 1, 1, 1, 0, -1, -1, -1)
+
+/** 流场路径缓存键（对齐 DynamicUnitPath.isSamePath 54-66：终点格 + movementType 一致即同一路径）。 */
+data class FlowFieldTarget(
+    val col: Int,
+    val row: Int,
+    val movementType: String,
+)
+
+/**
+ * 单张目标点流场（距离场 + 方向场）。
+ *
+ * @param widthTiles 地图格宽（列数）
+ * @param heightTiles 地图格高（行数）
+ * @param endCol 流场目标格列
+ * @param endRow 流场目标格行
+ * @param movementType 该流场对应的运动类型（LAND/WATER/HOVER/AIR…）
+ * @param directions 方向场（索引 col*heightTiles+row；0=无方向，1..8=方向编码）
+ * @param distances 距离场（目标格 0；不可达 Int.MAX_VALUE；代价口径见 FlowFieldPathBuilder）
+ */
+data class FlowFieldPath(
+    val widthTiles: Int,
+    val heightTiles: Int,
+    val endCol: Int,
+    val endRow: Int,
+    val movementType: String,
+    val directions: ByteArray,
+    val distances: IntArray,
+) {
+    /** 方向编码是否合法（FlowField.hasNoDirection 40-42：<=0 视为无方向）。 */
+    fun hasDirectionAt(col: Int, row: Int): Boolean = directionAt(col, row) > 0
+
+    /** 取某格方向编码（0=无方向；越界返回 0）。 */
+    fun directionAt(col: Int, row: Int): Int {
+        if (col < 0 || col >= widthTiles || row < 0 || row >= heightTiles) return 0
+        return directions[col * heightTiles + row].toInt() and 0xFF
+    }
+
+    /** 距离场查询（越界/不可达返回 Int.MAX_VALUE）。 */
+    fun distanceAt(col: Int, row: Int): Int {
+        if (col < 0 || col >= widthTiles || row < 0 || row >= heightTiles) return Int.MAX_VALUE
+        val d = distances[col * heightTiles + row]
+        return if (d < 0) Int.MAX_VALUE else d
+    }
+
+    /**
+     * 沿方向场取下一路径点（对齐 FlowFieldPathPositionProvider.getCellPositionAt 89-106）。
+     * 当前格无方向/越界/方向格不可达时返回 null。返回值为前驱格中心像素坐标。
+     */
+    fun nextWaypoint(x: Float, y: Float, tileWidth: Float, tileHeight: Float): EnginePoint? {
+        val col = (x / tileWidth).toInt()
+        val row = (y / tileHeight).toInt()
+        val dir = directionAt(col, row)
+        if (dir <= 0) return null
+        val dx = FLOW_DX[dir - 1]
+        val dy = FLOW_DY[dir - 1]
+        val prevCol = col - dx
+        val prevRow = row - dy
+        if (prevCol < 0 || prevCol >= widthTiles || prevRow < 0 || prevRow >= heightTiles) return null
+        if (distances[prevCol * heightTiles + prevRow] < 0) return null
+        return EnginePoint(
+            prevCol * tileWidth + tileWidth * 0.5f,
+            prevRow * tileHeight + tileHeight * 0.5f,
+        )
+    }
+
+    /** 是否与另一流场指向同一目标（DynamicUnitPath.isSamePath 54-66）。 */
+    fun isSamePath(other: FlowFieldPath): Boolean =
+        endCol == other.endCol && endRow == other.endRow &&
+            movementType.equals(other.movementType, ignoreCase = true)
+
+    override fun equals(other: Any?): Boolean = this === other ||
+        (other is FlowFieldPath && endCol == other.endCol && endRow == other.endRow &&
+            movementType.equals(other.movementType, ignoreCase = true))
+
+    override fun hashCode(): Int =
+        31 * (31 * endCol + endRow) + movementType.lowercase().hashCode()
+}
+
+/**
+ * 流场构建器（对齐 PathSolver.buildFlowFieldPath 691-1022）。
+ *
+ * 代价口径（PathSolver 977-989）：
+ * - 正交邻域 10、对角邻域 14 + 1；
+ * - 方向转折代价 directionChangeCost（PathSolver.java:228-243）：相邻 4、转向 21、反向 25；
+ * - 邻近代价 softCostAt 累加（对齐 f 数组 4-第 j 项 *7，985 行；此处简化为软代价原值累加）。
+ * 阻挡格跳过；对角移动要求两个正交格均可通行（971-976 行）。
+ */
+object FlowFieldPathBuilder {
+
+    /** 8 邻域偏移（与 FLOW_DX/DY 同序）。 */
+    private val NEIGHBORS = IntArray(16).let { arr ->
+        for (i in 0..7) {
+            arr[i * 2] = FLOW_DX[i]
+            arr[i * 2 + 1] = FLOW_DY[i]
+        }
+        arr
+    }
+
+    /** 方向转折代价（PathSolver.directionChangeCost 228-243；不含反向放宽）。 */
+    private fun turnCost(a: Int, b: Int): Int {
+        if (a == b) return 0
+        var d = abs(a - b)
+        if (d > 4) d = 8 - d
+        return when (d) {
+            1 -> 4
+            2 -> 21
+            else -> 25
+        }
+    }
+
+    /**
+     * 从目标格向外构建流场。目标格不可通行时仍以其为种子（调用方负责 fake-end 回退，对齐 716-866）。
+     * @param radius 通行判定半径（中心格判定用 0；寻路目标外延由调用方在 isPassableAt 内处理）
+     * @return 流场；地图宽高非法或目标格越界返回 null。
+     */
+    fun build(
+        world: MovementWorld,
+        endCol: Int,
+        endRow: Int,
+        movementType: String,
+        widthTiles: Int,
+        heightTiles: Int,
+        radius: Float = 0f,
+        tileWidth: Float = world.tileWidth(),
+        tileHeight: Float = world.tileHeight(),
+    ): FlowFieldPath? {
+        if (widthTiles <= 0 || heightTiles <= 0) return null
+        if (endCol < 0 || endCol >= widthTiles || endRow < 0 || endRow >= heightTiles) return null
+
+        val n = widthTiles * heightTiles
+        val dist = IntArray(n) { Int.MAX_VALUE }
+        val dir = ByteArray(n)
+        val visited = BooleanArray(n)
+
+        fun centerX(col: Int) = col * tileWidth + tileWidth * 0.5f
+        fun centerY(row: Int) = row * tileHeight + tileHeight * 0.5f
+        fun passable(col: Int, row: Int) =
+            world.isPassableAt(centerX(col), centerY(row), movementType, radius)
+
+        val startIdx = endCol * heightTiles + endRow
+        dist[startIdx] = 0
+        // 开放表：(distance, index)，按距离升序（PathSolver FastNodeQueue 503-506 行优先队列语义）。
+        val open = PriorityQueue(compareBy<Int> { dist[it] })
+        open.add(startIdx)
+
+        while (open.isNotEmpty()) {
+            val cur = open.poll()
+            if (visited[cur]) continue
+            visited[cur] = true
+            val cCol = cur / heightTiles
+            val cRow = cur % heightTiles
+            val curDir = dir[cur].toInt() and 0xFF
+
+            for (k in 0..7) {
+                val dc = NEIGHBORS[k * 2]
+                val dr = NEIGHBORS[k * 2 + 1]
+                val nCol = cCol + dc
+                val nRow = cRow + dr
+                if (nCol < 0 || nCol >= widthTiles || nRow < 0 || nRow >= heightTiles) continue
+                if (!passable(nCol, nRow)) continue
+                // 对角移动：两个正交格必须可通行（PathSolver 971-976）。
+                if (dc != 0 && dr != 0) {
+                    if (!passable(cCol, nRow) || !passable(nCol, cRow)) continue
+                }
+                val nIdx = nCol * heightTiles + nRow
+                if (visited[nIdx]) continue
+
+                var stepCost = if (dc == 0 || dr == 0) 10 else 14
+                if (curDir != 0) stepCost += turnCost(curDir - 1, k)
+                stepCost += world.softCostAt(centerX(nCol), centerY(nRow), movementType).toInt().coerceAtLeast(0)
+                val newCost = dist[cur] + stepCost
+                if (newCost < dist[nIdx]) {
+                    dist[nIdx] = newCost
+                    // 存储方向：前驱(cur) → 当前(nIdx) 的偏移 k+1（Provider 跟随取反得到前驱格）。
+                    dir[nIdx] = (k + 1).toByte()
+                    open.add(nIdx)
+                }
+            }
+        }
+
+        return FlowFieldPath(
+            widthTiles = widthTiles,
+            heightTiles = heightTiles,
+            endCol = endCol,
+            endRow = endRow,
+            movementType = movementType,
+            directions = dir,
+            distances = dist,
+        )
+    }
+}
+
+/**
+ * 流场缓存（多单位共享同一张目标点流场，对齐 PathEngine.e 静态缓存 DynamicUnitPath，PathEngine.java:29/194/1013）。
+ * 同一（终点格 + movementType）的流场复用；目标点/地形变化后由调用方 invalidate 重建。
+ */
+class FlowFieldCache(private val world: MovementWorld) {
+    private val entries = HashMap<FlowFieldTarget, FlowFieldPath>()
+
+    /** 取已有流场；缺失或目标/类型不匹配时重建（对齐 PathEngine.requestPath 379-428 的同路径复用判断）。 */
+    fun getOrBuild(
+        target: FlowFieldTarget,
+        widthTiles: Int,
+        heightTiles: Int,
+        radius: Float = 0f,
+        tileWidth: Float = world.tileWidth(),
+        tileHeight: Float = world.tileHeight(),
+    ): FlowFieldPath? {
+        val existing = entries[target]
+        if (existing != null && existing.isSamePath(FlowFieldPath(
+                widthTiles, heightTiles, target.col, target.row, target.movementType,
+                ByteArray(0), IntArray(0),
+            ))
+        ) return existing
+
+        val built = FlowFieldPathBuilder.build(
+            world, target.col, target.row, target.movementType,
+            widthTiles, heightTiles, radius, tileWidth, tileHeight,
+        )
+        if (built != null) entries[target] = built
+        return built
+    }
+
+    /** 使指定目标的流场失效（地形/阻挡变化后重建）。 */
+    fun invalidate(target: FlowFieldTarget) {
+        entries.remove(target)
+    }
+
+    /** 清空全部缓存（地图重建/卸载时调用，对齐 PathEngine.setupMapCosts 194 行 e=null）。 */
+    fun clear() {
+        entries.clear()
+    }
+}
+
 /**
  * 软碰撞参与单位（对齐 OrderableUnit.updateAllUnitCollisions 476-535 与 resolveSoftCollisionWithUnit 1080-1241）。
  *
@@ -195,6 +470,8 @@ sealed class MoveTarget {
  * @param isAttached 是否运输挂载（isTransportAttached；1197-1200）
  * @param isMovable 是否可移动（MovableUnit 实例；否则按无限质量处理，1209-1211）
  * @param onCollision onCollision 回调返回 true 时跳过推开（1144；Tree.java:300 遮挡不推）
+ * @param isMovingUnit 是否当前处于移动状态（查询半径门控：移动单位 radius+7，静止单位 radius+5，OrderableUnit.java:495/502）
+ * @param waypointSyncGroupId 编队/编队同步组 id（OrderableUnit.java:1230-1239；非 0 且同组配对时触发联动推进路径点）
  */
 data class SoftCollisionUnit(
     val state: MovementState,
@@ -208,7 +485,19 @@ data class SoftCollisionUnit(
     val isAttached: Boolean = false,
     val isMovable: Boolean = true,
     val onCollision: Boolean = false,
+    val isMovingUnit: Boolean = true,
+    val waypointSyncGroupId: Int = 0,
 )
+
+/**
+ * 同组软碰撞联动推进路径点回调（对齐 OrderableUnit.resolveSoftCollisionWithUnit 1230-1239：
+ * 同 waypointSyncGroupId 且一方路径已空、另一方有 move/attackMove 路径点时，互相推进路径点）。
+ * 本模型不持有路径点状态，仅把配对事件交给模拟核心决策。
+ */
+interface WaypointSyncHook {
+    /** 配对双方同属一个同步组；unit 为需要尝试推进路径点的一方。 */
+    fun onAdvanceWaypoint(unit: SoftCollisionUnit)
+}
 
 /** 角度归一化到 (-180, 180]，对齐 `Utility.rotateTowardsAngle`（Utility.java:358-367）。 */
 fun normalizeAngle(deg: Float): Float {
@@ -276,7 +565,33 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
      * 缺省 null = 无流场（等价 provider == null）。
      */
     var flowFieldActiveProvider: (() -> Boolean)? = null
-    private fun hasFlowField(): Boolean = flowFieldActiveProvider?.invoke() ?: false
+
+    /**
+     * 当前激活的流场路径（对齐 DynamicUnitPath.positionProvider 绑定的 flowField，DynamicUnitPath.java:19-28）。
+     * 由模拟核心在重建寻路后注入；null 表示走 A* 路径点。flowFieldActiveProvider 未覆盖时，本字段非空即视为流场激活。
+     */
+    var flowFieldPath: FlowFieldPath? = null
+
+    /** 当前流场指向的目标点（无流场返回 null）。 */
+    fun currentFlowFieldTarget(): FlowFieldTarget? = flowFieldPath?.let {
+        FlowFieldTarget(it.endCol, it.endRow, it.movementType)
+    }
+
+    /** 流场是否激活（门控：provider 显式判定优先；否则以 flowFieldPath 是否非空为准）。 */
+    fun isFlowFieldActive(): Boolean = flowFieldActiveProvider?.invoke() ?: (flowFieldPath != null)
+
+    /**
+     * 沿当前流场方向场取下一路径点（对齐 FlowFieldPathPositionProvider.getCurrentPathPosition 22-36：
+     * 逐级跟随方向场，最多跟随 3 格取目标路径点；此处单次跟随，多格跟随由模拟核心逐 tick 推进）。
+     * 无流场/当前格无方向时返回 null。
+     */
+    fun flowFieldWaypoint(x: Float, y: Float): EnginePoint? {
+        val field = flowFieldPath ?: return null
+        val worldRef = world ?: return field.nextWaypoint(x, y, 20f, 20f)
+        return field.nextWaypoint(x, y, worldRef.tileWidth(), worldRef.tileHeight())
+    }
+
+    private fun hasFlowField(): Boolean = flowFieldActiveProvider?.invoke() ?: (flowFieldPath != null)
 
     /**
      * 路径重试计时与阈值决策（对齐 OrderableUnit.applyMovementToward 3018-3038）。
@@ -362,6 +677,23 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
     /** 是否到达目标点（默认 4px 阈值，对齐 2965/3012 行的 4.0*4.0 判定）。 */
     fun isArrived(state: MovementState, targetX: Float, targetY: Float, arrivalRadius: Float = 4f): Boolean =
         sqrt(distSq(state.x, state.y, targetX, targetY)) <= arrivalRadius
+
+    /**
+     * 阻挡查询（additive overload；对齐 PathEngine.isTileBlockedForMovement / isTileBlockedIgnoringBuildings 95-102）。
+     * @param ignoreBuildings true 时忽略已注册建筑 footprint，仅按地形判定（走 isBlockedIgnoringBuildings 重载）；
+     * false 走通行接口完整判定。
+     */
+    fun isBlockedAt(x: Float, y: Float, ignoreBuildings: Boolean = false): Boolean {
+        val w = world ?: return false
+        if (ignoreBuildings) {
+            return w.isBlockedIgnoringBuildings(x, y, params.movementType, true)
+        }
+        return w.blockLevelAt(x, y) == -1 || !w.isPassableAt(x, y, params.movementType, 0f)
+    }
+
+    /** 某格是否被建筑多格 footprint 占据（对齐 PathCostMap.buildBuildingCost 435-439；AIR 由 world 实现过滤）。 */
+    fun buildingFootprintBlocked(col: Int, row: Int): Boolean =
+        world?.buildingFootprintBlockedAt(col, row, params.movementType) ?: false
 
     // ------------------------------------------------------------------
     // 内部实现
@@ -803,9 +1135,9 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
 
         /**
          * 邻近空间查询半径外延（对齐 OrderableUnit.updateAllUnitCollisions 495/502：
-         * 移动单位 radius+7、静止单位 radius+5）。本模型不区分移动/静止，统一取 +7。
+         * 移动单位 radius+7、静止单位 radius+5；由 isMovingUnit 门控）。
          */
-        private const val NEARBY_QUERY_PAD = 7f
+        private fun queryPad(u: SoftCollisionUnit): Float = if (u.isMovingUnit) 7f else 5f
 
         /**
          * 多单位软碰撞（对齐 OrderableUnit.updateAllUnitCollisions 476-535 两阶段：邻近登记 → 实际推开）。
@@ -814,11 +1146,13 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
          * 同队 1.7/5.0 质量倍率（1180-1207）、运输/挂载/静止倍率（1188-1205）按源码。
          *
          * @param callback onCollision 回调；返回 true 跳过该配对（可空，兼容旧调用）。
+         * @param waypointSyncHook 同组联动推进路径点回调（1230-1239；可空，兼容旧调用）。
          */
         fun resolveSoftCollisions(
             units: List<SoftCollisionUnit>,
             dt: Float = 1f,
             callback: SoftCollisionCallback? = null,
+            waypointSyncHook: WaypointSyncHook? = null,
         ) {
             val pairs = selectNearbyPairs(units, callback)
             for ((a, b) in pairs) {
@@ -848,6 +1182,13 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
                     massA, massB,
                     a.isMovable, b.isMovable,
                 )
+                // 1230-1239：同 waypointSyncGroupId 配对 → 联动推进路径点（本模型不持有路径点状态，交核心决策）。
+                if (waypointSyncHook != null && a.sameTeam && b.sameTeam &&
+                    a.waypointSyncGroupId != 0 && a.waypointSyncGroupId == b.waypointSyncGroupId
+                ) {
+                    waypointSyncHook.onAdvanceWaypoint(a)
+                    waypointSyncHook.onAdvanceWaypoint(b)
+                }
             }
         }
 
@@ -874,8 +1215,8 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
                     if (callback != null && (callback.onCollision(a, b) || callback.onCollision(b, a))) continue
                     val dsq = distSq(a.state.x, a.state.y, b.state.x, b.state.y)
                     // 495/502：仅登记自身半径 + 查询外延内的单位（两侧任一查询圆覆盖即纳入候选）
-                    val ra = a.params.radius + NEARBY_QUERY_PAD
-                    val rb = b.params.radius + NEARBY_QUERY_PAD
+                    val ra = a.params.radius + queryPad(a)
+                    val rb = b.params.radius + queryPad(b)
                     if (dsq > ra * ra && dsq > rb * rb) continue
                     candidates.add(dsq to j)
                 }

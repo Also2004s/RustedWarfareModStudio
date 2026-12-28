@@ -575,7 +575,7 @@ class EngineSimulatorTest {
     }
 
     @Test
-    fun wreckLifecycleTicksAreExposed() {
+    fun wreckPersistsUntilReclaimedOrOverflow() {
         val spec = tankSpec()
         val sim = EngineSimulator(spec, tankIni, "tank")
         sim.reset(true)
@@ -586,10 +586,15 @@ class EngineSimulatorTest {
         }
         assertTrue(s.wrecks.isNotEmpty(), "击杀标靶后应产生残骸；wrecks=${s.wrecks}")
         val w = s.wrecks.first()
-        assertEquals(1800, w.lifeTicks)
-        assertTrue(w.remainingTicks in 0..1800, "残骸剩余寿命应在寿命范围内；remaining=${w.remainingTicks}")
-        assertTrue(w.alpha in 0f..1f, "残骸透明度应在 0..1；alpha=${w.alpha}")
+        // 残骸不按年龄到期回收：remainingTicks=-1 表示持久，alpha 恒 1。
+        assertEquals(-1, w.lifeTicks)
+        assertEquals(-1, w.remainingTicks)
+    assertEquals(1f, w.alpha, 1e-3f, "残骸常驻期间透明度应为 1；alpha=${w.alpha}")
         assertTrue(w.shadowFrame >= 0, "残骸阴影帧应有效；shadowFrame=${w.shadowFrame}")
+        // 回收完成后残骸应被移除（不依赖年龄到期）。
+        assertTrue(sim.reclaimWreck(w.id), "回收已存在残骸应成功")
+        sim.step()
+        assertTrue(sim.snapshot().wrecks.none { it.id == w.id }, "回收完成后残骸应移除")
     }
 
     @Test
@@ -906,5 +911,274 @@ class EngineSimulatorTest {
         assertNotNull(flame!!.color, "火焰颜色应来自 [effect_mysmoke] 模板")
         assertEquals(0.5f, flame.scaleFrom, 1e-6f)
         assertEquals(1.5f, flame.scaleTo, 1e-6f)
+    }
+
+    // ==================================================================
+    // v4：动画状态机 / 任务播报与相机 / 炮塔从属链接 / 预热充能 / 残骸规则
+    // ==================================================================
+
+    @Test
+    fun animation_buildingRepairReclaimSelectsActionAndExposesBlendActions() {
+        val spec = specFromText(
+            "anim_state",
+            """
+            [core]
+            name: anim_state
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            [animation_underConstruction]
+            start: 0
+            end: 0
+            onactions: on_built
+            blendin: 5
+            blendout: 5
+            [animation_repair]
+            start: 0
+            end: 0
+            [animation_reclaim]
+            start: 0
+            end: 0
+            """.trimIndent()
+        )
+
+        // 建造中（CustomUnit.java:1968-1971；优先级：underConstruction）
+        val builder = EngineSimulator(spec)
+        builder.reset(false)
+        builder.setBuilding(true)
+        builder.step()
+        val bu = builder.snapshot().units[0]
+        assertEquals("underConstruction", bu.actionName, "建造中应选 underConstruction 动画")
+        assertTrue(bu.activeActions.contains("on_built"), "切换时应带出 onActions；active=${bu.activeActions}")
+        assertEquals(5f, bu.blendInWeight, 1e-3f, "blendIn 应输出到渲染权重")
+        assertEquals(5f, bu.blendOutWeight, 1e-3f)
+
+        // 修理中（repair）
+        val repairer = EngineSimulator(spec)
+        repairer.reset(false)
+        repairer.setRepairing(true)
+        repairer.step()
+        assertEquals("repair", repairer.snapshot().units[0].actionName, "修理中应选 repair 动画")
+
+        // 回收中（reclaim）
+        val reclaimer = EngineSimulator(spec)
+        reclaimer.reset(false)
+        reclaimer.setReclaiming(true)
+        reclaimer.step()
+        assertEquals("reclaim", reclaimer.snapshot().units[0].actionName, "回收中应选 reclaim 动画")
+    }
+
+    @Test
+    fun animation_queueNonEmptySelectsQueuedUnitsAction() {
+        val spec = specFromText(
+            "anim_queue",
+            """
+            [core]
+            name: anim_queue
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            [animation_queuedUnits]
+            start: 0
+            end: 0
+            [hiddenAction_born]
+            autoTriggerOnEvent: created
+            spawnUnit: scout*1
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        val s0 = sim.snapshot()
+        assertTrue(s0.queueItems.isNotEmpty(), "出生生成条目应已入队；queue=${s0.queueItems}")
+        assertEquals("queuedUnits", s0.units[0].actionName, "队列非空应选 queuedUnits 动画")
+    }
+
+    @Test
+    fun effect_spawnChanceZeroNeverSpawnsAndOneAlwaysSpawns() {
+        val zeroSpec = specFromText(
+            "chance_zero",
+            """
+            [core]
+            name: chance_zero
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: true
+            maxAttackRange: 300
+            [turret_1]
+            x: 0
+            y: 0
+            canShoot: true
+            projectile: 1
+            shootFlame: eff
+            [projectile_1]
+            directDamage: 10
+            life: 60
+            speed: 5
+            [effect_eff]
+            image: eff.png
+            spawnChance: 0
+            """.trimIndent()
+        )
+        val zero = EngineSimulator(zeroSpec)
+        zero.reset(false)
+        zero.setEnemyAt(300f, 200f)
+        repeat(40) { zero.step() }
+        assertTrue(zero.snapshot().flames.isEmpty(), "spawnChance=0 不应生成炮口火焰")
+
+        val oneSpec = specFromText(
+            "chance_one",
+            """
+            [core]
+            name: chance_one
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: true
+            maxAttackRange: 300
+            [turret_1]
+            x: 0
+            y: 0
+            canShoot: true
+            projectile: 1
+            shootFlame: eff
+            [projectile_1]
+            directDamage: 10
+            life: 60
+            speed: 5
+            [effect_eff]
+            image: eff.png
+            spawnChance: 1
+            """.trimIndent()
+        )
+        val one = EngineSimulator(oneSpec)
+        one.reset(false)
+        one.setEnemyAt(300f, 200f)
+        repeat(40) { one.step() }
+        assertTrue(one.snapshot().flames.isNotEmpty(), "spawnChance=1 应生成炮口火焰")
+    }
+
+    @Test
+    fun effect_spawnChanceHalfIsDeterministicAcrossRuns() {
+        val spec = specFromText(
+            "chance_half",
+            """
+            [core]
+            name: chance_half
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: true
+            maxAttackRange: 300
+            [turret_1]
+            x: 0
+            y: 0
+            canShoot: true
+            projectile: 1
+            shootFlame: eff
+            [projectile_1]
+            directDamage: 10
+            life: 60
+            speed: 5
+            [effect_eff]
+            image: eff.png
+            spawnChance: 0.5
+            """.trimIndent()
+        )
+        fun run(): Int {
+            val sim = EngineSimulator(spec)
+            sim.reset(false)
+            sim.setEnemyAt(300f, 200f)
+            repeat(60) { sim.step() }
+            return sim.snapshot().flames.size
+        }
+        assertEquals(run(), run(), "固定种子下两次运行的火焰数量应一致（确定性可复现）")
+    }
+
+    @Test
+    fun missionSnapshotDefaultsAndStatusAreExposed() {
+        val spec = tankSpec()
+        val sim = EngineSimulator(spec, tankIni, "tank")
+        sim.reset(false)
+        val s = sim.snapshot()
+        assertTrue(s.announcements.isEmpty(), "无任务事件时播报应为空")
+        assertNull(s.cameraX, "未驱动相机时 cameraX 应为 null")
+        assertNull(s.cameraY, "未驱动相机时 cameraY 应为 null")
+        assertNull(s.cameraZoom, "未设置倍率时 cameraZoom 应为 null")
+        assertEquals("RUNNING", sim.currentMissionStatus(), "无终态任务时状态为 RUNNING")
+    }
+
+    @Test
+    fun turret_attachedByNameResolvesParentIndex() {
+        val spec = specFromText(
+            "attach_name",
+            """
+            [core]
+            name: attach_name
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: false
+            [turret_1]
+            x: 0
+            y: -1
+            canShoot: false
+            [turret_2]
+            x: 7
+            y: 6
+            attachedTo: turret_1
+            slave: true
+            canShoot: false
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        val turrets = sim.snapshot().units[0].turrets
+        assertEquals(0, turrets[1].parentTurretIndex, "名称引用 turret_1 应解析到父炮塔下标 0")
+        assertEquals(-1, turrets[0].parentTurretIndex, "父炮塔自身无父级")
+    }
+
+    @Test
+    fun turret_warmupProgressAdvancesAndChargeEffectSpawning() {
+        val spec = specFromText(
+            "warm_spec",
+            """
+            [core]
+            name: warm_spec
+            maxHp: 100
+            [graphics]
+            total_frames: 1
+            [attack]
+            canAttack: true
+            maxAttackRange: 300
+            [turret_1]
+            x: 0
+            y: 0
+            canShoot: true
+            projectile: 1
+            warmup: 30
+            chargeEffectImage: charge.png
+            [projectile_1]
+            directDamage: 10
+            life: 60
+            speed: 5
+            """.trimIndent()
+        )
+        val sim = EngineSimulator(spec)
+        sim.reset(false)
+        sim.setEnemyAt(300f, 200f)
+        repeat(5) { sim.step() }
+        val turret = sim.snapshot().units[0].turrets[0]
+        assertTrue(turret.warmupProgress > 0f, "接战期间充能进度应推进；progress=${turret.warmupProgress}")
+        assertTrue(turret.warmupProgress < 30f, "充能未满前应处于充能区间")
+        assertTrue(sim.snapshot().effects.any { it.kind == "charge" }, "充能进行中应生成 charge 特效")
     }
 }

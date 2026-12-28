@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.ThemeState
+import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.feature.engine.*
 import com.rwmodstudio.ui.theme.RustedBackground
 import com.rwmodstudio.ui.theme.RustedError
@@ -93,13 +94,14 @@ fun BuiltInEngineScreen(
     // ===== 地图状态 =====
     var vanillaMaps by remember { mutableStateOf<List<EngineMapEntry>>(emptyList()) }
     var projectMaps by remember { mutableStateOf<List<EngineMapEntry>>(emptyList()) }
+    // 地图选择只保存标签（平地测试场 / 四种纯地形 / 当前模组 TMX 地图）；纯地形由标签反查，避免双份状态不同步。
     var mapLabel by rememberSaveable { mutableStateOf(BuiltInTerrain.GRASS.label) }
-    // 内置纯地形（与原版/项目 TMX 地图并存）：默认可切换的纯地形测试场。
-    var terrain by rememberSaveable { mutableStateOf(BuiltInTerrain.GRASS) }
     var map by remember { mutableStateOf<EngineMap?>(null) }
     var mapBitmaps by remember { mutableStateOf<List<ImageBitmap?>>(emptyList()) }
     var mapLoadError by remember { mutableStateOf<String?>(null) }
     var mapMenuExpanded by remember { mutableStateOf(false) }
+    // 相机目标（来自 snapshot.cameraX/Y/Zoom，契约字段）；仅在出现新目标时覆盖视图，之后手势可继续覆盖。
+    var lastCameraKey by remember { mutableStateOf<String?>(null) }
 
     // ===== 交互模式：true = 点击画布放置敌方靶标；false = 设置移动目标 =====
     var enemyMode by rememberSaveable { mutableStateOf(false) }
@@ -112,13 +114,21 @@ fun BuiltInEngineScreen(
         playing = false
         try {
             val loaded = withContext(Dispatchers.IO) {
+                // 先确保中→英翻译引擎就绪：未就绪则中止加载，不把中文原文当英文做校验，避免全量误报未知键。
+                // 翻译只作用于内存解析文本，不改写磁盘文件；逐行映射以保留行号。
+                val engine = TranslationEngine.getInstance()
+                val engineReady = engine.awaitReady()
+                if (!engineReady) {
+                    throw IllegalStateException("翻译引擎未就绪：无法将中文节名/键名/值还原为标准英文，请重启后重试")
+                }
                 val vanillaInis = EngineVanillaAssets.readVanillaInis(context)
                 val vanillaPaths = EngineVanillaAssets.readAssetPaths(context)
                 val projIndex = EngineProjectLoader.load(
                     filePath, initialText, projectRoot,
                     vanillaInis = vanillaInis,
                     extraModRoots = emptyList(),
-                    vanillaAssetPaths = vanillaPaths
+                    vanillaAssetPaths = vanillaPaths,
+                    translator = { text -> engine.translateToEnglish(text) }
                 )
                 val allReports = BuiltInValidator.validateAll(projIndex)
                 val unitSpec = EngineUnitSpec.from(projIndex)
@@ -166,8 +176,7 @@ fun BuiltInEngineScreen(
 
             vanillaMaps = EngineMapAssets.listVanillaMaps(context)
             projectMaps = EngineMapAssets.listProjectMaps(loaded.root)
-            terrain = BuiltInTerrain.GRASS
-            mapLabel = terrain.label
+            mapLabel = BuiltInTerrain.GRASS.label
             map = null
             mapBitmaps = emptyList()
             mapLoadError = null
@@ -183,48 +192,52 @@ fun BuiltInEngineScreen(
     // ---------- 地图选择 / 装载（单一来源：按 mapLabel 解析 平地测试场 / 内置纯地形 / TMX 条目） ----------
     LaunchedEffect(mapLabel, simulator) {
         val sim = simulator ?: return@LaunchedEffect
-        // 1) 无地图平地测试场（渲染层画纯色网格兜底）。
-        if (mapLabel == "平地测试场") {
-            sim.setMap(null, "平地测试场")
-            map = null
-            mapBitmaps = emptyList()
-            mapLoadError = null
-            sim.reset(autoPatrol)
-            snapshot = sim.snapshot()
-            return@LaunchedEffect
+        when (val choice = resolveMapChoice(mapLabel)) {
+            // 1) 无地图平地测试场（渲染层画纯色网格兜底）。
+            is MapChoice.FlatTestField -> {
+                sim.setMap(null, "平地测试场")
+                map = null
+                mapBitmaps = emptyList()
+                mapLoadError = null
+                sim.reset(autoPatrol)
+                snapshot = sim.snapshot()
+            }
+            // 2) 内置四种纯地形（全草地/全沙漠/全荒土/全海洋），按 label 反查，不引用已删的原版 TMX 资源。
+            is MapChoice.BuiltIn -> {
+                val built = EngineMapAssets.buildMap(choice.terrain)
+                sim.setMap(built, choice.terrain.label)
+                map = built
+                mapBitmaps = emptyList()
+                mapLoadError = null
+                sim.reset(autoPatrol)
+                snapshot = sim.snapshot()
+            }
+            // 3) 当前模组 TMX 地图（原版打包地图已随 assets 删除，vanillaMaps 恒为空，此分支仅承接项目地图）。
+            is MapChoice.Tmx -> {
+                val entry = (vanillaMaps + projectMaps).firstOrNull { it.label == choice.label }
+                if (entry == null) {
+                    mapLoadError = "地图条目未找到：${choice.label}"
+                    return@LaunchedEffect
+                }
+                val result = withContext(Dispatchers.IO) {
+                    EngineMapAssets.load(context, resolvedRoot, entry)
+                }
+                if (result == null) {
+                    mapLoadError = "地图加载失败：${entry.label}"
+                    return@LaunchedEffect
+                }
+                sim.setMap(result.map, entry.label)
+                map = result.map
+                val cache = mutableMapOf<String, Bitmap?>()
+                mapBitmaps = result.map.tilesets.map { ts ->
+                    val bmp = EngineMapAssets.decodeTilesetBitmap(context, ts.imageSource, cache)
+                    bmp?.asImageBitmap()
+                }
+                mapLoadError = result.warnings.joinToString("；").ifBlank { null }
+                sim.reset(autoPatrol)
+                snapshot = sim.snapshot()
+            }
         }
-        // 2) 内置四种纯地形（全草地/全沙漠/全荒土/全海洋），按 label 匹配，不引用已删的原版 TMX 资源。
-        val builtIn = BuiltInTerrain.entries.firstOrNull { it.label == mapLabel }
-        if (builtIn != null) {
-            terrain = builtIn
-            val built = EngineMapAssets.buildMap(builtIn)
-            sim.setMap(built, builtIn.label)
-            map = built
-            mapBitmaps = emptyList()
-            mapLoadError = null
-            sim.reset(autoPatrol)
-            snapshot = sim.snapshot()
-            return@LaunchedEffect
-        }
-        // 3) 项目内 TMX 地图（原版打包地图已随 assets 删除，vanillaMaps 恒为空，此分支仅承接项目地图）。
-        val entry = (vanillaMaps + projectMaps).firstOrNull { it.label == mapLabel } ?: return@LaunchedEffect
-        val result = withContext(Dispatchers.IO) {
-            EngineMapAssets.load(context, resolvedRoot, entry)
-        }
-        if (result == null) {
-            mapLoadError = "地图加载失败：${entry.label}"
-            return@LaunchedEffect
-        }
-        sim.setMap(result.map, entry.label)
-        map = result.map
-        val cache = mutableMapOf<String, Bitmap?>()
-        mapBitmaps = result.map.tilesets.map { ts ->
-            val bmp = EngineMapAssets.decodeTilesetBitmap(context, ts.imageSource, cache)
-            bmp?.asImageBitmap()
-        }
-        mapLoadError = result.warnings.joinToString("；").ifBlank { null }
-        sim.reset(autoPatrol)
-        snapshot = sim.snapshot()
     }
 
     // ---------- 固定 60Hz 步进 + 倍速 ----------
@@ -256,6 +269,23 @@ fun BuiltInEngineScreen(
             zoom = 1f
             pan = Offset(-p.x * zoom, -p.y * zoom)
             viewInit = true
+        }
+    }
+
+    // ---------- 任务相机事件：相机目标出现时平移/缩放视图；不触碰选择/拖拽手势，之后手势仍可覆盖 ----------
+    LaunchedEffect(snapshot?.cameraX, snapshot?.cameraY, snapshot?.cameraZoom) {
+        val snap = snapshot ?: return@LaunchedEffect
+        val cam = cameraViewForTarget(
+            worldX = snap.cameraX,
+            worldY = snap.cameraY,
+            targetZoom = snap.cameraZoom,
+            currentZoom = zoom
+        ) ?: return@LaunchedEffect
+        val key = "${cam.targetZoom}|${cam.targetPanX}|${cam.targetPanY}"
+        if (key != lastCameraKey) {
+            lastCameraKey = key
+            zoom = cam.targetZoom
+            pan = Offset(cam.targetPanX, cam.targetPanY)
         }
     }
 
@@ -322,7 +352,6 @@ fun BuiltInEngineScreen(
                         HorizontalDivider()
                         EngineMapAssets.listBuiltInMaps().forEach { t ->
                             MapEntryItem(t.label, selected = mapLabel == t.label) {
-                                terrain = t
                                 mapLabel = t.label
                                 mapMenuExpanded = false
                             }
@@ -527,6 +556,39 @@ fun BuiltInEngineScreen(
                         )
                     }
                 }
+
+                // 任务播报 / 波次消息 / 胜负状态（播报来自 snapshot.announcements；胜负读模拟器强类型终态）
+                val announcements = snapshot?.announcements.orEmpty()
+                val hudLines = announcementDisplayLines(announcements, maxCount = 4)
+                val missionStatus = simulator?.currentMissionStatus()
+                val badgeLabel = missionBadgeLabel(missionStatus)
+                if (hudLines.isNotEmpty() || badgeLabel != null) {
+                    Column(
+                        Modifier.align(Alignment.TopCenter).padding(top = 8.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        badgeLabel?.let { label ->
+                            Surface(
+                                color = if (missionStatus == "VICTORY") Color(0xB31B7A3D) else Color(0xB3A32626),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Text(
+                                    label, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        hudLines.forEach { line ->
+                            Surface(color = Color(0xB3000000), shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    line, color = Color.White, fontSize = 9.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                    }
+                }
                 if (mapLoadError != null) {
                     Surface(
                         color = Color(0xB3000000), shape = RoundedCornerShape(6.dp),
@@ -545,6 +607,13 @@ fun BuiltInEngineScreen(
                     Surface(color = Color(0xB3000000), shape = RoundedCornerShape(6.dp)) {
                         Text(
                             "x=${"%.2f".format(zoom)}",
+                            color = Color.White, fontSize = 9.sp,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                        )
+                    }
+                    Surface(color = Color(0xB3000000), shape = RoundedCornerShape(6.dp)) {
+                        Text(
+                            cameraStatusText(snapshot?.cameraX, snapshot?.cameraY, snapshot?.cameraZoom),
                             color = Color.White, fontSize = 9.sp,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                         )
@@ -583,9 +652,9 @@ fun BuiltInEngineScreen(
             when (bottomTab) {
                 1 -> ValidationPanel(reports = reports, onJumpToEditor = onJumpToEditor)
                 2 -> ConfigPanel(spec = spec, registry = registry, imageSourceInfo = imageSourceInfo, resolvedRoot = resolvedRoot, originSummary = originSummary)
-                3 -> StatusPanel(snapshot = snapshot, spec = spec)
+                3 -> StatusPanel(snapshot = snapshot, spec = spec, missionStatus = simulator?.currentMissionStatus())
                 4 -> MapPanel(map = map)
-                else -> LogPanel(snapshot = snapshot)
+                else -> LogPanel(snapshot = snapshot, missionStatus = simulator?.currentMissionStatus())
             }
         }
     }
@@ -632,4 +701,85 @@ private fun SmallRoundButton(text: String, onClick: () -> Unit) {
             Text(text, color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
         }
     }
+}
+
+// ============================================================================
+// 纯 JVM 助手（不依赖 Compose / Android Context，可在单元测试中直接调用）
+// ============================================================================
+
+/** 地图选择分类：平地测试场 / 内置纯地形 / 外部 TMX 地图。 */
+internal sealed interface MapChoice {
+    data object FlatTestField : MapChoice
+    data class BuiltIn(val terrain: BuiltInTerrain) : MapChoice
+    data class Tmx(val label: String) : MapChoice
+}
+
+/** 纯地形选项（展示顺序 = BuiltInTerrain.entries，与原版/项目 TMX 地图并存）。 */
+internal fun builtInTerrainOptions(): List<BuiltInTerrain> = BuiltInTerrain.entries.toList()
+
+/** 按 label 反查内置纯地形；非内置地形返回 null。 */
+internal fun terrainForLabel(label: String?): BuiltInTerrain? =
+    BuiltInTerrain.entries.firstOrNull { it.label == label }
+
+/** 解析地图选择标签（单一来源：平地测试场 / 内置纯地形 / TMX 条目）。 */
+internal fun resolveMapChoice(label: String?): MapChoice {
+    val l = label ?: return MapChoice.FlatTestField
+    return when {
+        l == "平地测试场" -> MapChoice.FlatTestField
+        else -> terrainForLabel(l)?.let { MapChoice.BuiltIn(it) } ?: MapChoice.Tmx(l)
+    }
+}
+
+/** 相机目标 → 视图变换结果（渲染层：屏幕 = 中心 + 世界坐标 × 缩放；居中目标点即 pan = -world×zoom）。 */
+internal data class CameraView(
+    val targetZoom: Float,
+    val targetPanX: Float,
+    val targetPanY: Float,
+)
+
+/**
+ * 计算任务相机事件应落到的视图缩放/偏移；目标点缺失返回 null（保持跟随单位）。
+ * 缩放到与现有手势一致的 [0.25f, 4f] 区间。
+ */
+internal fun cameraViewForTarget(
+    worldX: Float?,
+    worldY: Float?,
+    targetZoom: Int?,
+    currentZoom: Float,
+): CameraView? {
+    if (worldX == null || worldY == null) return null
+    val zoom = targetZoom?.toFloat()?.coerceIn(0.25f, 4f)
+        ?: currentZoom.coerceIn(0.25f, 4f)
+    return CameraView(targetZoom = zoom, targetPanX = -worldX * zoom, targetPanY = -worldY * zoom)
+}
+
+/** 相机状态展示文本；无任务相机目标时跟随单位。 */
+internal fun cameraStatusText(x: Float?, y: Float?, zoom: Int?): String = when {
+    x != null && y != null -> "相机=(${"%.1f".format(x)}, ${"%.1f".format(y)})" +
+        (zoom?.let { " 缩放=$it" } ?: "")
+    else -> "相机=跟随单位"
+}
+
+/**
+ * 播报展示行：最新在前，最多 [maxCount] 条，tick 换算秒前缀。
+ * 对齐模拟器 60 tick/秒（EngineSimulator.TICKS_PER_SECOND）。
+ */
+internal fun announcementDisplayLines(
+    announcements: List<SimAnnouncement>,
+    maxCount: Int = 6,
+): List<String> {
+    if (maxCount <= 0) return emptyList()
+    return announcements.asReversed().take(maxCount).map { a ->
+        "[${"%.2f".format(a.tick / 60.0)}s] ${a.text}"
+    }
+}
+
+/**
+ * 模拟器强类型任务终态（RUNNING / VICTORY / DEFEAT，见 EngineSimulator.currentMissionStatus）
+ * → 徽标文案；进行中/空值返回 null。不按播报文本关键词猜测。
+ */
+internal fun missionBadgeLabel(status: String?): String? = when (status) {
+    "VICTORY" -> "胜利"
+    "DEFEAT" -> "失败"
+    else -> null
 }

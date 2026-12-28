@@ -327,6 +327,12 @@ data class SimTurretRender(
     val limitingMinRange: Float = -1f,
     /** idleSpin 累计漂移角（deg；CustomUnit.java:4197-4203），随 tick 累加。 */
     val idleSpinAngle: Float = 0f,
+    /** 预热/充能进度（0..warmup；TurretConfig.java:195,384-386）。 */
+    val warmupProgress: Float = 0f,
+    /** attachedTo 解析到的父炮塔下标（-1 = 无；TurretConfig.java:413-423）。 */
+    val parentTurretIndex: Int = -1,
+    /** linkDelayWithTurret 解析到的链接炮塔下标（-1 = 无；TurretConfig.java:369-376）。 */
+    val linkedTurretIndex: Int = -1,
     val teamColorsOnTurret: Boolean = false
 )
 
@@ -366,7 +372,15 @@ data class SimUnitRender(
     val teamColorsOnTurret: Boolean = false,
     val teamColorsUseHue: Boolean = false,
     /** 当前动画 scale 关键帧插值（scaleStart→scaleEnd，AnimationConfig.java:131-132）。 */
-    val animScale: Float = 1f
+    val animScale: Float = 1f,
+    /** 当前动画进入混合权重（blendIn 配置；-1 视为未设置→0，AnimationConfig.java:128）。 */
+    val blendInWeight: Float = 0f,
+    /** 当前动画退出混合权重（blendOut 配置；-1 视为未设置→0，AnimationConfig.java:129）。 */
+    val blendOutWeight: Float = 0f,
+    /** 当前动画 onActions 关联的动作名（AnimationConfig.java:104-119）。 */
+    val activeActions: List<String> = emptyList(),
+    /** 运行状态标签：idle / created / moving / attack / underConstruction / queuedUnits / repair / reclaim。 */
+    val runtimeState: String = "idle"
 )
 
 data class SimProjectileRender(
@@ -514,6 +528,18 @@ data class SimTriggerInfo(
     val status: String
 )
 
+/** 任务播报条目（MissionEvent.Message / Briefing / ObjectiveStateChange / Victory / Defeat 归一化）。
+ * 契约最小字段：tick、text；其余为 additive 诊断字段并带默认值。 */
+data class SimAnnouncement(
+    val tick: Long,
+    val text: String,
+    val id: Int = 0,
+    /** message / briefing / objective / victory / defeat / triggerError。 */
+    val kind: String = "message",
+    val textColor: Int? = null,
+    val delayPerCharMs: Int? = null
+)
+
 data class SimSnapshot(
     val tick: Long,
     val units: List<SimUnitRender>,
@@ -540,7 +566,15 @@ data class SimSnapshot(
     val spawnedUnits: List<SimUnitRender> = emptyList(),
     val queueItems: List<SimQueueRender> = emptyList(),
     val transport: List<String> = emptyList(),
-    val convertedType: String? = null
+    val convertedType: String? = null,
+    /** 任务播报（Message/Briefing/Objective/Victory/Defeat/TriggerError）。 */
+    val announcements: List<SimAnnouncement> = emptyList(),
+    /** 相机中心 X（世界坐标；未被相机移动事件驱动时为 null，沿用 UI 默认）。 */
+    val cameraX: Float? = null,
+    /** 相机中心 Y（世界坐标；未被相机移动事件驱动时为 null，沿用 UI 默认）。 */
+    val cameraY: Float? = null,
+    /** 相机缩放倍率（null = 未设置，沿用 UI 默认）。 */
+    val cameraZoom: Int? = null
 )
 
 // ===========================================================================
@@ -559,13 +593,14 @@ class EngineSimulator(
         const val TICKS_PER_SECOND = 60
         const val ARRIVE_RADIUS = 4f
         private const val MAX_LOGS = 260
-        private const val WRECK_LIFE_TICKS = 1800
         private const val MAX_WRECKS = 70
         private const val DEFAULT_QUEUE_TICKS = 1
         private const val MAX_FLAME_TICKS = 8
         private const val MAX_LIGHT_TICKS = 40
         private const val MAX_DUST_TICKS = 12
         private const val DEFAULT_DUST_RATE = 11f
+        /** 特效 spawnChance 判定随机种子（固定种子保证可复现；重置时不换种子）。 */
+        private const val SPAWN_RANDOM_SEED = 20261228L
     }
 
     var map: EngineMap? = null
@@ -612,6 +647,20 @@ class EngineSimulator(
     private val recoilTicks = FloatArray(weaponParams.turrets.size) { -1f }
     private val turretIdleSpin = FloatArray(weaponParams.turrets.size)
 
+    private lateinit var turretParentIndex: IntArray
+    private lateinit var turretLinkedIndex: IntArray
+
+    init {
+        val n = spec.turrets.size
+        turretParentIndex = IntArray(n) { -1 }
+        turretLinkedIndex = IntArray(n) { -1 }
+        for (i in 0 until n) {
+            val cfg = spec.turrets[i]
+            turretParentIndex[i] = resolveTurretRef(cfg.attachedToSection, cfg.attachedTo)
+            turretLinkedIndex[i] = resolveTurretRef(cfg.linkedTurretSection, cfg.linkDelayWithTurret ?: cfg.linkedTurretRef)
+        }
+    }
+
     private val primaryMove = MovementState(x = 0f, y = 0f, headingDeg = 0f)
     private var primaryTeam = TEAM_PLAYER
     private var primaryAlive = true
@@ -646,6 +695,8 @@ class EngineSimulator(
     private var cachedDisplayFrame = 0
     /** created 动画已播放 tick 数（出生动画只播一遍，CustomUnit.java:1968-1971）。 */
     private var primaryCreatedAnimTicks = 0
+    /** setAnimation / playAnimation 动作显式指定的动作键（AnimationAction.play：覆盖状态机推导直到重置）。 */
+    private var primaryForcedAction: String? = null
     /** 当前动画 scale 关键帧插值结果（写入快照 animScale）。 */
     private var primaryAnimScale = 1f
     /** 投射物拖尾生成计数器：投射物 id -> 距下次生成拖尾效果剩余 tick。 */
@@ -670,6 +721,28 @@ class EngineSimulator(
     private val runtimeTags = mutableListOf<String>()
     private var convertedType: String? = null
     private var nextSpawnId = 1
+
+    // ---- v4 任务运行时（EngineMission + 事件消费） ----
+    private var mission: EngineMission? = null
+    private var missionWorld: MissionWorld? = null
+    private val announcements = mutableListOf<SimAnnouncement>()
+    private var nextAnnouncementId = 1
+    private var cameraX: Float? = null
+    private var cameraY: Float? = null
+    private var cameraZoom: Int? = null
+    /** 任务终态（RUNNING/VICTORY/DEFEAT；未接任务时为 RUNNING）。 */
+    private var missionStatus: String = "RUNNING"
+
+    // ---- v4 动画运行时状态（建造/修理/回收/队列） ----
+    private var primaryBuilding = false
+    private var primaryRepairing = false
+    private var primaryReclaiming = false
+    private var primaryActiveActions: List<String> = emptyList()
+    private var primaryBlendIn = 0f
+    private var primaryBlendOut = 0f
+
+    // ---- v4 确定性随机（特效 spawnChance 判定，固定种子可复现） ----
+    private var effectRandom = java.util.Random(SPAWN_RANDOM_SEED)
 
     /** 单位类型解析钩子（UI/总控接线）：按单位类型名返回 spec；未注入时次级单位以当前 spec 占位。 */
     var unitSpecResolver: ((String) -> EngineUnitSpec?)? = null
@@ -745,7 +818,9 @@ class EngineSimulator(
         val x: Float,
         val y: Float,
         val headingDeg: Float,
-        var ageTicks: Int
+        var ageTicks: Int,
+        /** 是否已被回收完成（回收后移除；不依赖年龄到期淘汰）。 */
+        var reclaimed: Boolean = false
     )
 
     // ------------------------------------------------------------------
@@ -797,6 +872,96 @@ class EngineSimulator(
             if (unsupportedOnce.add(reason)) log("逻辑条件/动作未支持：$reason")
         }
     }
+
+    /**
+     * 任务世界回调：把 EngineMission 的查询/动作映射到模拟器实体（对齐 MissionWorld 接口）。
+     * 单单位场景内次级单位/靶标/挂载/运输槽为占位实体；接口未覆盖的实体动作在回报中列为接线点。
+     */
+    private inner class MissionWorldImpl : MissionWorld {
+
+    private fun toMissionUnit(u: SimSpawnedUnit): MissionUnit = MissionUnit(
+        id = "unit_${u.id}", type = u.typeName, team = u.team, x = u.x, y = u.y,
+        alive = u.alive, tags = u.tags.toSet(), queueCount = 0, transportingCount = 0
+    )
+
+    override fun units(): List<MissionUnit> {
+        val out = mutableListOf<MissionUnit>()
+        out.add(MissionUnit(
+            id = "unit_0", type = spec.title, team = primaryTeam, x = primaryMove.x, y = primaryMove.y,
+            alive = primaryAlive, isOrderable = true, tags = spec.tags.toSet(),
+            canAttack = spec.canAttack, canAttackAir = spec.canAttackFlyingUnits,
+        queueCount = queueItems.size, transportingCount = transportSlots.size,
+            isIdle = !currentPath.isNotEmpty()
+        ))
+        if (!dummyState.dead) {
+            out.add(MissionUnit(
+                id = "unit_1", type = "dummy", team = TEAM_ENEMY, x = dummyX, y = dummyY,
+                alive = true, isOrderable = false, tags = setOf("dummy")
+            ))
+        }
+        out.addAll(spawnedUnits.map(::toMissionUnit))
+        return out
+    }
+
+    override fun spawnUnit(type: String, team: Int, x: Float, y: Float, entry: SpawnEntry) {
+        val unit = SimSpawnedUnit(
+            nextSpawnId++, type, team, x, y, 0f, 100f, 100f, alive = true, tags = listOf(type)
+        )
+        spawnedUnits.add(unit)
+    }
+
+    override fun removeUnit(unit: MissionUnit) {
+        if (unit.id == "unit_1") { dummyState.dead = true; return }
+        val idx = spawnedUnits.indexOfFirst { "unit_${it.id}" == unit.id }
+        if (idx >= 0) spawnedUnits.removeAt(idx)
+    }
+
+    override fun setUnitTeam(unit: MissionUnit, team: Int) {
+        if (unit.id == "unit_0") { primaryTeam = team; return }
+        val idx = spawnedUnits.indexOfFirst { "unit_${it.id}" == unit.id }
+        if (idx >= 0) spawnedUnits[idx].team = team
+    }
+
+    override fun setUnitActive(unit: MissionUnit, active: Boolean) {
+        // 单单位场景无独立激活标记；记录为占位（接线点见回报）。
+    }
+
+    override fun setUnitAiControlled(unit: MissionUnit, ai: Boolean) = Unit
+
+    override fun setUnitRotationSpeed(unit: MissionUnit, speed: Float) = Unit
+
+    override fun startFalling(unit: MissionUnit) = Unit
+
+    override fun addCredits(team: Int, amount: Int) {
+        val cur = resources["credits"]?.toIntOrNull() ?: 0
+        resources["credits"] = (cur + amount).toString()
+    }
+
+    override fun setCredits(team: Int, amount: Int) { resources["credits"] = amount.toString() }
+
+    override fun orderMove(unit: MissionUnit, x: Float, y: Float) {
+        // 任务移动指令：次级单位寻路未接线（接线点见回报）；主单位已由巡逻/目标链路驱动。
+    }
+
+    override fun unload(unit: MissionUnit) = Unit
+
+    override fun addTeamTag(team: Int, tag: String) { runtimeTags.add(tag) }
+
+    override fun removeTeamTag(team: Int, tag: String) { runtimeTags.remove(tag) }
+
+    override fun teamHasTag(team: Int, tag: String): Boolean = runtimeTags.contains(tag)
+
+    override fun showMessage(text: String) = addAnnouncement("message", text)
+
+    override fun showBriefing(title: String, text: String) =
+        addAnnouncement("briefing", listOfNotNull(title, text).joinToString("\n"))
+
+    override fun centerCamera(x: Float, y: Float, zoom: Int?) {
+        cameraX = x; cameraY = y; cameraZoom = zoom
+    }
+
+    override fun playerTeamId(): Int = TEAM_PLAYER
+}
 
     private val unsupportedOnce = mutableSetOf<String>()
 
@@ -900,7 +1065,11 @@ class EngineSimulator(
                 interceptTags = t.interceptTags,
                 interceptUnderDistance = t.interceptUnderDistance,
                 interceptOverHeight = t.interceptOverHeight,
-                interceptTargetingGroundUnderDistance = t.interceptTargetingGroundUnderDistance
+                interceptTargetingGroundUnderDistance = t.interceptTargetingGroundUnderDistance,
+                warmup = t.warmupTicks,
+                warmupNoReset = t.warmupNoReset ?: false,
+                warmupCallDownRate = t.warmupCallDownRate ?: 4f,
+                warmupShootDelayTransfer = t.warmupShootDelayTransfer ?: 0f
             )
         }
         val hasWeapon = turrets.any { it.canShoot && spec.projectiles.isNotEmpty() && projMap.containsKey(it.projectileIndex) }
@@ -928,7 +1097,15 @@ class EngineSimulator(
     fun setMap(newMap: EngineMap?, label: String = "平地测试场") {
         map = newMap
         mapLabel = if (newMap == null) "平地测试场" else label
-        log(if (newMap == null) "使用平地测试场（无地图）" else "加载地图：$label（${newMap.widthTiles}×${newMap.heightTiles} 地块）")
+        if (newMap != null) {
+            mission = EngineMission(newMap)
+            missionWorld = MissionWorldImpl()
+            log("加载地图：$label（${newMap.widthTiles}×${newMap.heightTiles} 地块；任务状态机已接线）")
+        } else {
+            mission = null
+            missionWorld = null
+            log("使用平地测试场（无地图）")
+        }
     }
 
     fun reset(autoPatrolOn: Boolean = true) {
@@ -950,6 +1127,21 @@ class EngineSimulator(
         queueItems.clear()
         runtimeTags.clear()
         convertedType = null
+        announcements.clear()
+        nextAnnouncementId = 1
+        cameraX = null
+        cameraY = null
+        cameraZoom = null
+        missionStatus = "RUNNING"
+        primaryBuilding = false
+        primaryRepairing = false
+        primaryReclaiming = false
+        primaryActiveActions = emptyList()
+        primaryBlendIn = 0f
+        primaryBlendOut = 0f
+        effectRandom = java.util.Random(SPAWN_RANDOM_SEED)
+        // 任务状态机随当前地图重建（EngineMission 内部持有 elapsedMs/激活周期，不能跨 reset 复用）
+        map?.let { mission = EngineMission(it); missionWorld = MissionWorldImpl() }
         primaryMemory.clear()
         dummyMemory.clear()
         primaryRunner.logs.clear()
@@ -971,6 +1163,7 @@ class EngineSimulator(
         primaryState.shield = spec.maxShield
         primaryAlive = true
         primaryAction = "idle"
+        primaryForcedAction = null
         primaryAnimTime = 0f
         primaryPingPongDir = 1f
         primaryCreatedAnimTicks = 0
@@ -1007,6 +1200,8 @@ class EngineSimulator(
         // completeAndActive：建成可攻击后触发一次（CustomUnit 完成事件）
         dispatchEvent(primaryRunner, LogicEvent(eventName = "completeandactive", unitId = "unit_0", unitName = spec.title), 0)
         completeAndActiveFired = true
+        // created 事件可能入队生成条目（queuedUnits），重算一次动画使初始快照反映队列状态机。
+        computeAnimationFrame(true, false, false)
 
         if (autoPatrol) startPatrol()
     }
@@ -1119,6 +1314,25 @@ class EngineSimulator(
         applyDamageTo("unit_0", amount, null)
     }
 
+    /** 测试/调试注入：建造中（underConstruction）运行状态。 */
+    fun setBuilding(b: Boolean) { primaryBuilding = b }
+
+    /** 测试/调试注入：修理中（repair）运行状态。 */
+    fun setRepairing(b: Boolean) { primaryRepairing = b }
+
+    /** 测试/调试注入：回收中（reclaim）运行状态。 */
+    fun setReclaiming(b: Boolean) { primaryReclaiming = b }
+
+    /** 测试/调试注入：回收指定残骸（回收完成后移除；对齐原版残骸被回收后销毁规则）。 */
+    fun reclaimWreck(wreckId: Int): Boolean {
+        val w = wrecks.firstOrNull { it.id == wreckId } ?: return false
+        w.reclaimed = true
+        return true
+    }
+
+    /** 当前任务终态（RUNNING / VICTORY / DEFEAT；未接任务为 RUNNING）。 */
+    fun currentMissionStatus(): String = missionStatus
+
     // ------------------------------------------------------------------
     // 步进
     // ------------------------------------------------------------------
@@ -1145,8 +1359,75 @@ class EngineSimulator(
         stepEffects()
         stepQueue()
         stepWrecks()
+        stepMission()
         return snapshot()
     }
+
+    /** 推进任务状态机并消费本 tick 事件（生成/移除/相机/消息/简报/胜负/触发器错误）。 */
+    private fun stepMission() {
+        val mission = mission ?: return
+        val world = missionWorld ?: return
+        try {
+            mission.tick(world, 16L)
+            consumeMissionEvents(mission.drainEvents())
+        } catch (t: Throwable) {
+            if (unsupportedOnce.add("mission-ex:${t.javaClass.simpleName}")) {
+                log("任务状态机异常：${t.javaClass.simpleName}: ${t.message}")
+            }
+        }
+    }
+
+    private fun consumeMissionEvents(events: List<MissionEvent>) {
+        for (e in events) {
+            when (e) {
+                is MissionEvent.TriggerActivated -> log("触发器激活：${e.name}（${e.type}，第 ${e.activationCount} 次）")
+                is MissionEvent.UnitSpawned -> log("任务生成单位：${e.type}（队 ${e.team}，${"%.0f".format(e.x)}, ${"%.0f".format(e.y)}）")
+                is MissionEvent.UnitRemoved -> log("任务移除单位（队 ${e.team}，${"%.0f".format(e.x)}, ${"%.0f".format(e.y)}）")
+                is MissionEvent.UnitTeamChanged -> log("单位改队：${e.unitId} → 队 ${e.newTeam}")
+                is MissionEvent.CreditsChanged -> {
+                    if (e.absolute != null) resources["credits"] = e.absolute.toString()
+                    else {
+                        val cur = resources["credits"]?.toIntOrNull() ?: 0
+                        resources["credits"] = (cur + e.delta).toString()
+                    }
+                }
+                is MissionEvent.CameraMove -> {
+                    cameraX = e.x
+                    cameraY = e.y
+                    cameraZoom = e.zoom
+                }
+                is MissionEvent.Message -> addAnnouncement("message", e.text, e.textColor, e.delayPerCharMs)
+                is MissionEvent.Briefing -> addAnnouncement("briefing", listOfNotNull(e.title, e.text).joinToString("\n"))
+                is MissionEvent.ObjectiveStateChange ->
+                    addAnnouncement("objective", "${if (e.completed) "[完成] " else ""}${e.text}")
+                is MissionEvent.MissionVictory -> {
+                    missionStatus = "VICTORY"
+                    addAnnouncement("victory", "胜利：${e.reason}")
+                }
+                is MissionEvent.MissionDefeat -> {
+                    missionStatus = "DEFEAT"
+                    addAnnouncement("defeat", "失败：${e.reason}")
+                }
+                is MissionEvent.MoveOrder -> log("任务移动指令：队 ${e.team} → (${"%.0f".format(e.targetX)}, ${"%.0f".format(e.targetY)})，单位 ${e.unitCount}")
+                is MissionEvent.UnitFlagChanged -> log("单位标记变更：${e.unitId} ${e.flag}=${e.value}")
+                is MissionEvent.TeamTagsChanged -> {
+                    runtimeTags.addAll(e.added)
+                    runtimeTags.removeAll(e.removed)
+                }
+                is MissionEvent.TriggerError -> {
+            log("触发器错误：${e.triggerId}: ${e.message}")
+                    addAnnouncement("triggerError", "${e.triggerId}: ${e.message}")
+                }
+                else -> log("未处理任务事件：${e.javaClass.simpleName}")
+            }
+        }
+    }
+
+    private fun addAnnouncement(kind: String, text: String, textColor: Int? = null, delayPerCharMs: Int? = null) {
+        if (text.isBlank()) return
+        announcements.add(SimAnnouncement(tick, text, nextAnnouncementId++, kind, textColor, delayPerCharMs))
+    }
+
 
     private fun stepMovement() {
         if (!primaryAlive) {
@@ -1167,18 +1448,32 @@ class EngineSimulator(
         if (movementModel.isArrived(primaryMove, wp.x, wp.y, ARRIVE_RADIUS)) {
             onWaypointReached(isLast)
         }
-        // 软碰撞：与敌方单位重叠时按原版公式推开（MovementModel.resolveSoftCollision）
-        if (!dummyState.dead) {
-            val overlap = hypot(primaryMove.x - dummyX, primaryMove.y - dummyY)
-            val minDist = (spec.displayRadius + spec.displayRadius) * 0.5f
-            if (overlap < minDist) {
-                val dummyState = MovementState(dummyX, dummyY, dummyHeading)
-                MovementModel.resolveSoftCollision(primaryMove, dummyState, movementParams, movementParams, 1f)
-                dummyX = dummyState.x
-                dummyY = dummyState.y
-            }
-        }
+        // 软碰撞：主单位 + 靶标 + 存活次级单位共同参与原版软碰撞流程（MovementModel.resolveSoftCollisions）
+        stepSoftCollision()
         spawnDustIfNeeded()
+    }
+
+    /**
+     * 原版软碰撞：主单位 / 靶标 / 存活次级单位（含运输/挂载占位实体）进入统一配对推开流程。
+     * 次级单位复用主单位 MovementParams（半径/质量按占位近似；细粒度参数接线点见回报）。
+     */
+    private fun stepSoftCollision() {
+        val entries = mutableListOf<SoftCollisionUnit>()
+        entries.add(SoftCollisionUnit(primaryMove, movementParams, sameTeam = true))
+        val dummyLocal = if (!dummyState.dead) MovementState(dummyX, dummyY, dummyHeading) else null
+        dummyLocal?.let { entries.add(SoftCollisionUnit(it, movementParams, sameTeam = false, isTargetPair = true)) }
+        val spawnedStates = mutableListOf<Pair<SimSpawnedUnit, MovementState>>()
+        for (u in spawnedUnits) {
+            if (!u.alive) continue
+            val st = MovementState(u.x, u.y, u.headingDeg)
+            spawnedStates.add(u to st)
+            entries.add(SoftCollisionUnit(st, movementParams, sameTeam = u.team == primaryTeam))
+        }
+        MovementModel.resolveSoftCollisions(entries, 1f)
+        dummyLocal?.let { dummyX = it.x; dummyY = it.y; dummyHeading = it.headingDeg }
+        for ((u, st) in spawnedStates) {
+            u.x = st.x; u.y = st.y; u.headingDeg = st.headingDeg
+        }
     }
 
     private fun onWaypointReached(isLast: Boolean) {
@@ -1260,12 +1555,20 @@ class EngineSimulator(
             val st = turretStates[i]
             val targetX = if (target != null && t.canShoot) target.x else null
             val targetY = if (target != null && t.canShoot) target.y else null
-            stepTurret(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, targetX, targetY, 1f)
+            // 从属/链接炮塔：先镜像父炮塔朝向/冷却，再走自身瞄准（TurretConfig.java:369-423）
+            applyTurretLink(i, st)
+    stepTurret(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, targetX, targetY, 1f)
+            // 预热/充能推进（OrderableUnit.advanceMovementLevelTowardTarget:3288-3336；TurretConfig.java:195-205）
+            weaponSystem.stepWarmup(st, t, engaged = target != null, dt = 1f)
             advanceRecoil(i)
             val idleSpin = spec.turrets.getOrNull(i)?.idleSpin ?: 0f
             if (target == null && idleSpin != 0f) {
-                turretIdleSpin[i] = normalizeAngle(turretIdleSpin[i] + idleSpin / 60f)
+                // idleSpin 连续自转，优先级高于 idleDir 静止角（CustomUnit.java:4197-4203）。
+                st.angleDeg = normalizeAngle(st.angleDeg + idleSpin / 60f)
+                turretIdleSpin[i] = st.angleDeg
             }
+            spawnChargeEffect(i, t, st)
+    stepInterceptor(i, t)
 
             if (target == null || !weaponSystem.canFire(st, t)) continue
             if (!weaponParams.projectiles.containsKey(t.projectileIndex)) continue
@@ -1287,6 +1590,33 @@ class EngineSimulator(
             spawnMuzzleEffects(t, st.angleDeg, p)
             log("开火：炮塔 #${t.index} → 目标 ${target.id}，投射物 idx=${p.params.index}，冷却 ${st.cooldownTicks.toInt()} tick")
         }
+    }
+
+    /** 从属（attachedTo）/ 链接（linkDelayWithTurret）炮塔镜像父炮塔朝向与冷却。 */
+    private fun applyTurretLink(i: Int, st: TurretState) {
+        val parentIdx = turretParentIndex[i].takeIf { it >= 0 } ?: turretLinkedIndex[i].takeIf { it >= 0 }
+        val parent = parentIdx?.let { turretStates.getOrNull(it) } ?: return
+        st.angleDeg = normalizeAngle(parent.angleDeg)
+        st.cooldownTicks = parent.cooldownTicks
+    }
+
+    /** 充能特效：充能进行中（0 < warmupProgress < warmup）按 chargeEffectImage 生成（TurretConfig.java:178,594-596）。 */
+    private fun spawnChargeEffect(i: Int, t: TurretParams, st: TurretState) {
+        val cfg = spec.turrets.getOrNull(i) ?: return
+        val ref = cfg.chargeEffectImage ?: return
+        if (t.warmup <= 0f || st.warmupProgress <= 0f || st.warmupProgress >= t.warmup) return
+        val (wx, wy) = turretWorldPos(primaryMove.x, primaryMove.y, primaryMove.headingDeg, t.x, t.y)
+        effects.add(
+            SimEffect(nextEffectId++, "charge", wx, wy, st.angleDeg, 0, MAX_LIGHT_TICKS, ref, null, 1f, image = ref)
+        )
+    }
+
+    /** 反导拦截索敌：选中来袭投射物即标记拦截（ProjectileInterceptorHook:39-69；来袭投射物来源见回报）。 */
+    private fun stepInterceptor(i: Int, t: TurretParams) {
+        if (t.interceptTags == null) return
+        val incoming = weaponSystem.findInterceptTarget(primaryMove.x, primaryMove.y, primaryTeam, t, projectiles) ?: return
+        weaponSystem.markIntercepted(incoming)
+        log("炮塔 #${t.index} 拦截投射物 #${incoming.id}")
     }
 
     private fun stepProjectiles() {
@@ -1428,12 +1758,17 @@ class EngineSimulator(
     }
 
     /** 残骸寿命与回收：超 30s 清理；残骸超 70 具时先回收最老的（GameLogic 残骸回收口径，摘要 §2.7）。 */
+    /**
+     * 残骸生命周期（对齐 CustomUnit.java / 原版残骸规则）：
+     * - 残骸不按年龄到期自动回收；仅在「被回收完成」或「数量超过 70 淘汰最旧」时移除；
+     * - 数量 > MAX_WRECKS 时按年龄淘汰最旧一批（先超先汰）。
+     */
     private fun stepWrecks() {
         val it = wrecks.iterator()
         while (it.hasNext()) {
             val w = it.next()
             w.ageTicks++
-            if (w.ageTicks >= WRECK_LIFE_TICKS) it.remove()
+            if (w.reclaimed) it.remove()
         }
         if (wrecks.size > MAX_WRECKS) {
             val old = wrecks.sortedBy { it.ageTicks }.take(wrecks.size - MAX_WRECKS)
@@ -1475,6 +1810,17 @@ class EngineSimulator(
             else -> null
         }
         return builtin?.let { EngineEffectCfg(name = name, builtin = it) }
+    }
+
+    /**
+     * 特效 spawnChance 判定（EffectTemplate.spawnChance）：固定种子 RNG，确定性可复现。
+     * chance ≥1 必生成；≤0 必不生成；中间值按 nextFloat() < chance。
+     */
+    private fun rollSpawnChance(cfg: EngineEffectCfg?): Boolean {
+        val chance = cfg?.spawnChance ?: 1f
+        if (chance >= 1f) return true
+        if (chance <= 0f) return false
+        return effectRandom.nextFloat() < chance
     }
 
     /** 入队生成条目（触发 queueItemAdded；到期由 stepQueue 生成实体并触发 queueItemFinished）。 */
@@ -1536,7 +1882,7 @@ class EngineSimulator(
         val mx = baseX + c * barrel - s * t.barrelX
         val my = baseY + s * barrel + c * t.barrelX
         val flameCfg = resolveEffectCfg(t.shootFlame)
-        if (!t.shootFlame.isNullOrBlank()) {
+        if (!t.shootFlame.isNullOrBlank() && rollSpawnChance(flameCfg)) {
             effects.add(
                 SimEffect(
                     nextEffectId++, "flame", mx, my, angleDeg, 0,
@@ -1580,6 +1926,7 @@ class EngineSimulator(
         // 倒车时优先使用 movementEffectReverse 引用（Parser:1618-1624）。
         val dustRef = if (reversing && !g.movementEffectReverse.isNullOrBlank()) g.movementEffectReverse else g.movementEffect
         val dustCfg = resolveEffectCfg(dustRef ?: "dust")
+        if (!rollSpawnChance(dustCfg)) return
         effects.add(
             SimEffect(
                 nextEffectId++, "dust", dx, dy, rear, 0,
@@ -1606,6 +1953,7 @@ class EngineSimulator(
         }
         trailCounters[p.id] = 0f
         val cfg = resolveEffectCfg(ref)
+        if (!rollSpawnChance(cfg)) return
         effects.add(
             SimEffect(
                 nextEffectId++, "trail", p.x, p.y, p.rotationDeg, 0,
@@ -1663,23 +2011,34 @@ class EngineSimulator(
     // 动画帧（AnimationConfig / CustomUnitAnimationController 简化实现）
     // ------------------------------------------------------------------
 
-    private fun computeAnimationFrame(alive: Boolean, moving: Boolean, attacking: Boolean): Int {
+    /** 按源码优先级选出当前动画动作键（CustomUnit.java:1968-1971 / CustomUnitAnimationController）。 */
+    private fun pickAnimationAction(alive: Boolean, moving: Boolean, attacking: Boolean): String {
         val g = spec.graphics
-        val createdCfg = g.animations["created"]?.takeIf { it.hasFrameAnimation }
-        val attackCfg = g.animations["attack"]?.takeIf { it.hasFrameAnimation }
-        // 状态切换（CustomUnit.java:1968-1971）：attack 强制循环 > moving > idle；
-        // created 出生动画只播一遍（maxTime 后回退 moving/idle）。
-        val action = when {
+        val has = { key: String -> g.animations[key]?.hasFrameAnimation == true }
+        return when {
             !alive -> "created"
-            attacking && attackCfg != null -> "attack"
-            createdCfg != null && primaryCreatedAnimTicks < createdCfg.maxTime -> "created"
+            primaryForcedAction != null -> primaryForcedAction!!
+            primaryBuilding && has("underConstruction") -> "underConstruction"
+            primaryRepairing && has("repair") -> "repair"
+            primaryReclaiming && has("reclaim") -> "reclaim"
+            queueItems.isNotEmpty() && has("queuedUnits") -> "queuedUnits"
+            attacking && has("attack") -> "attack"
+            g.animations["created"]?.let { it.hasFrameAnimation && primaryCreatedAnimTicks < it.maxTime } == true -> "created"
             moving && g.hasMoveAnimation -> "moving"
             g.hasIdleAnimation -> "idle"
             else -> "created"
         }
+    }
+
+    private fun computeAnimationFrame(alive: Boolean, moving: Boolean, attacking: Boolean): Int {
+        val g = spec.graphics
+        val action = pickAnimationAction(alive, moving, attacking)
         val cfg = g.animations[action]
         if (cfg == null || !cfg.hasFrameAnimation) {
             primaryAction = action
+            primaryActiveActions = emptyList()
+            primaryBlendIn = 0f
+            primaryBlendOut = 0f
             primaryAnimTime = 0f
             primaryAnimScale = 1f
             return g.defaultFrame.coerceIn(0, g.totalFrames - 1)
@@ -1688,8 +2047,13 @@ class EngineSimulator(
             primaryAction = action
             primaryAnimTime = 0f
             primaryPingPongDir = 1f
+            primaryActiveActions = cfg.onActions
+            primaryBlendIn = if (cfg.blendIn >= 0f) cfg.blendIn else 0f
+            primaryBlendOut = if (cfg.blendOut >= 0f) cfg.blendOut else 0f
         }
-        primaryAnimTime += 1f
+        // playbackRate：表达式求值后作为帧推进倍率（AnimationConfig.java:130；失败回退 1）。
+        val rate = evalPlaybackRate(cfg.playbackRate)
+        primaryAnimTime += rate
         val total = cfg.maxTime
         var t = primaryAnimTime
         if (cfg.pingPong) {
@@ -1712,6 +2076,15 @@ class EngineSimulator(
         val raw = cfg.start + (t / cfg.speed)
         val frameIdx = floor(raw.toDouble()).toInt()
         return frameIdx.coerceIn(minOf(cfg.start, cfg.end), maxOf(cfg.start, cfg.end)).coerceIn(0, g.totalFrames - 1)
+    }
+
+    /** 求值 playbackRate 表达式（LogicEvaluator 数值通道）；非法/未支持回退 1。 */
+    private fun evalPlaybackRate(expr: String?): Float {
+        if (expr.isNullOrBlank()) return 1f
+        return when (val r = LogicEvaluator(primaryHost).evaluateNumber(expr, LogicContext(tick = tick.toInt()))) {
+            is NumberResult.Ok -> r.value.toFloat().coerceIn(0.01f, 10f)
+            is NumberResult.Unsupported -> 1f
+        }
     }
 
     // ------------------------------------------------------------------
@@ -1856,6 +2229,7 @@ class EngineSimulator(
             // ---- 切换动画（AnimationAction.java:18-35） ----
             "setanimation", "playanimation" -> {
                 primaryAction = rawValue.trim().lowercase(Locale.ROOT)
+                primaryForcedAction = primaryAction
                 primaryAnimTime = 0f
                 log("切换动画：$primaryAction")
                 return true
@@ -2283,7 +2657,11 @@ class EngineSimulator(
             teamColoringMode = spec.graphics.teamColoringMode,
             teamColorsOnTurret = spec.graphics.teamColorsOnTurret,
             teamColorsUseHue = spec.graphics.teamColorsUseHue,
-            animScale = primaryAnimScale
+            animScale = primaryAnimScale,
+            blendInWeight = primaryBlendIn,
+            blendOutWeight = primaryBlendOut,
+            activeActions = primaryActiveActions,
+            runtimeState = primaryAction
         )
         val enemyRender = SimUnitRender(
             id = 1, team = TEAM_ENEMY, isPrimary = false,
@@ -2364,20 +2742,16 @@ class EngineSimulator(
             )
         }
         val wreckRender = wrecks.map {
-            val remaining = (WRECK_LIFE_TICKS - it.ageTicks).coerceAtLeast(0)
-            // 透明度：源码未给残骸渐隐曲线；按可验证规则：前 70% 寿命保持 1.0，末 30% 线性衰减到 0。
-            val fadeStart = (WRECK_LIFE_TICKS * 0.7f).toInt()
-            val alpha = if (it.ageTicks <= fadeStart) 1f
-            else ((WRECK_LIFE_TICKS - it.ageTicks).toFloat() / (WRECK_LIFE_TICKS - fadeStart)).coerceIn(0f, 1f)
+            // 残骸按生命周期规则常驻（不按年龄渐隐/到期）；alpha 恒 1，remainingTicks=-1 表示持久。
             SimWreckRender(
                 it.id, it.team, it.x, it.y, it.headingDeg, it.ageTicks,
                 0,
                 imageRef = spec.graphics.imageWreak,
                 drawLayer = "wreaks",
                 drawOrder = 0,
-                lifeTicks = WRECK_LIFE_TICKS,
-                remainingTicks = remaining,
-                alpha = alpha,
+                lifeTicks = -1,
+                remainingTicks = -1,
+                alpha = 1f,
                 shadowImage = spec.graphics.imageShadow,
                 shadowFrame = 0
             )
@@ -2420,7 +2794,11 @@ class EngineSimulator(
             spawnedUnits = spawnedRender,
             queueItems = queueItems.map { SimQueueRender(it.typeName, it.remainingTicks, it.totalTicks) },
             transport = transportSlots.toList(),
-            convertedType = convertedType
+            convertedType = convertedType,
+            announcements = announcements.toList(),
+            cameraX = cameraX,
+            cameraY = cameraY,
+            cameraZoom = cameraZoom
         )
     }
 
@@ -2476,7 +2854,7 @@ class EngineSimulator(
             val t = weaponParams.turrets[i]
             val st = turretStates[i]
             val cfg = spec.turrets.getOrNull(i)
-            val parentIdx = resolveTurretParent(cfg?.attachedTo)
+            val parentIdx = turretParentIndex[i]
             val (bx, by) = if (parentIdx >= 0) {
                 val pt = weaponParams.turrets[parentIdx]
                 val pst = turretStates[parentIdx]
@@ -2523,6 +2901,9 @@ class EngineSimulator(
                     limitingRange = t.limitingRange,
                     limitingMinRange = t.limitingMinRange,
                     idleSpinAngle = turretIdleSpin[i],
+                    warmupProgress = st.warmupProgress,
+                    parentTurretIndex = turretParentIndex[i],
+                    linkedTurretIndex = turretLinkedIndex[i],
                     teamColorsOnTurret = spec.graphics.teamColorsOnTurret
                 )
             )
@@ -2553,7 +2934,9 @@ class EngineSimulator(
                     limitingAngle = t.limitingAngle,
                     canAttackMaxAngle = t.canAttackMaxAngle,
                     limitingRange = t.limitingRange,
-                    limitingMinRange = t.limitingMinRange
+                    limitingMinRange = t.limitingMinRange,
+                    parentTurretIndex = turretParentIndex.getOrElse(i) { -1 },
+                    linkedTurretIndex = turretLinkedIndex.getOrElse(i) { -1 }
                 )
             )
         }
@@ -2631,10 +3014,23 @@ class EngineSimulator(
     }
 
     /** 解析 attachedTo 引用为父炮塔索引（TurretConfig.java:369-419）；-1 = 无父炮塔。 */
-    private fun resolveTurretParent(ref: String?): Int {
-        if (ref.isNullOrBlank()) return -1
-        val n = ref.removePrefix("turret_").toIntOrNull() ?: ref.toIntOrNull() ?: return -1
-        return spec.turrets.indexOfFirst { it.index == n }
+    /**
+     * 炮塔引用 → 下标解析（TurretConfig.java:369-419）：
+     * 优先 EngineSpec 已解析的节名（attachedToSection / linkedTurretSection）；
+     * 回退原始引用：先数字（可带 `turret_` 前缀）匹配 index，再按名称忽略大小写匹配 sectionName；-1 = 未找到。
+     */
+    private fun resolveTurretRef(sectionRef: String?, raw: String?): Int {
+        if (!sectionRef.isNullOrBlank()) {
+            val bySection = spec.turrets.indexOfFirst { it.sectionName.equals(sectionRef, ignoreCase = true) }
+            if (bySection >= 0) return bySection
+        }
+        if (raw.isNullOrBlank()) return -1
+        val n = raw.removePrefix("turret_").trim().toIntOrNull()
+        if (n != null) {
+            val byIndex = spec.turrets.indexOfFirst { it.index == n }
+            if (byIndex >= 0) return byIndex
+        }
+        return spec.turrets.indexOfFirst { it.sectionName.equals(raw.trim(), ignoreCase = true) }
     }
 
     private fun headingTo(x1: Float, y1: Float, x2: Float, y2: Float): Float {
