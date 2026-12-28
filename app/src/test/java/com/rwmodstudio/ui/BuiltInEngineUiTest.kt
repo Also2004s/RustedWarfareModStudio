@@ -117,4 +117,41 @@ class BuiltInEngineUiTest {
         assertNull(missionBadgeLabel(null))
         assertNull(missionBadgeLabel("WON"))
     }
+
+    // ---------- 验证报告复制文本：分组顺序、相对路径、规则ID与行号 ----------
+
+    @Test
+    fun formatValidationReport_containsSummaryGroupsAndIssues() {
+        val err = com.rwmodstudio.feature.engine.ValidationIssue(
+            com.rwmodstudio.feature.engine.IssueSeverity.ERROR,
+            "C:\\proj\\mod\\units\\a.ini", 12, "core", "引用的原版单位未找到: tank", "unit-ref-missing"
+        )
+        val warn = com.rwmodstudio.feature.engine.ValidationIssue(
+            com.rwmodstudio.feature.engine.IssueSeverity.WARNING,
+            "C:\\proj\\mod\\units\\a.ini", 20, "graphics", "图片不存在: x.png", "image-missing"
+        )
+        val info = com.rwmodstudio.feature.engine.ValidationIssue(
+            com.rwmodstudio.feature.engine.IssueSeverity.INFO,
+            "C:\\proj\\mod\\units\\b.ini", 3, "", "提示消息", "info-rule"
+        )
+        val unsup = com.rwmodstudio.feature.engine.ValidationIssue(
+            com.rwmodstudio.feature.engine.IssueSeverity.UNSUPPORTED,
+            "C:\\proj\\mod\\units\\b.ini", 4, "", "未模拟行为", "unsupported-key"
+        )
+        val reports = mapOf(
+            "a" to com.rwmodstudio.feature.engine.ValidationReport(listOf(err, warn, info), listOf(unsup), 2, 5L)
+        )
+        val text = com.rwmodstudio.ui.screens.formatValidationReport(reports, "C:\\proj")
+        assertTrue(text.contains("验证文件 1 个：错误 1，警告 1，提示 1，未模拟 1"))
+        assertTrue(text.contains("【错误】（1）"))
+        assertTrue(text.contains("[unit-ref-missing] mod\\units\\a.ini:12 [core]"))
+        assertTrue(text.contains("引用的原版单位未找到: tank"))
+        assertTrue(text.contains("【警告】（1）"))
+        assertTrue(text.contains("【提示】（1）"))
+        assertTrue(text.contains("【未模拟】（1）"))
+        // 分组顺序：错误在警告前，警告在提示前，提示在未模拟前
+        assertTrue(text.indexOf("【错误】") < text.indexOf("【警告】"))
+        assertTrue(text.indexOf("【警告】") < text.indexOf("【提示】"))
+        assertTrue(text.indexOf("【提示】") < text.indexOf("【未模拟】"))
+    }
 }

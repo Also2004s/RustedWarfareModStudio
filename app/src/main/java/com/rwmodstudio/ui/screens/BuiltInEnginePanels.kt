@@ -1,5 +1,9 @@
 package com.rwmodstudio.ui.screens
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -9,11 +13,13 @@ import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -107,7 +113,8 @@ internal fun LogPanel(snapshot: SimSnapshot?, missionStatus: String? = null) {
 @Composable
 internal fun ValidationPanel(
     reports: Map<String, ValidationReport>,
-    onJumpToEditor: (String, Int) -> Unit
+    onJumpToEditor: (String, Int) -> Unit,
+    projectRoot: String = ""
 ) {
     if (reports.isEmpty()) {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -116,42 +123,115 @@ internal fun ValidationPanel(
         return
     }
 
+    val context = LocalContext.current
     val errors = remember(reports) { reports.values.flatMap { it.errors }.sortedBy { it.path } }
     val warnings = remember(reports) { reports.values.flatMap { it.warnings }.sortedBy { it.path } }
     val infos = remember(reports) { reports.values.flatMap { it.infos }.sortedBy { it.path } }
     val unsupported = remember(reports) { reports.values.flatMap { it.unsupported }.sortedBy { it.path } }
+    val reportText = remember(reports, projectRoot) { formatValidationReport(reports, projectRoot) }
+    val copyBar: @Composable () -> Unit = {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 2.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                "错误 ${errors.size} / 警告 ${warnings.size} / 提示 ${infos.size} / 未模拟 ${unsupported.size}",
+                fontSize = 10.sp,
+                color = RustedOnBackground.copy(alpha = 0.7f),
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(
+                onClick = {
+                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                    cm.setPrimaryClip(ClipData.newPlainText("内置引擎验证报告", reportText))
+                    Toast.makeText(context, "已复制验证报告（${reportText.length} 字符）", Toast.LENGTH_SHORT).show()
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                modifier = Modifier.height(26.dp)
+            ) {
+                Text("复制报告", fontSize = 11.sp, color = RustedPrimary)
+            }
+        }
+    }
 
     if (errors.isEmpty() && warnings.isEmpty() && infos.isEmpty() && unsupported.isEmpty()) {
-        Column(Modifier.fillMaxSize().padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
-            Icon(Icons.Default.Check, null, tint = RustedSecondary, modifier = Modifier.size(26.dp))
-            Spacer(Modifier.height(4.dp))
-            Text("静态校验未发现错误或警告", fontSize = 12.sp, color = RustedSecondary)
-            Text("模拟内核仍只执行已支持的行为；未模拟项见「配置/诊断」", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f))
+        Column(Modifier.fillMaxSize()) {
+            copyBar()
+            Column(
+                Modifier.fillMaxWidth().weight(1f).padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.Check, null, tint = RustedSecondary, modifier = Modifier.size(26.dp))
+                Spacer(Modifier.height(4.dp))
+                Text("静态校验未发现错误或警告", fontSize = 12.sp, color = RustedSecondary)
+                Text("模拟内核仍只执行已支持的行为；未模拟项见「配置/诊断」", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f))
+            }
         }
         return
     }
 
-    LazyColumn(
-        Modifier.fillMaxSize().padding(horizontal = 8.dp, vertical = 4.dp),
-        verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)
-    ) {
-        if (errors.isNotEmpty()) {
-            item { SeverityHeader("错误", errors.size, RustedError) }
-            items(errors) { issue -> IssueRow(issue, onJumpToEditor) }
-        }
-        if (warnings.isNotEmpty()) {
-            item { SeverityHeader("警告", warnings.size, Color(0xFFE0A040)) }
-            items(warnings) { issue -> IssueRow(issue, onJumpToEditor) }
-        }
-        if (infos.isNotEmpty()) {
-            item { SeverityHeader("提示", infos.size, RustedSecondary) }
-            items(infos) { issue -> IssueRow(issue, onJumpToEditor) }
-        }
-        if (unsupported.isNotEmpty()) {
-            item { SeverityHeader("未模拟", unsupported.size, Color(0xFF8AB4F8)) }
-            items(unsupported) { issue -> IssueRow(issue, onJumpToEditor) }
+    Column(Modifier.fillMaxSize()) {
+        copyBar()
+        LazyColumn(
+            Modifier.fillMaxWidth().weight(1f).padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)
+        ) {
+            if (errors.isNotEmpty()) {
+                item { SeverityHeader("错误", errors.size, RustedError) }
+                items(errors) { issue -> IssueRow(issue, onJumpToEditor) }
+            }
+            if (warnings.isNotEmpty()) {
+                item { SeverityHeader("警告", warnings.size, Color(0xFFE0A040)) }
+                items(warnings) { issue -> IssueRow(issue, onJumpToEditor) }
+            }
+            if (infos.isNotEmpty()) {
+                item { SeverityHeader("提示", infos.size, RustedSecondary) }
+                items(infos) { issue -> IssueRow(issue, onJumpToEditor) }
+            }
+            if (unsupported.isNotEmpty()) {
+                item { SeverityHeader("未模拟", unsupported.size, Color(0xFF8AB4F8)) }
+                items(unsupported) { issue -> IssueRow(issue, onJumpToEditor) }
+            }
         }
     }
+}
+
+/**
+ * 生成可复制/粘贴的完整验证报告文本（纯 JVM，可在单测中直接验证）。
+ * 格式：首行汇总，随后按 错误→警告→提示→未模拟 分组，每条含规则ID、文件（相对 projectRoot）、行号、节名与消息。
+ */
+internal fun formatValidationReport(
+    reports: Map<String, ValidationReport>,
+    projectRoot: String = ""
+): String {
+    val all = reports.values.flatMap { it.issues + it.unsupported }
+    val errors = all.filter { it.severity == IssueSeverity.ERROR }.sortedWith(compareBy({ it.path }, { it.line }))
+    val warnings = all.filter { it.severity == IssueSeverity.WARNING }.sortedWith(compareBy({ it.path }, { it.line }))
+    val infos = all.filter { it.severity == IssueSeverity.INFO }.sortedWith(compareBy({ it.path }, { it.line }))
+    val unsupported = all.filter { it.severity == IssueSeverity.UNSUPPORTED }.sortedWith(compareBy({ it.path }, { it.line }))
+    val sb = StringBuilder()
+    val root = projectRoot.trimEnd('\\', '/')
+    sb.appendLine("==== 内置引擎验证报告 ====")
+    sb.appendLine("验证文件 ${reports.size} 个：错误 ${errors.size}，警告 ${warnings.size}，提示 ${infos.size}，未模拟 ${unsupported.size}")
+    fun dump(title: String, list: List<ValidationIssue>) {
+        if (list.isEmpty()) return
+        sb.appendLine()
+        sb.appendLine("【$title】（${list.size}）")
+        list.forEachIndexed { idx, issue ->
+            val rel = if (root.isNotEmpty() && issue.path.startsWith(root, ignoreCase = true)) {
+                issue.path.substring(root.length).trimStart('\\', '/')
+            } else issue.path
+            val sec = if (issue.section.isNotBlank()) " [${issue.section}]" else ""
+            sb.appendLine("${idx + 1}. [${issue.ruleId}] ${rel}:${issue.line}$sec")
+            sb.appendLine("   ${issue.message}")
+        }
+    }
+    dump("错误", errors)
+    dump("警告", warnings)
+    dump("提示", infos)
+    dump("未模拟", unsupported)
+    return sb.toString().trimEnd()
 }
 
 @Composable

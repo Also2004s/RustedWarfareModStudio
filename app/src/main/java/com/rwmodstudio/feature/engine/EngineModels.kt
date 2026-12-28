@@ -118,7 +118,9 @@ data class IniProp(
     val key: String,
     val rawKey: String,
     val value: String,
-    val line: Int
+    val line: Int,
+    /** 未翻译的原始值（翻译引擎逐行改写前的原文值）；用于引用类校验，避免翻译把中文单位名/关键字改写后误报。 */
+    val rawValue: String = value
 )
 
 data class IniSection(
@@ -140,7 +142,9 @@ data class IniDocument(
     val lines: List<String>,
     val sections: List<IniSection>,
     val propertiesOutsideSection: List<IniProp>,
-    val syntaxIssues: List<ValidationIssue>
+    val syntaxIssues: List<ValidationIssue>,
+    /** 未翻译的原始行（与 lines 行号一一对应；未提供时为 lines）。 */
+    val rawLines: List<String> = lines
 ) {
     fun section(name: String): IniSection? = sections.lastOrNull { it.name.equals(name, ignoreCase = true) }
     fun allProps(): List<IniProp> = propertiesOutsideSection + sections.flatMap { it.props }
@@ -152,8 +156,9 @@ object IniParser {
      * 唯一解析入口：直接创建原版移植的 [OriginalIniFile] 读取文本，再把其解析结果转换为验证器使用的 [IniDocument]。
      * 不再保留第二套自写 INI 解析规则；语法错误映射自原版 IniFile.errors / 抛出异常。
      */
-    fun parse(file: File, relativePath: String, text: String): IniDocument {
+    fun parse(file: File, relativePath: String, text: String, rawText: String? = null): IniDocument {
         val lines = text.replace("\r\n", "\n").replace('\r', '\n').split('\n')
+        val rawLines = rawText?.replace("\r\n", "\n")?.replace('\r', '\n')?.split('\n') ?: lines
         val issues = mutableListOf<ValidationIssue>()
         fun addIssue(severity: IssueSeverity, line: Int, section: String, message: String, ruleId: String) {
             issues.add(ValidationIssue(severity, file.absolutePath, line, section, message, ruleId))
@@ -176,7 +181,24 @@ object IniParser {
                 else -> "syntax-parse-error"
             }
             addIssue(IssueSeverity.ERROR, lineNo, "", msg, rule)
-            return IniDocument(file, relativePath, lines, emptyList(), emptyList(), issues)
+            return IniDocument(file, relativePath, lines, emptyList(), emptyList(), issues, rawLines)
+        }
+
+        // 未翻译原文值索引：按行号取原文解析出的值（仅当键名与译文一致时采用，防多行翻译导致行号错位）。
+        val rawByLine: Map<Int, Pair<String, String>> = if (rawText != null && rawLines.size == lines.size) {
+            try {
+                val rawOriginal = OriginalIniFile(
+                    java.io.ByteArrayInputStream(rawText.toByteArray(Charsets.UTF_8)),
+                    file.name
+                )
+                (rawOriginal.propRecords + rawOriginal.outsideRecords).associate { it.line to (it.key to it.value) }
+            } catch (_: Throwable) {
+                emptyMap()
+            }
+        } else emptyMap()
+        fun rawValueOf(rec: OriginalIniLineRecord): String {
+            val pair = rawByLine[rec.line] ?: return rec.value
+            return if (pair.first.trim().equals(rec.key.trim(), ignoreCase = true)) pair.second else rec.value
         }
 
         // 原版 IniFile.errors：不在任何节内的行已被单独记录在 outsideRecords；这里处理「无法识别的行」
@@ -200,17 +222,17 @@ object IniParser {
             val b = builders[rec.section] ?: SectionBuilder(rec.section, rec.section, rec.line).also {
                 builders[rec.section] = it
             }
-            b.props.add(IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line))
+            b.props.add(IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line, rawValueOf(rec)))
         }
         val outsideProps = mutableListOf<IniProp>()
         for (rec in original.outsideRecords) {
-            val prop = IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line)
+            val prop = IniProp(normalizeIniKey(rec.key), rec.key, rec.value, rec.line, rawValueOf(rec))
             outsideProps.add(prop)
             addIssue(IssueSeverity.WARNING, rec.line, "", "属性位于任何 [节] 之外：${rec.key}", "syntax-outside-section")
         }
 
         val sections = builders.values.map { it.build() }
-        return IniDocument(file, relativePath, lines, sections, outsideProps, issues)
+        return IniDocument(file, relativePath, lines, sections, outsideProps, issues, rawLines)
     }
 
     private class SectionBuilder(val name: String, val rawName: String, val line: Int) {
@@ -791,7 +813,7 @@ object EngineProjectLoader {
                 currentFile.relativeTo(root).path.replace('\\', '/')
             } else currentFile.name
         } catch (_: Throwable) { currentFile.name }
-        val currentDoc = IniParser.parse(currentFile, relCurrent, tr(currentText))
+        val currentDoc = IniParser.parse(currentFile, relCurrent, tr(currentText), currentText)
         val currentRecord = buildRecord(
             currentDoc, DocOrigin.CURRENT, relCurrent,
             currentScan.records.firstOrNull { it.rel == relCurrent }?.templateRel
@@ -801,7 +823,7 @@ object EngineProjectLoader {
         val hasRootTemplate = vanillaInis.keys.any { normalizeVanillaRel(it) == "all-units.template" }
         val vanillaDocs = vanillaInis.map { (key, text) ->
             val rel = normalizeVanillaRel(key)
-            IniParser.parse(File("vanilla", rel), rel, tr(text))
+            IniParser.parse(File("vanilla", rel), rel, tr(text), text)
         }
         val vanillaRecords = vanillaDocs.map { doc ->
             val rel = doc.relativePath
@@ -817,7 +839,7 @@ object EngineProjectLoader {
                 when {
                     f.isFile && f.name.lowercase(Locale.ROOT).endsWith(".rwmod") -> {
                         readRwmodInis(f, loadWarnings).forEach { (rel, text) ->
-                            val doc = IniParser.parse(File("extra", rel), rel, tr(text))
+                            val doc = IniParser.parse(File("extra", rel), rel, tr(text), text)
                             extraOut.add(doc)
                             extraRecords.add(buildRecord(doc, DocOrigin.EXTRA, rel, null))
                         }
@@ -904,8 +926,8 @@ object EngineProjectLoader {
         // 第一遍：先全量登记 all-units.template，与同目录下单位文件的文件名先后顺序无关
         walk(root, 0) { f, rel ->
             if (f.name.equals("all-units.template", ignoreCase = true)) {
-                val tplText = try { translator(f.readText()) } catch (_: Throwable) { return@walk }
-                templates.add(IniParser.parse(f, rel, tplText))
+                val tplRaw = try { f.readText() } catch (_: Throwable) { return@walk }
+                templates.add(IniParser.parse(f, rel, translator(tplRaw), tplRaw))
                 templateDirs.add(rel.parentDir())
             }
         }
@@ -914,8 +936,8 @@ object EngineProjectLoader {
         walk(root, 0) { f, rel ->
             if (f.name.equals("all-units.template", ignoreCase = true)) return@walk
             if (!f.name.lowercase(Locale.ROOT).endsWith(".ini")) return@walk
-            val text = try { translator(f.readText()) } catch (_: Throwable) { return@walk }
-            val doc = IniParser.parse(f, rel, text)
+            val raw = try { f.readText() } catch (_: Throwable) { return@walk }
+            val doc = IniParser.parse(f, rel, translator(raw), raw)
             docs.add(doc)
             records.add(buildRecord(doc, origin, rel, nearestTemplateRel(rel, templateDirs)))
         }
@@ -936,7 +958,7 @@ object EngineProjectLoader {
     private fun vanillaTemplates(vanillaInis: Map<String, String>, translator: IniTextTranslator): List<IniDocument> {
         val tpl = vanillaInis.entries.firstOrNull { normalizeVanillaRel(it.key) == "all-units.template" }
         return tpl?.let {
-            listOf(IniParser.parse(File("vanilla", "all-units.template"), "all-units.template", translator(it.value)))
+            listOf(IniParser.parse(File("vanilla", "all-units.template"), "all-units.template", translator(it.value), it.value))
         } ?: emptyList()
     }
 

@@ -1108,4 +1108,53 @@ class EngineProjectLoaderTest {
         // 写错目录：a/common.ini 存在，但引用 c/common.ini 不应命中 b 目录的同名文件
         assertNull(index.resolveUnitRef("c/common.ini"), "同名 stem 在其他目录，路径不符应解析失败")
     }
+
+    // ---------------------------------------------------------------------
+    // 未翻译原文值：翻译层把中文单位名/关键字改写后，引用校验必须读 rawValue
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun iniPropKeepsRawValue_whenTranslatorRewritesReference() {
+        val dir = newTempDir()
+        try {
+            val unit = File(dir, "unit.ini")
+            unit.writeText("[core]\nname: 陆地检测点\n[hiddenAction_a]\nspawnUnit: 陆地\n")
+            val translator: IniTextTranslator = { t ->
+                t.lines().joinToString("\n") { line ->
+                    if (line.trimStart().startsWith("name:")) line else line.replace("陆地", "LAND")
+                }
+            }
+            val index = EngineProjectLoader.load(unit.absolutePath, unit.readText(), dir.absolutePath, translator = translator)
+            val prop = index.currentDoc.section("hiddenAction_a")?.prop("spawnUnit")
+            assertNotNull(prop)
+            assertEquals("LAND", prop.value, "译文值应保留翻译后的结果（供键/枚举分类使用）")
+            assertEquals("陆地", prop.rawValue, "rawValue 必须保留未翻译原文")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unitRefValidation_usesRawValue_soTranslatedNameDoesNotFalsePositive() {
+        val dir = newTempDir()
+        try {
+            // 真实模组「陆军工厂I.ini」同类写法：name 保留中文（翻译屏蔽），动作里引用中文单位名 陆地；
+            // 翻译层会把动作值里的 陆地 改写成 LAND，若用译文校验就会误报 unit-ref-missing。
+            val target = File(dir, "陆地检测点.ini")
+            target.writeText("[core]\nname: 陆地\ndisplayText: 陆地检测点\n")
+            val factory = File(dir, "工厂.ini")
+            factory.writeText("[core]\nname: 工厂\n[hiddenAction_a]\nspawnUnit: 陆地\n")
+            val translator: IniTextTranslator = { t ->
+                t.lines().joinToString("\n") { line ->
+                    if (line.trimStart().startsWith("name:")) line else line.replace("陆地", "LAND")
+                }
+            }
+            val index = EngineProjectLoader.load(factory.absolutePath, factory.readText(), dir.absolutePath, translator = translator)
+            val report = BuiltInValidator.validate(index)
+            val refIssues = report.issues.filter { it.ruleId == "unit-ref-missing" }
+            assertTrue(refIssues.isEmpty(), "原文值 陆地 能解析到同模组单位，不应报 unit-ref-missing，实际：${refIssues.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

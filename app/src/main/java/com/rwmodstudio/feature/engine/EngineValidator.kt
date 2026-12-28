@@ -1042,7 +1042,9 @@ object BuiltInValidator {
                         Regex("""^(builtfrom|canbuild)\d*name$""").matches(key)
                     // canBuild 特判内置动作 id（setRally/reclaim/repair）不算单位引用；builtFrom 引用仍按单位解析。
                     val skipBuiltinActions = Regex("""^canbuild\d*name$""").matches(key)
-                    checkUnitRefs(index, coreNames, value, strictRef, skipBuiltinActions) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
+                    // 单位引用按「未翻译原文值」校验：翻译层会把中文单位名（如 陆地→LAND）改写掉，导致误报找不到单位。
+                    val unitRefRaw = p.rawValue.trim().ifEmpty { value }
+                    checkUnitRefs(index, coreNames, unitRefRaw, strictRef, skipBuiltinActions) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                 }
                 if (key in turretRefKeys) {
                     // 源码 CustomUnitConfigParser.java:2105-2112：未声明任何 [turret*] 节时自动补一个名为 "1" 的默认炮塔

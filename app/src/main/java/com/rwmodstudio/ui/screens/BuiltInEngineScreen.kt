@@ -650,7 +650,7 @@ fun BuiltInEngineScreen(
                 }
             }
             when (bottomTab) {
-                1 -> ValidationPanel(reports = reports, onJumpToEditor = onJumpToEditor)
+                1 -> ValidationPanel(reports = reports, onJumpToEditor = onJumpToEditor, projectRoot = projectRoot)
                 2 -> ConfigPanel(spec = spec, registry = registry, imageSourceInfo = imageSourceInfo, resolvedRoot = resolvedRoot, originSummary = originSummary)
                 3 -> StatusPanel(snapshot = snapshot, spec = spec, missionStatus = simulator?.currentMissionStatus())
                 4 -> MapPanel(map = map)
