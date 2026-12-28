@@ -43,6 +43,67 @@ enum class GroundKind {
 }
 
 /**
+ * 内置四种纯地形地图（不加载原版 TMX/tileset，整图单一地表属性）。
+ *
+ * 通行语义依据 RWX 逆向源码：
+ *  - UnitMovementType.java:9-17：移动类型枚举为 NONE/LAND/BUILDING/AIR/WATER/HOVER/OVER_CLIFF/OVER_CLIFF_WATER，
+ *    原版无 "SEA"，海军单位对应 WATER。
+ *  - PathCostMap.java:333：能走水的类型仅 WATER / HOVER / OVER_CLIFF_WATER（局部变量 z）。
+ *  - PathCostMap.java:342：isWater 地块对非走水类型置阻挡 -1；即 LAND/BUILDING/AIR 之外不能下海。
+ *  - PathCostMap.java:354：WATER 类型只能走水或 water-bridge 地块。
+ *  - MapTile.java:209-248：水/崖/岩浆/大物体/block-land 均由地块属性决定；普通草地/沙地/荒石地
+ *    不携带上述属性，movementBlockLevel=0，属于可通行陆地（LAND）。
+ *
+ * @param label 界面展示的中文名。
+ * @param groundColor 整图底色 ARGB（纯色 + 20px 网格平铺渲染，不打包地形贴图）。
+ * @param props 全图统一地块属性。
+ */
+enum class BuiltInTerrain(
+    val label: String,
+    val groundColor: Long,
+    val props: TileProps,
+) {
+    /** 全草地：普通可通行陆地（无任何特殊阻挡属性）。 */
+    GRASS("全草地", 0xFF6FA84E, TileProps()),
+    /** 全沙漠（Sand/Dust 平地）：普通可通行陆地。 */
+    DESERT("全沙漠", 0xFFC9B26A, TileProps()),
+    /** 全荒土（Stone/裸地平地）：普通可通行陆地，不带 cliff/rock/block-land 属性。 */
+    RUINS("全荒土", 0xFF8A8078, TileProps()),
+    /** 全海洋：深水/浅水水域，isWater=true；LAND 不可下海，WATER/HOVER 可通行。 */
+    OCEAN("全海洋", 0xFF3E7FA8, TileProps(isWater = true)),
+}
+
+/** 内置纯地形地图构造器（纯 JVM，不依赖 Context/Bitmap/资产文件）。 */
+object BuiltInMaps {
+    /** 默认战场尺寸：40×30 格，20px/格 = 800×600px（与原版测试场规模相近）。 */
+    const val DEFAULT_WIDTH = 40
+    const val DEFAULT_HEIGHT = 30
+
+    /** 构造一张整图统一地表属性的内置地图。 */
+    fun create(
+        terrain: BuiltInTerrain,
+        width: Int = DEFAULT_WIDTH,
+        height: Int = DEFAULT_HEIGHT,
+    ): EngineMap {
+        val inline = List(width * height) { terrain.props }
+        return EngineMap(
+            widthTiles = width,
+            heightTiles = height,
+            tileWidth = 20,
+            tileHeight = 20,
+            tilesets = emptyList(),
+            layers = emptyList(),
+            units = emptyList(),
+            objects = emptyList(),
+            mapDir = null,
+            tilesetDir = null,
+            inlineGround = inline,
+            terrainKind = terrain,
+        )
+    }
+}
+
+/**
  * 地块属性（对齐 MapTile.createTile 解析出的字段）。
  * movementBlockLevel：small-rock=40（软阻挡，只降低 clearance，不硬挡）；
  * large-rock/block-land=-1（硬阻挡）。
@@ -112,6 +173,10 @@ data class MapLayerData(
     val isItemsLayer: Boolean,
     val isUnitsLayer: Boolean,
     val isSetLayer: Boolean,
+    /** 路径覆写层：name 大小写不敏感为 "Items" 或 "Objects"（TileMap.java:1110）。 */
+    val isObjectsLayer: Boolean = false,
+    /** 地表覆写层：name 大小写不敏感为 "PathingOverride"（TileMap.java:1113-1115）。 */
+    val isGroundOverlayLayer: Boolean = false,
     /** 原始 gid（含翻转位）；空数组表示与 tiles 一致（旧数据兼容）。 */
     val rawTiles: IntArray = IntArray(0),
 )
@@ -127,6 +192,12 @@ data class MapUnitSpawn(
     val tileY: Int,
     val worldX: Float,
     val worldY: Float,
+    /** 存在 randomRotate 属性即按随机朝向放置（MapTile.java:180-182 / MapObject.java:213-215）。 */
+    val randomRotate: Boolean = false,
+    /** 出生单位名等于 "builder"（MapTile.java:183 / MapObject.java:216）。 */
+    val isBuilder: Boolean = false,
+    /** 出生单位名等于 "commandCenter"（MapTile.java:184 / MapObject.java:217）。 */
+    val isCommandCenter: Boolean = false,
 )
 
 /** objectgroup 中的普通对象（Triggers / map_info / team_info 等匿名结构，向后兼容保留）。 */
@@ -143,12 +214,13 @@ data class MapObject(
 /**
  * 对象类别（对齐 MissionEngine/TileMap 对 objectgroup 对象的分类，MissionEngine.java:419-439 / 320-396）。
  * - MAP_INFO：name="map_info"，地图类型/雾/胜利条件/introText 等。
- * - TEAM_INFO：type="team_info"，队伍编号/初始资金/AI 等。
+ * - TEAM_INFO：type="team_info"，队伍编号/初始资金/AI 等（对象 name 可为 team_1_info 等）。
  * - UNIT：properties 含 unit/customUnit（单位出生点）。
- * - TRIGGER：其余触发器/标记对象（point、camera_pan、camera_start、attack_point、objective、rotate、fall、set_team 等）。
+ * - OBJECTIVE：type="objective"（TriggerType.objective，TriggerType.java:6-12）。
+ * - TRIGGER：其余触发器/标记对象（point、camera_pan、camera_start、attack_point、rotate、fall、set_team 等）。
  * - OTHER：无法归类。
  */
-enum class MapObjectKind { MAP_INFO, TEAM_INFO, UNIT, TRIGGER, OTHER }
+enum class MapObjectKind { MAP_INFO, TEAM_INFO, UNIT, OBJECTIVE, TRIGGER, OTHER }
 
 /**
  * 有类型的地图对象（对齐 MapObject.java 字段：name/normalizedName/type/x/y/width/height/rotation/properties/gid）。
@@ -168,6 +240,10 @@ data class MapObjectInfo(
     val properties: Map<String, String>,
     /** 对象自带 gid（Tiled tile 对象）；无 gid 为 -1。 */
     val gid: Int,
+    /** gid 解析出的 tileset 下标（MapObject.java:130-137）；无 gid 或未命中为 -1。 */
+    val tilesetIndex: Int = -1,
+    /** gid 解析出的 tileset 内 localId；无 gid 或未命中为 -1。 */
+    val tileIndex: Int = -1,
     val kind: MapObjectKind,
 ) {
     /** 大小写不敏感取属性。 */
@@ -177,6 +253,30 @@ data class MapObjectInfo(
 
 /** 寻路途经点（世界坐标，像素）。 */
 data class EnginePoint(val x: Float, val y: Float)
+
+/**
+ * 建筑占地矩形（格坐标，含两端），对齐 PathCostMap.buildBuildingCost 406-444 的 Rect a..c / b..d。
+ * a/b 为左上角偏移格，c/d 为右下角偏移格；按单位所在格 + 偏移格范围写入阻挡。
+ */
+data class FootprintRect(val col0: Int, val row0: Int, val col1: Int, val row1: Int)
+
+/**
+ * 静态邻近单位（供 buildUnitProximityCost 使用，PathCostMap.java:447-496）。
+ * 仅满足“存活 / 非建筑 / 静止 / 非树 / 非空中 / 未搭载 / 非潜水”的单位才会写入邻近代价。
+ */
+data class ProximityUnit(
+    val col: Int,
+    val row: Int,
+    val radius: Float,
+    val isStatic: Boolean = true,
+    val isBuilding: Boolean = false,
+    val isAir: Boolean = false,
+    val isTransported: Boolean = false,
+    val isSubmerged: Boolean = false,
+    val isTree: Boolean = false,
+    /** 已阵亡单位不参与邻近代价（PathCostMap.java:460 `!baseUnit.isDead`）。 */
+    val isDead: Boolean = false,
+)
 
 /** TMX 解析结果。 */
 data class EngineMapLoadResult(
@@ -203,9 +303,15 @@ class EngineMap(
     val objectInfos: List<MapObjectInfo> = emptyList(),
     val mapDir: File?,
     val tilesetDir: File?,
+    /** 内置纯地形地图：逐格地表属性；非空时绕过 gid/tileset 解析。 */
+    val inlineGround: List<TileProps>? = null,
+    /** 内置地形种类；普通 TMX 地图为 null。 */
+    val terrainKind: BuiltInTerrain? = null,
 ) {
     val groundLayer: MapLayerData? = layers.firstOrNull { it.isGroundLayer }
     val itemsLayer: MapLayerData? = layers.firstOrNull { it.isItemsLayer }
+    val objectsLayer: MapLayerData? = layers.firstOrNull { it.isObjectsLayer }
+    val groundOverlayLayer: MapLayerData? = layers.firstOrNull { it.isGroundOverlayLayer }
     val unitsLayer: MapLayerData? = layers.firstOrNull { it.isUnitsLayer }
 
     /** name="map_info" 对象（MissionEngine.java:325）。 */
@@ -214,8 +320,11 @@ class EngineMap(
     /** type="team_info" 对象列表（MissionEngine.java:420）。 */
     val teamInfos: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.TEAM_INFO }
 
-    /** 触发器/标记对象（不含 map_info/team_info/单位出生点）。 */
-    val triggers: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.TRIGGER }
+    /** 触发器/标记对象（不含 map_info/team_info/单位出生点/objective）。 */
+    val triggers: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.TRIGGER || it.kind == MapObjectKind.OBJECTIVE }
+
+    /** 目标点对象（type="objective"，TriggerType.objective）。 */
+    val objectives: List<MapObjectInfo> get() = objectInfos.filter { it.kind == MapObjectKind.OBJECTIVE }
 
     /** 大小写不敏感按名称查找对象（对齐 MapObjectLayer.findObjectByName 32-40）。 */
     fun findObject(name: String): MapObjectInfo? =
@@ -232,6 +341,210 @@ class EngineMap(
      * 软阻挡（movementBlockLevel=40，small-rock）不计入阻挡（源码 PathCostMap.d/e 仅 == -1 才算阻挡，PathCostMap.java:93-98/210-235）。
      */
     private val clearanceCache = HashMap<String, IntArray>()
+
+    /**
+     * 建筑占地阻挡格（对齐 PathCostMap.buildBuildingCost 406-444，源码 e 数组）。
+     * 由外部注册当前地图上的建筑 footprint；AIR 通行不查询（418-419 行）。
+     */
+    private var buildingBlocked: BooleanArray? = null
+
+    /**
+     * 单位邻近代价图 f（对齐 PathCostMap.buildUnitProximityCost 447-496）。
+     * 静态单位半径+5 内 +6，半径+10 内 +6*0.333≈2；A* 按 getTileCost 136 行 f*10 计入代价。
+     */
+    private var proximityCost: IntArray? = null
+
+    /**
+     * 邻近代价单位来源回调（对齐 PathCostMap.buildUnitProximityCost 457 行 BaseUnit.bE 全量遍历）。
+     * 由 Simulator 每 tick 注入当前世界单位；refreshProximityCost() 据此重建 f 图。
+     */
+    private var proximitySource: (() -> List<ProximityUnit>)? = null
+
+    /** 按 movementType 惰性缓存的孤立连通组 id 图（对齐 PathCostMap.buildIsolatedGroups/fillConnectedGroup 240-299）。 */
+    private val groupCache = HashMap<String, IntArray>()
+
+    /** 注册（或覆盖）一个建筑占地矩形为阻挡；LAND/BUILDING 通行会查询，AIR 忽略。 */
+    fun registerBuildingFootprint(rect: FootprintRect, movementType: String = "LAND") {
+        if (movementType.uppercase() == "AIR") return
+        val arr = buildingBlocked ?: BooleanArray(widthTiles * heightTiles)
+        for (row in rect.row0..rect.row1) {
+            for (col in rect.col0..rect.col1) {
+                if (inBounds(col, row)) arr[row * widthTiles + col] = true
+            }
+        }
+        buildingBlocked = arr
+        invalidateDerivedCaches()
+    }
+
+    /** 清空所有已注册建筑 footprint（重新装载/重建代价图前调用，对齐 buildBuildingCost 416 行 e 数组重建）。 */
+    fun clearBuildingFootprints() {
+        buildingBlocked = null
+        invalidateDerivedCaches()
+    }
+
+    /** footprint 变更后使依赖阻挡格的派生缓存（clearance 图、连通组图）失效重建。 */
+    private fun invalidateDerivedCaches() {
+        clearanceCache.clear()
+        groupCache.clear()
+    }
+
+    /**
+     * 批量注册建筑 footprint（对齐 PathCostMap.buildBuildingCost 422-443：遍历全量存活建筑，按 Rect a..c/b..d 写入阻挡）。
+     * 先清空旧图再写入本次列表；AIR 跳过（418-419）。
+     */
+    fun registerBuildingFootprints(rects: List<FootprintRect>, movementType: String = "LAND") {
+        clearBuildingFootprints()
+        for (r in rects) registerBuildingFootprint(r, movementType)
+    }
+
+    /** 注入邻近代价单位来源；传 null 表示清空来源（refreshProximityCost 重建为空图）。 */
+    fun setProximitySource(provider: (() -> List<ProximityUnit>)?) {
+        proximitySource = provider
+    }
+
+    /** 用当前注入的来源回调重建邻近代价图（对齐 PathCostMap.buildUnitProximityCost 447-496）。 */
+    fun refreshProximityCost() {
+        val units = proximitySource?.invoke() ?: emptyList()
+        buildProximityCost(units)
+    }
+
+    /** 某格所属连通组 id；阻挡格为 -1（对齐 fillConnectedGroup 272-274 行 sArr=-1）。出界返回 -1。 */
+    fun groupAt(col: Int, row: Int, movementType: String = "LAND"): Int {
+        if (!inBounds(col, row)) return -1
+        val type = movementType.uppercase()
+        if (type == "AIR") return 0
+        return groupMapFor(type)[row * widthTiles + col]
+    }
+
+    /** 惰性构建连通组图（BFS 四邻域，对齐 fillConnectedGroup 286-295）。 */
+    private fun groupMapFor(type: String): IntArray {
+        groupCache[type]?.let { return it }
+        val n = widthTiles * heightTiles
+        val groups = IntArray(n)
+        var next = 1
+        for (row in 0 until heightTiles) {
+            for (col in 0 until widthTiles) {
+                val idx = row * widthTiles + col
+                if (groups[idx] != 0) continue
+                if (isHardBlockedTile(col, row, type)) {
+                    groups[idx] = -1
+                    continue
+                }
+                // BFS 填充连通组
+                val queue = ArrayDeque<Int>()
+                queue.add(idx)
+                groups[idx] = next
+                var size = 0
+                val neighbors = arrayOf(intArrayOf(-1, 0), intArrayOf(1, 0), intArrayOf(0, -1), intArrayOf(0, 1))
+                while (queue.isNotEmpty()) {
+                    val cur = queue.removeFirst()
+                    val cc = cur % widthTiles
+                    val cr = cur / widthTiles
+                    size++
+                    for (d in neighbors) {
+                        val nc = cc + d[0]
+                        val nr = cr + d[1]
+                        if (!inBounds(nc, nr)) continue
+                        val ni = nr * widthTiles + nc
+                        if (groups[ni] != 0 || isHardBlockedTile(nc, nr, type)) continue
+                        groups[ni] = next
+                        queue.add(ni)
+                    }
+                }
+                if (size > 0) next++
+            }
+        }
+        groupCache[type] = groups
+        return groups
+    }
+
+    /** 某格是否被已注册建筑 footprint 占据；AIR/NONE 不视为阻挡。 */
+    fun buildingFootprintBlockedAt(col: Int, row: Int, movementType: String = "LAND"): Boolean {
+        if (!inBounds(col, row)) return true
+        if (movementType.uppercase() == "AIR" || movementType.uppercase() == "NONE") return false
+        val arr = buildingBlocked ?: return false
+        return arr[row * widthTiles + col]
+    }
+
+    /** 某格邻近代代价（PathCostMap.f 数组；无可用时返回 0）。 */
+    fun proximityCostAt(col: Int, row: Int): Int {
+        val f = proximityCost ?: return 0
+        if (!inBounds(col, row)) return 0
+        return f[row * widthTiles + col]
+    }
+
+    /**
+     * 重建单位邻近代价图（对齐 PathCostMap.buildUnitProximityCost 447-496）。
+     * 过滤条件：存活、非建筑、静止、非树、非空中、未搭载、非潜水（460 行）。
+     * 影响范围窗口 n：radius+10 < 10 → n=0；<20 → n=1；否则 n=2（467-471 行）。
+     */
+    fun buildProximityCost(units: List<ProximityUnit>) {
+        val n = widthTiles * heightTiles
+        val f = IntArray(n)
+        for (u in units) {
+            if (u.isBuilding || u.isAir || u.isTransported || u.isSubmerged || u.isTree || !u.isStatic || u.isDead) continue
+            val inner = u.radius + 5f
+            val outer = u.radius + 10f
+            val window = when {
+                outer < 10f -> 0
+                outer < 20f -> 1
+                else -> 2
+            }
+            for (dc in -window..window) {
+                for (dr in -window..window) {
+                    val nc = u.col + dc
+                    val nr = u.row + dr
+                    if (!inBounds(nc, nr)) continue
+                    // 格中心到单位所在格中心的距离平方（476 行；单位位置按格中心近似）
+                    val ux = u.col * tileWidth + tileWidth / 2f
+                    val uy = u.row * tileHeight + tileHeight / 2f
+                    val cc = nc * tileWidth + tileWidth / 2f
+                    val cr = nr * tileHeight + tileHeight / 2f
+                    val dx = cc - ux
+                    val dy = cr - uy
+                    val dsq = dx * dx + dy * dy
+                    val idx = nr * widthTiles + nc
+                    if (dsq < inner * inner) {
+                        f[idx] += 6
+                    } else if (dsq < outer * outer) {
+                        f[idx] += 2
+                    }
+                }
+            }
+        }
+        proximityCost = f
+    }
+
+    /**
+     * 地图签名（对齐 PathCostMap.calculateMapSignature 307-319）。
+     * 同一签名的地图可复用已构建代价图（PathEngine.setupMapCosts 180-187 的 checksum 复用判定）。
+     */
+    fun mapSignature(): Int {
+        var sig = 0
+        for (row in 0 until heightTiles) {
+            for (col in 0 until widthTiles) {
+                val p = groundPropsAt(col, row) ?: continue
+                val flags = (if (p.isWater) 1 else 0) + (if (p.isCliff) 2 else 0) +
+                    (if (p.hasLargeObject) 4 else 0) + (if (p.isLava) 8 else 0) +
+                    (if (p.isWaterBridge) 16 else 0)
+                sig += flags * (col + row)
+            }
+        }
+        return sig
+    }
+
+    /**
+     * 预热指定 movementType 的 clearance/代价图（对齐 PathEngine.setupMapCosts 197-209：
+     * 装载时按类型批量构建，而非首次查询时惰性构建）。重复调用复用缓存。
+     */
+    fun warmupCostMaps(types: List<String> = listOf("LAND", "BUILDING", "AIR", "HOVER")) {
+        for (type in types) {
+            val t = type.uppercase()
+            clearanceMapFor(t)
+            // 地形/邻近代价图随注册数据惰性重建；此处触发邻近图默认空构建以固定缓存。
+            if (proximityCost == null) buildProximityCost(emptyList())
+        }
+    }
 
     fun inBounds(col: Int, row: Int): Boolean = col >= 0 && row >= 0 && col < widthTiles && row < heightTiles
 
@@ -274,11 +587,20 @@ class EngineMap(
         return layer.tiles[row * layer.width + col]
     }
 
-    /** Ground 层某格的属性；无 tileset/无属性返回 null。 */
-    fun groundPropsAt(col: Int, row: Int): TileProps? = propsForGid(layerGid(groundLayer, col, row))
+    /** Ground 层某格的属性；内置地图直接返回逐格属性，TMX 地图按 gid 查 tileset。 */
+    fun groundPropsAt(col: Int, row: Int): TileProps? {
+        inlineGround?.let { if (inBounds(col, row)) return it[row * widthTiles + col] }
+        return propsForGid(layerGid(groundLayer, col, row))
+    }
 
-    /** Items/Objects 层（pathing override）某格的属性。 */
-    fun overridePropsAt(col: Int, row: Int): TileProps? = propsForGid(layerGid(itemsLayer, col, row))
+    /** Items/Objects 层（pathing override）某格的属性（TileMap.java:1110：Items 或 Objects）。 */
+    fun overridePropsAt(col: Int, row: Int): TileProps? {
+        val layer = itemsLayer ?: objectsLayer
+        return propsForGid(layerGid(layer, col, row))
+    }
+
+    /** 内置地形整图底色 ARGB；普通 TMX 地图返回 null（渲染器走贴图/默认网格分支）。 */
+    fun terrainColorArgb(): Long? = terrainKind?.groundColor
 
     private fun propsForGid(gid: Int): TileProps? {
         val (ts, local) = resolveGid(gid) ?: return null
@@ -343,6 +665,7 @@ class EngineMap(
         val ground = groundPropsAt(col, row) ?: TileProps()
         val override = overridePropsAt(col, row)
         if (terrainBlocked(type, ground, override)) return false
+        if (buildingFootprintBlockedAt(col, row, type)) return false
 
         // 半径 clearance 判定（对齐源码 clearance 图，而非旧版 Chebyshev 环扫描）：
         // 源码运行时位移阻挡只查目标格（OrderableUnit.applyPositionChange 992 行），
@@ -355,13 +678,13 @@ class EngineMap(
         return true
     }
 
-    /** 该格是否为硬阻挡（clearance 图用）：仅地形硬阻挡；软阻挡 40 不算（PathCostMap.buildTerrainCost 366-372）。 */
+    /** 该格是否为硬阻挡（clearance 图用）：地形硬阻挡 + 已注册建筑 footprint；软阻挡 40 不算（PathCostMap.buildTerrainCost 366-372）。 */
     private fun isHardBlockedTile(col: Int, row: Int, type: String): Boolean {
         if (!inBounds(col, row)) return true
         if (type == "AIR" || type == "NONE") return false
         val ground = groundPropsAt(col, row) ?: TileProps()
         val override = overridePropsAt(col, row)
-        return terrainBlocked(type, ground, override)
+        return terrainBlocked(type, ground, override) || buildingFootprintBlockedAt(col, row, type)
     }
 
     /** 惰性构建 clearance 图（8 邻域 Chebyshev 多源 BFS，上限 4；边界按阻挡处理，PathCostMap.java:106-120/208-236）。 */
@@ -441,8 +764,7 @@ class EngineMap(
     fun groundKindAt(worldX: Float, worldY: Float): GroundKind {
         val (col, row) = worldToTile(worldX, worldY)
         if (!inBounds(col, row)) return GroundKind.BLOCKED
-        val gid = layerGid(groundLayer, col, row)
-        val props = propsForGid(gid) ?: return GroundKind.LAND
+        val props = groundPropsAt(col, row) ?: return GroundKind.LAND
         return kindOf(props)
     }
 
@@ -479,7 +801,9 @@ class EngineMap(
     // region 寻路（8 邻域 A*，对齐 PathSolver：对角拐角双角检查、正交 10 / 对角 14）
 
     /**
-     * 网格 A* 寻路。返回世界坐标途经点（起点格中心 → 终点格中心，含两端）；到不了返回空列表。
+     * 网格 A* 寻路（对齐 PathSolver.solvePath 267-605）：双邻接前端（start/goal 两侧 open list 语义）、
+     * 每侧 visited/closed 世代标记、孤立连通组门禁、8 邻域方向切换代价、邻近代价惩罚、路径平滑。
+     * 返回世界坐标途经点（起点格中心 → 终点格中心，含两端）；到不了返回空列表。
      * 起点/终点在不可通行格时：在周边 25 格环内就近找可达格（对齐 PathSolver fakeEnd 策略）；
      * 全局没有任何可达格时返回空列表。
      */
@@ -504,25 +828,63 @@ class EngineMap(
             ?: nearestPassableTile(gc, gr, type, radius, maxRing = widthTiles.coerceAtMost(heightTiles))
             ?: return emptyList()
 
-        val open = java.util.PriorityQueue<PathNode>(compareBy { it.f })
-        val cameFrom = HashMap<Long, Long>()
-        val gScore = HashMap<Long, Float>()
+        // 孤立连通组门禁：起终点不在同一连通组则不可达（PathSolver 316-372 行 e 数组组号比对）。
+        if (groupAt(startTile.first, startTile.second, type) != groupAt(goalTile.first, goalTile.second, type)) {
+            return emptyList()
+        }
+
+        val openStart = java.util.PriorityQueue<PathNode>(compareBy { it.f })
+        val openGoal = java.util.PriorityQueue<PathNode>(compareBy { it.f })
+        val cameFromStart = HashMap<Long, Long>()
+        val cameFromGoal = HashMap<Long, Long>()
+        val gStart = HashMap<Long, Float>()
+        val gGoal = HashMap<Long, Float>()
+        val closedStart = HashSet<Long>()
+        val closedGoal = HashSet<Long>()
         val startKey = key(startTile.first, startTile.second)
         val goalKey = key(goalTile.first, goalTile.second)
-        open.add(PathNode(startTile.first, startTile.second, 0f, heuristic(startTile.first, startTile.second, goalTile.first, goalTile.second)))
-        gScore[startKey] = 0f
+        openStart.add(PathNode(startTile.first, startTile.second, 0f, heuristic(startTile.first, startTile.second, goalTile.first, goalTile.second)))
+        gStart[startKey] = 0f
+        openGoal.add(PathNode(goalTile.first, goalTile.second, 0f, heuristic(goalTile.first, goalTile.second, startTile.first, startTile.second)))
+        gGoal[goalKey] = 0f
 
+        // 方向编码 0..7，与 dirs 顺序一致（PathPoint.getDirection 8 向）。
         val dirs = arrayOf(
             intArrayOf(1, 0), intArrayOf(1, 1), intArrayOf(0, 1), intArrayOf(-1, 1),
             intArrayOf(-1, 0), intArrayOf(-1, -1), intArrayOf(0, -1), intArrayOf(1, -1),
         )
 
-        while (open.isNotEmpty()) {
-            val cur = open.poll()
+        var meetKey: Long? = null
+        var bestMeet = Float.MAX_VALUE
+
+        fun expand(
+            open: java.util.PriorityQueue<PathNode>,
+            gScore: HashMap<Long, Float>,
+            cameFrom: HashMap<Long, Long>,
+            closed: HashSet<Long>,
+            otherG: HashMap<Long, Float>,
+            otherOpen: java.util.PriorityQueue<PathNode>,
+            towardGoal: Pair<Int, Int>,
+            otherSide: String,
+        ): Long? {
+            val cur = open.poll() ?: return null
             val curKey = key(cur.col, cur.row)
-            if (curKey == goalKey) break
-            val curG = gScore[curKey] ?: continue
-            for (d in dirs) {
+            if (closed.contains(curKey)) return null
+            closed.add(curKey)
+            val curG = gScore[curKey] ?: return null
+            if (otherG.containsKey(curKey)) {
+                val total = curG + (otherG[curKey] ?: 0f)
+                if (total < bestMeet) {
+                    bestMeet = total
+                    meetKey = curKey
+                }
+            }
+            val parentDir = cameFrom[curKey]?.let {
+                val pc = (it shr 32).toInt(); val pr = it.toInt()
+                directionOf(pc, pr, cur.col, cur.row)
+            } ?: -1
+            for (dir in dirs.indices) {
+                val d = dirs[dir]
                 val nc = cur.col + d[0]
                 val nr = cur.row + d[1]
                 if (!inBounds(nc, nr)) continue
@@ -532,32 +894,119 @@ class EngineMap(
                     if (!isTilePassable(cur.col, nr, type, radius) || !isTilePassable(nc, cur.row, type, radius)) continue
                 }
                 if (!isTilePassable(nc, nr, type, radius)) continue
-                // 地形代价（对齐 PathEngine.getTileCost 125-137 / PathSolver.getTileScore）：
-                // 软阻挡等级（small-rock=40）增加通行代价，不硬挡；硬阻挡已在上面拦截。
-                val stepCost = (if (diagonal) 14f else 10f) + tileCost(type, nc, nr)
-                val ng = curG + stepCost
+                // 步代价（PathSolver 582/584：正交 10 / 对角 14 + 地形 +1 基础；586-591 方向切换代价；
+                // 593-595 邻近代价惩罚 (4-f)*n6；596-598 低 clearance 惩罚 100）。
+                var step = (if (diagonal) 14f else 10f) + 1f + tileCost(type, nc, nr)
+                if (parentDir >= 0 && parentDir != dir) step += directionChangeCost(parentDir, dir).toFloat()
+                val fVal = proximityCostAt(nc, nr)
+                step += (4 - fVal) * 10f
+                val ng = curG + step
                 val nKey = key(nc, nr)
                 if (ng < (gScore[nKey] ?: Float.MAX_VALUE)) {
                     gScore[nKey] = ng
                     cameFrom[nKey] = curKey
-                    open.add(PathNode(nc, nr, ng, ng + heuristic(nc, nr, goalTile.first, goalTile.second)))
+                    val h = heuristic(nc, nr, towardGoal.first, towardGoal.second)
+                    open.add(PathNode(nc, nr, ng, ng + h))
                 }
             }
+            return null
         }
 
-        if (!gScore.containsKey(goalKey)) return emptyList()
+        // 交替扩展两端 open list（对齐 PathSolver o/p 双列表）；任一侧耗尽即停。
+        var safety = widthTiles * heightTiles
+        while ((openStart.isNotEmpty() || openGoal.isNotEmpty()) && safety-- > 0) {
+            if (openStart.isNotEmpty()) {
+                expand(openStart, gStart, cameFromStart, closedStart, gGoal, openGoal, goalTile, "goal")
+            }
+            if (openGoal.isNotEmpty()) {
+                expand(openGoal, gGoal, cameFromGoal, closedGoal, gStart, openStart, startTile, "start")
+            }
+            if (meetKey != null && bestMeet < Float.MAX_VALUE) break
+        }
 
-        // 回溯
-        val path = ArrayList<Pair<Int, Int>>()
-        var cur: Long? = goalKey
+        val meeting = meetKey ?: run {
+            // 未在两侧交汇（目标恰在起点侧连通图内）：回退单端回溯到目标格。
+            if (gStart.containsKey(goalKey)) goalKey else return emptyList()
+        }
+
+        // 拼接 start → meeting + meeting → goal 两段路径。
+        val pathTile = ArrayList<Pair<Int, Int>>()
+        var cur: Long? = meeting
         while (cur != null) {
-            val c = (cur shr 32).toInt()
-            val r = cur.toInt()
-            path.add(c to r)
-            cur = cameFrom[cur]
+            val c = (cur shr 32).toInt(); val r = cur.toInt()
+            pathTile.add(c to r)
+            cur = cameFromStart[cur]
         }
-        path.reverse()
-        return path.map { tileCenter(it.first, it.second) }
+        pathTile.reverse()
+        cur = cameFromGoal[meeting]
+        val tail = ArrayList<Pair<Int, Int>>()
+        while (cur != null) {
+            val c = (cur shr 32).toInt(); val r = cur.toInt()
+            tail.add(c to r)
+            cur = cameFromGoal[cur]
+        }
+        pathTile.addAll(tail)
+
+        val smoothed = smoothPath(pathTile, type, radius)
+        return smoothed.map { tileCenter(it.first, it.second) }
+    }
+
+    /** 方向编码：从父格到当前格的 8 向索引。 */
+    private fun directionOf(pc: Int, pr: Int, cc: Int, cr: Int): Int {
+        val dc = cc - pc
+        val dr = cr - pr
+        return when {
+            dc == 1 && dr == 0 -> 0
+            dc == 1 && dr == 1 -> 1
+            dc == 0 && dr == 1 -> 2
+            dc == -1 && dr == 1 -> 3
+            dc == -1 && dr == 0 -> 4
+            dc == -1 && dr == -1 -> 5
+            dc == 0 && dr == -1 -> 6
+            dc == 1 && dr == -1 -> 7
+            else -> 0
+        }
+    }
+
+    /** 方向切换代价（PathSolver.directionChangeCost 228-243）：转向 1 位 4，2 位 21，≥3 位 25。 */
+    private fun directionChangeCost(a: Int, b: Int): Int {
+        if (a == b) return 0
+        var diff = kotlin.math.abs(a - b)
+        if (diff > 4) diff = 8 - diff
+        return when (diff) { 1 -> 4; 2 -> 21; else -> 25 }
+    }
+
+    /** 路径平滑：贪心拉直可直线通行的段（waypoint 简化，对齐 PathEngine 路径后处理语义）。 */
+    private fun smoothPath(path: List<Pair<Int, Int>>, type: String, radius: Float): List<Pair<Int, Int>> {
+        if (path.size <= 2) return path
+        val out = ArrayList<Pair<Int, Int>>()
+        var i = 0
+        out.add(path[0])
+        while (i < path.size - 1) {
+            var j = path.size - 1
+            while (j > i + 1 && !lineOfSight(path[i], path[j], type, radius)) j--
+            out.add(path[j])
+            i = j
+        }
+        return out
+    }
+
+    /** 两格之间 Bresenham 采样，中间格全部可通行则视为直线可达。 */
+    private fun lineOfSight(a: Pair<Int, Int>, b: Pair<Int, Int>, type: String, radius: Float): Boolean {
+        var c0 = a.first; var r0 = a.second
+        val c1 = b.first; val r1 = b.second
+        val dc = kotlin.math.abs(c1 - c0); val dr = kotlin.math.abs(r1 - r0)
+        val stepC = if (c1 > c0) 1 else -1
+        val stepR = if (r1 > r0) 1 else -1
+        var err = dc - dr
+        while (true) {
+            if (!isTilePassable(c0, r0, type, radius)) return false
+            if (c0 == c1 && r0 == r1) break
+            val e2 = 2 * err
+            if (e2 > -dr) { err -= dr; c0 += stepC }
+            if (e2 < dc) { err += dc; r0 += stepR }
+        }
+        return true
     }
 
     private fun heuristic(c: Int, r: Int, g: Int, h: Int): Float {
@@ -643,6 +1092,10 @@ object EngineMapLoader {
                 extractUnitsFromLayer(layer, tilesets, tileWidth, tileHeight, units, warnings)
             }
         }
+        // 源码 TileMap.java:1117-1119：缺少 Ground 层时抛 MapLoadException；这里降级为警告（引擎仍可解析其余结构）。
+        if (layers.none { it.isGroundLayer }) {
+            warnings.add("地图缺少 Ground 层")
+        }
 
         // 3) objectgroups（对齐 TileMap 1135-1140 / MapObjectLayer 44-68）
         val objects = ArrayList<MapObject>()
@@ -653,7 +1106,7 @@ object EngineMapLoader {
             val layerName = groupEl.getAttribute("name")
             val objEls = groupEl.getElementsByTagName("object")
             for (j in 0 until objEls.length) {
-                val info = parseObject(objEls.item(j) as Element, layerName, j)
+                val info = parseObject(objEls.item(j) as Element, layerName, j, tilesets)
                 objectInfos.add(info)
                 objects.add(
                     MapObject(info.name, info.type, info.x, info.y, info.width, info.height, info.properties)
@@ -682,6 +1135,9 @@ object EngineMapLoader {
                     tileY = tileY,
                     worldX = obj.x,
                     worldY = obj.y,
+                    randomRotate = obj.prop("randomRotate") != null,
+                    isBuilder = "builder".equals(unit, ignoreCase = true) || "builder".equals(custom, ignoreCase = true),
+                    isCommandCenter = "commandCenter".equals(unit, ignoreCase = true) || "commandCenter".equals(custom, ignoreCase = true),
                 )
             )
         }
@@ -815,6 +1271,8 @@ object EngineMapLoader {
 
         val isGround = lower == "ground"
         val isItems = lower.contains("items")
+        val isObjects = lower == "objects"
+        val isGroundOverlay = lower == "pathingoverride"
         val isUnits = lower == "units"
         val isSet = lower == "set" || lower == "set-disabled" || opacity == 0f
 
@@ -840,6 +1298,8 @@ object EngineMapLoader {
             isItemsLayer = isItems,
             isUnitsLayer = isUnits,
             isSetLayer = isSet,
+            isObjectsLayer = isObjects,
+            isGroundOverlayLayer = isGroundOverlay,
             rawTiles = rawTiles,
         )
     }
@@ -933,6 +1393,9 @@ object EngineMapLoader {
                         tileY = row,
                         worldX = col * tileWidth + tileWidth / 2f,
                         worldY = row * tileHeight + tileHeight / 2f,
+                        randomRotate = props["randomRotate"] != null,
+                        isBuilder = "builder".equals(unit, ignoreCase = true) || "builder".equals(custom, ignoreCase = true),
+                        isCommandCenter = "commandCenter".equals(unit, ignoreCase = true) || "commandCenter".equals(custom, ignoreCase = true),
                     )
                 )
             }
@@ -949,7 +1412,12 @@ object EngineMapLoader {
     }
 
     /** 解析单个 TMX 对象（对齐 MapObject.java:89-140），并按源码分类为 MapObjectKind。 */
-    private fun parseObject(objEl: Element, layerName: String, index: Int): MapObjectInfo {
+    private fun parseObject(
+        objEl: Element,
+        layerName: String,
+        index: Int,
+        tilesets: List<TilesetInfo>,
+    ): MapObjectInfo {
         val name = objEl.getAttribute("name")
         val type = objEl.getAttribute("type").ifEmpty { null }
         val x = objEl.floatAttr("x", 0f)
@@ -959,12 +1427,18 @@ object EngineMapLoader {
         // 源码 103-105 行：rotation 属性读入后减 90°；这里保留原始角度供调用方换算。
         val rotation = objEl.floatAttr("rotation", 0f)
         val props = parseProperties(objEl)
-        val gid = if (objEl.hasAttribute("gid")) objEl.intAttr("gid", -1) else -1
+        val rawGid = if (objEl.hasAttribute("gid")) objEl.intAttr("gid", -1) else -1
+        val cleanGid = if (rawGid > 0) rawGid and 0x1FFFFFFF else -1
+        val (tilesetIndex, tileIndex) = if (cleanGid > 0) {
+            val hit = resolveGidLocal(tilesets, cleanGid)
+            (hit?.first ?: -1) to (hit?.second ?: -1)
+        } else -1 to -1
 
         val kind = when {
             name.equals("map_info", ignoreCase = true) -> MapObjectKind.MAP_INFO
             type != null && type.equals("team_info", ignoreCase = true) -> MapObjectKind.TEAM_INFO
             props.containsKey("unit") || props.containsKey("customUnit") -> MapObjectKind.UNIT
+            type != null && type.equals("objective", ignoreCase = true) -> MapObjectKind.OBJECTIVE
             else -> MapObjectKind.TRIGGER
         }
         return MapObjectInfo(
@@ -979,7 +1453,9 @@ object EngineMapLoader {
             height = height,
             rotation = rotation,
             properties = props,
-            gid = gid,
+            gid = rawGid,
+            tilesetIndex = tilesetIndex,
+            tileIndex = tileIndex,
             kind = kind,
         )
     }

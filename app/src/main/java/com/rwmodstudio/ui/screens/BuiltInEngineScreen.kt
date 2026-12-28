@@ -16,6 +16,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
@@ -78,10 +79,10 @@ fun BuiltInEngineScreen(
     // ===== 模拟器状态 =====
     var simulator by remember { mutableStateOf<EngineSimulator?>(null) }
     var snapshot by remember { mutableStateOf<SimSnapshot?>(null) }
-    var playing by remember { mutableStateOf(false) }
-    var autoPatrol by remember { mutableStateOf(true) }
-    var speed by remember { mutableFloatStateOf(1f) }
-    var bottomTab by remember { mutableIntStateOf(0) }
+    var playing by rememberSaveable { mutableStateOf(false) }
+    var autoPatrol by rememberSaveable { mutableStateOf(true) }
+    var speed by rememberSaveable { mutableFloatStateOf(1f) }
+    var bottomTab by rememberSaveable { mutableIntStateOf(0) }
 
     // ===== 视角（pan/zoom） =====
     var zoom by remember { mutableFloatStateOf(1f) }
@@ -92,17 +93,20 @@ fun BuiltInEngineScreen(
     // ===== 地图状态 =====
     var vanillaMaps by remember { mutableStateOf<List<EngineMapEntry>>(emptyList()) }
     var projectMaps by remember { mutableStateOf<List<EngineMapEntry>>(emptyList()) }
-    var mapLabel by remember { mutableStateOf("平地测试场") }
+    var mapLabel by rememberSaveable { mutableStateOf(BuiltInTerrain.GRASS.label) }
+    // 内置纯地形（与原版/项目 TMX 地图并存）：默认可切换的纯地形测试场。
+    var terrain by rememberSaveable { mutableStateOf(BuiltInTerrain.GRASS) }
     var map by remember { mutableStateOf<EngineMap?>(null) }
     var mapBitmaps by remember { mutableStateOf<List<ImageBitmap?>>(emptyList()) }
     var mapLoadError by remember { mutableStateOf<String?>(null) }
     var mapMenuExpanded by remember { mutableStateOf(false) }
 
     // ===== 交互模式：true = 点击画布放置敌方靶标；false = 设置移动目标 =====
-    var enemyMode by remember { mutableStateOf(false) }
+    var enemyMode by rememberSaveable { mutableStateOf(false) }
 
     // ---------- 加载单位 + 全量验证 + 解析贴图 ----------
-    LaunchedEffect(loadTick) {
+    // 键包含 filePath / projectRoot / initialText：切换单位或模组后重新装载，避免复用上一次的规格/贴图。
+    LaunchedEffect(filePath, projectRoot, initialText, loadTick) {
         loading = true
         loadError = null
         playing = false
@@ -162,7 +166,8 @@ fun BuiltInEngineScreen(
 
             vanillaMaps = EngineMapAssets.listVanillaMaps(context)
             projectMaps = EngineMapAssets.listProjectMaps(loaded.root)
-            mapLabel = "平地测试场"
+            terrain = BuiltInTerrain.GRASS
+            mapLabel = terrain.label
             map = null
             mapBitmaps = emptyList()
             mapLoadError = null
@@ -175,9 +180,10 @@ fun BuiltInEngineScreen(
         }
     }
 
-    // ---------- 地图选择 / 装载 ----------
+    // ---------- 地图选择 / 装载（单一来源：按 mapLabel 解析 平地测试场 / 内置纯地形 / TMX 条目） ----------
     LaunchedEffect(mapLabel, simulator) {
         val sim = simulator ?: return@LaunchedEffect
+        // 1) 无地图平地测试场（渲染层画纯色网格兜底）。
         if (mapLabel == "平地测试场") {
             sim.setMap(null, "平地测试场")
             map = null
@@ -187,6 +193,20 @@ fun BuiltInEngineScreen(
             snapshot = sim.snapshot()
             return@LaunchedEffect
         }
+        // 2) 内置四种纯地形（全草地/全沙漠/全荒土/全海洋），按 label 匹配，不引用已删的原版 TMX 资源。
+        val builtIn = BuiltInTerrain.entries.firstOrNull { it.label == mapLabel }
+        if (builtIn != null) {
+            terrain = builtIn
+            val built = EngineMapAssets.buildMap(builtIn)
+            sim.setMap(built, builtIn.label)
+            map = built
+            mapBitmaps = emptyList()
+            mapLoadError = null
+            sim.reset(autoPatrol)
+            snapshot = sim.snapshot()
+            return@LaunchedEffect
+        }
+        // 3) 项目内 TMX 地图（原版打包地图已随 assets 删除，vanillaMaps 恒为空，此分支仅承接项目地图）。
         val entry = (vanillaMaps + projectMaps).firstOrNull { it.label == mapLabel } ?: return@LaunchedEffect
         val result = withContext(Dispatchers.IO) {
             EngineMapAssets.load(context, resolvedRoot, entry)
@@ -298,6 +318,14 @@ fun BuiltInEngineScreen(
                     DropdownMenu(expanded = mapMenuExpanded, onDismissRequest = { mapMenuExpanded = false }) {
                         MapEntryItem("平地测试场", selected = mapLabel == "平地测试场") {
                             mapLabel = "平地测试场"; mapMenuExpanded = false
+                        }
+                        HorizontalDivider()
+                        EngineMapAssets.listBuiltInMaps().forEach { t ->
+                            MapEntryItem(t.label, selected = mapLabel == t.label) {
+                                terrain = t
+                                mapLabel = t.label
+                                mapMenuExpanded = false
+                            }
                         }
                         if (vanillaMaps.isNotEmpty()) {
                             HorizontalDivider()

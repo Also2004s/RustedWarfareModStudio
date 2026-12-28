@@ -587,4 +587,423 @@ class EngineWeaponTest {
             rotationDeg = 0f, targetX = target.x, targetY = target.y
         )
     }
+
+    private fun projectileWith(
+        params: ProjectileParams,
+        x: Float = 0f, y: Float = 0f, vx: Float = 0f, vy: Float = 0f,
+        targetId: String? = null, ownerTeam: Int = 0, posZ: Float = 0f, velocityZ: Float = 0f
+    ): WeaponProjectile = WeaponProjectile(
+        id = 99, ownerId = "self", ownerTeam = ownerTeam,
+        x = x, y = y, vx = vx, vy = vy,
+        lifeTicks = 60f, traveled = 0f,
+        params = params, targetId = targetId,
+        sourceX = x, sourceY = y,
+        rotationDeg = 0f, targetX = x, targetY = y,
+        posZ = posZ, velocityZ = velocityZ
+    )
+
+    // ------------------------------------------------------------------
+    // 弹道高度：gravity / trueGravity / ballistic 顶点与俯冲（Projectile.java:951-995）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `gravity pulls projectile z down while above ground`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60,
+            gravity = 2f, startZ = 10f
+        )
+        val p = projectileWith(params, posZ = 10f)
+        ProjectileStepper.stepProjectile(p, 1f, emptyList())
+        assertEquals(8f, p.posZ, 0.001f, "gravity 应递减 posZ（Projectile.java:955-958）")
+    }
+
+    @Test
+    fun `trueGravity drains vertical velocity`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60,
+            trueGravity = 1f, startZ = 5f
+        )
+        val p = projectileWith(params, posZ = 5f, velocityZ = 3f)
+        ProjectileStepper.stepProjectile(p, 1f, emptyList())
+        assertEquals(2f, p.velocityZ, 0.001f, "trueGravity 应递减 velocityZ（Projectile.java:959-962）")
+    }
+
+    @Test
+    fun `ballistic rises toward apex then flags reached`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60,
+            ballistic = true, maxHeight = 60f
+        )
+        val p = projectileWith(params, vx = 5f, vy = 0f, posZ = 0f)
+        repeat(20) { ProjectileStepper.stepProjectile(p, 1f, emptyList()) }
+        assertTrue(p.reachedApex, "弹道到达顶点后应置 reachedApex（Projectile.java:981-988）")
+        assertTrue(p.posZ >= 59f, "顶点高度应接近 maxHeight，实际 ${p.posZ}")
+    }
+
+    // ------------------------------------------------------------------
+    // 高低空 / 类别命中过滤（Projectile.java:1591-1600, 1078-1082）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `excludesAirFalse blocks flying when not matching altitude`() {
+        // matchesTargetAltitude=false 时走 excludesAir 分支（Projectile.java:1598-1599）
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60,
+            excludesAir = false, matchesTargetAltitude = false
+        )
+        val flying = TargetCandidate("air", 5f, 0f, team = 1, isFlying = true, hp = 30f)
+        val p = projectileWith(params, targetId = flying.id)
+        assertNull(ProjectileStepper.stepProjectile(p, 1f, listOf(flying)).directHit)
+    }
+
+    @Test
+    fun `default altitude matching keeps ground shell away from flying`() {
+        // 源码实例默认 matchesTargetAltitude=true（Projectile.java:290）：地面弹道(z<5)不命中飞行单位
+        val params = ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60)
+        val flying = TargetCandidate("air", 5f, 0f, team = 1, isFlying = true, hp = 30f)
+        val p = projectileWith(params, targetId = flying.id, posZ = 0f)
+        assertNull(ProjectileStepper.stepProjectile(p, 1f, listOf(flying)).directHit)
+
+        // 同层地面目标可命中
+        val ground = TargetCandidate("g", 5f, 0f, team = 1, hp = 30f)
+        val p2 = projectileWith(params, targetId = ground.id, posZ = 0f)
+        assertNotNull(ProjectileStepper.stepProjectile(p2, 1f, listOf(ground)).directHit)
+    }
+
+    @Test
+    fun `submerged target needs canHitSubmerged`() {
+        val underwater = TargetCandidate("sub", 5f, 0f, team = 1, isUnderwater = true, posZ = -10f, hp = 30f)
+
+        val blocked = projectileWith(
+            ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60),
+            targetId = underwater.id, posZ = 0f
+        )
+        assertNull(ProjectileStepper.stepProjectile(blocked, 1f, listOf(underwater)).directHit)
+
+        val allowed = projectileWith(
+            ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60, canHitSubmerged = true),
+            targetId = underwater.id, posZ = -10f
+        )
+        assertNotNull(ProjectileStepper.stepProjectile(allowed, 1f, listOf(underwater)).directHit)
+    }
+
+    @Test
+    fun `large altitude difference misses target`() {
+        val params = ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60)
+        val high = TargetCandidate("high", 5f, 0f, team = 1, posZ = 20f, hp = 30f)
+        val p = projectileWith(params, targetId = high.id, posZ = 0f)
+        assertNull(ProjectileStepper.stepProjectile(p, 1f, listOf(high)).directHit)
+    }
+
+    // ------------------------------------------------------------------
+    // 伤害倍率：船体 / 飞行 / 偏转（BaseUnit.java:1611-1637；CustomUnit.java:4362-4374）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `hull multiplier reduces health damage`() {
+        val state = WeaponUnitState(emptyList(), hp = 100f, shield = 0f, armour = 0f)
+        val applied = state.applyDamage(amount = 20f, hullMult = 0.5f)
+        assertEquals(10f, applied, 0.001f)
+        assertEquals(90f, state.hp, 0.001f)
+    }
+
+    @Test
+    fun `shield deflect multiplier reduces spillover to hull`() {
+        val state = WeaponUnitState(emptyList(), hp = 100f, shield = 10f, armour = 0f)
+        // 护盾承伤倍率 1：shieldHit=20，护盾 10<20 被击穿；溢出按偏转倍率 0.5 衰减（BaseUnit.java:1614-1622）
+        val applied = state.applyDamage(amount = 20f, shieldMult = 1f, shieldDeflectMult = 0.5f, hullMult = 1f)
+        assertEquals(15f, applied, 0.001f)
+        assertEquals(0f, state.shield, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 拦截 / 反导（ProjectileInterceptorHook.java:46-69；Projectile.java:1248-1255）
+    // ------------------------------------------------------------------
+
+    private fun interceptorWeapon(tags: String?): WeaponSystem {
+        val turret = TurretParams(
+            index = 0, x = 0f, y = 0f, projectileIndex = 1, canShoot = true,
+            turnSpeed = 4f,
+            interceptTags = tags
+        )
+        return WeaponSystem(
+            WeaponParams(
+                maxAttackRange = 130f,
+                shootDelayTicks = 75,
+                turretSize = 20f,
+                turretTurnSpeed = 4f,
+                canAttack = true,
+                canAttackLandUnits = true,
+                turrets = listOf(turret),
+                projectiles = mapOf(1 to tankProjectile())
+            )
+        )
+    }
+
+    @Test
+    fun `intercept selects matching tagged enemy missile in range`() {
+        val weapon = interceptorWeapon("missile")
+        val incoming = projectileWith(
+            ProjectileParams(index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60, tags = "missile"),
+            x = 30f, y = 0f, ownerTeam = 1
+        )
+        val hit = weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(incoming))
+        assertNotNull(hit)
+        assertEquals(incoming.id, hit!!.id)
+    }
+
+    @Test
+    fun `intercept ignores non matching ally or already locked missile`() {
+        val weapon = interceptorWeapon("missile")
+        val otherTag = projectileWith(
+            ProjectileParams(index = 1, tags = "shell"), x = 30f, y = 0f, ownerTeam = 1
+        )
+        val ally = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 0
+        )
+        val locked = projectileWith(
+            ProjectileParams(index = 1, tags = "missile"), x = 30f, y = 0f, ownerTeam = 1
+        )
+        locked.intercepted = true
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(otherTag)))
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(ally)))
+        assertNull(weapon.findInterceptTarget(0f, 0f, 0, weapon.params.turrets[0], listOf(locked)))
+    }
+
+    @Test
+    fun `interceptor child destroys parent missile on hit`() {
+        val parent = projectileWith(
+            ProjectileParams(index = 1, directDamage = 20f, speed = 5f, lifeTicks = 60, tags = "missile"),
+            ownerTeam = 1
+        )
+        val child = projectileWith(
+            ProjectileParams(index = 2, directDamage = 5f, speed = 0f, lifeTicks = 60),
+            x = 0f, y = 0f, ownerTeam = 0
+        )
+        child.parentProjectile = parent
+
+        val target = TargetCandidate("t", 5f, 0f, team = 1, hp = 30f)
+        val res = ProjectileStepper.stepProjectile(child, 1f, listOf(target))
+
+        assertTrue(parent.dead, "拦截者命中后父（来袭）投射物应被销毁（Projectile.java:1249-1253）")
+        assertEquals(parent.id.toString(), res.interceptedParentId)
+    }
+
+    // ------------------------------------------------------------------
+    // 命中派生投射物（ProjectileTemplate.java:80-84；UnitSpawnEntry.java:7-33）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `explode spawns derived projectile with inherited owner and damage multiplier`() {
+        val spec = DerivedProjectileSpec(reference = "child", damageMultiplier = 0.5f)
+        val params = ProjectileParams(
+            index = 1, directDamage = 20f, speed = 0f, lifeTicks = 60,
+            spawnOnExplode = listOf(spec)
+        )
+        val p = projectileWith(params, targetId = "t", ownerTeam = 7)
+        val target = TargetCandidate("t", 5f, 0f, team = 1, hp = 30f)
+
+        val res = ProjectileStepper.stepProjectile(p, 1f, listOf(target))
+
+        assertEquals(1, res.spawned.size)
+        val child = res.spawned[0]
+        assertEquals(p, child.parentProjectile)
+        assertEquals(1, child.depth)
+        assertEquals(7, child.ownerTeam)
+        assertEquals("child", child.spawnReference)
+        assertEquals(10f, child.params.directDamage, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 命中去重（Projectile.java:153,1575,1630-1634）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `tracked hit unit is recorded in hitUnits`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60, trackHitUnits = true
+        )
+        val p = projectileWith(params, targetId = "t")
+        val target = TargetCandidate("t", 5f, 0f, team = 1, hp = 30f)
+        ProjectileStepper.stepProjectile(p, 1f, listOf(target))
+        assertTrue(p.hitUnits.contains("t"), "命中单位应记入 hitUnits")
+    }
+
+    // ------------------------------------------------------------------
+    // 地形阻挡（Projectile.java:1109-1114）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `terrain collision stops projectile on blocked tile`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60, collidesWithTerrain = true
+        )
+        val blocked = projectileWith(params, x = 0f, y = 0f, vx = 5f, vy = 0f)
+        val res = ProjectileStepper.stepProjectile(blocked, 1f, emptyList()) { _, _ -> false }
+        assertTrue(res.hitTerrain)
+        assertTrue(blocked.dead)
+        assertNull(res.directHit)
+    }
+
+    @Test
+    fun `open tile does not block projectile`() {
+        val params = ProjectileParams(
+            index = 1, directDamage = 10f, speed = 5f, lifeTicks = 60, collidesWithTerrain = true
+        )
+        val p = projectileWith(params, x = 0f, y = 0f, vx = 5f, vy = 0f)
+        val res = ProjectileStepper.stepProjectile(p, 1f, emptyList()) { _, _ -> true }
+        assertFalse(res.hitTerrain)
+    }
+
+    // ==================================================================
+    // 第二波：充能（warmup）/ 近距转向速率 / 终点爆炸条件 / 高度层匹配
+    // 依据：OrderableUnit.java:3288-3336；Projectile.java:910-913,1090-1092,1594-1600
+    // ==================================================================
+
+    // ------------------------------------------------------------------
+    // 17. 充能：接敌累积到 warmup 才允许开火；脱离目标按 callDownRate 回落；
+    //     开火后清零（warmupNoReset 除外）
+    // ------------------------------------------------------------------
+
+    private fun warmupWeapon(warmup: Float, warmupNoReset: Boolean = false, callDownRate: Float = 4f,
+                             transfer: Float = 0f): WeaponSystem {
+        val turret = TurretParams(
+            index = 0, x = 0f, y = 0f, projectileIndex = 1, turnSpeed = 4f,
+            shootDelayTicks = 75f,
+            warmup = warmup, warmupNoReset = warmupNoReset,
+            warmupCallDownRate = callDownRate, warmupShootDelayTransfer = transfer
+        )
+        return WeaponSystem(
+            WeaponParams(
+                maxAttackRange = 130f, shootDelayTicks = 75, turretSize = 20f,
+                turretTurnSpeed = 4f, canAttack = true, canAttackLandUnits = true,
+                turrets = listOf(turret), projectiles = mapOf(1 to tankProjectile())
+            )
+        )
+    }
+
+    @Test
+    fun `warmup blocks firing until charge accumulates`() {
+        val weapon = warmupWeapon(warmup = 3f)
+        val turret = weapon.params.turrets[0]
+        val state = TurretState(angleDeg = 0f)
+
+        // 未充能：冷却虽归零，canFire 被充能门禁拦住
+        assertFalse(weapon.canFire(state, turret))
+
+        // 接敌累积 2 tick：进度 2 < 3，仍不可开火
+        weapon.stepWarmup(state, turret, engaged = true, dt = 1f)
+        weapon.stepWarmup(state, turret, engaged = true, dt = 1f)
+        assertEquals(2f, state.warmupProgress, 0.001f)
+        assertFalse(weapon.canFire(state, turret))
+
+        // 再充 1 tick 满 3：可开火
+        weapon.stepWarmup(state, turret, engaged = true, dt = 1f)
+        assertEquals(3f, state.warmupProgress, 0.001f)
+        assertTrue(weapon.canFire(state, turret))
+
+        val shot = weapon.fire(state, turret, 0f, 0f, 0f, 50f, 0f, "self", 0)
+        assertNotNull(shot)
+        // 非 noReset：开火后充能清零，冷却 75
+        assertEquals(0f, state.warmupProgress, 0.001f)
+        assertEquals(75f, state.cooldownTicks, 0.001f)
+        assertFalse(weapon.canFire(state, turret))
+    }
+
+    @Test
+    fun `warmup decays toward zero when disengaged`() {
+        val weapon = warmupWeapon(warmup = 3f, callDownRate = 4f)
+        val turret = weapon.params.turrets[0]
+        val state = TurretState(angleDeg = 0f, warmupProgress = 3f)
+
+        // 无目标：按 callDownRate 4/tick 回落
+        weapon.stepWarmup(state, turret, engaged = false, dt = 1f)
+        assertEquals(0f, state.warmupProgress, 0.001f)
+
+        // 部分进度回落不会过冲
+        val state2 = TurretState(angleDeg = 0f, warmupProgress = 2f)
+        weapon.stepWarmup(state2, turret, engaged = false, dt = 1f)
+        assertEquals(0f, state2.warmupProgress, 0.001f)
+    }
+
+    @Test
+    fun `warmupNoReset keeps charge after firing`() {
+        val weapon = warmupWeapon(warmup = 3f, warmupNoReset = true)
+        val turret = weapon.params.turrets[0]
+        val state = TurretState(angleDeg = 0f, warmupProgress = 3f)
+
+        weapon.fire(state, turret, 0f, 0f, 0f, 50f, 0f, "self", 0)
+        assertEquals(3f, state.warmupProgress, 0.001f, "warmupNoReset 开火后保留进度")
+    }
+
+    @Test
+    fun `warmup shoot delay transfer reduces cooldown by charge ratio`() {
+        // transfer=4、warmup=10、充能满额 → 抵扣 4*1=4；冷却 75-4=71（CustomUnit.java:2826-2829）
+        val weapon = warmupWeapon(warmup = 10f, transfer = 4f)
+        val turret = weapon.params.turrets[0]
+        val state = TurretState(angleDeg = 0f, warmupProgress = 10f)
+
+        weapon.fire(state, turret, 0f, 0f, 0f, 50f, 0f, "self", 0)
+        assertEquals(71f, state.cooldownTicks, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 18. 近距转向速率：距离²<225（15px）时切换 turnSpeedWhenNear
+    //     依据：Projectile.java:910-913
+    // ------------------------------------------------------------------
+
+    private fun turningProjectile(nearTurn: Float, targetX: Float, targetY: Float) =
+        ProjectileParams(index = 1, directDamage = 10f, speed = 0f, lifeTicks = 60,
+            turnSpeed = 2f, turnSpeedWhenNear = nearTurn)
+
+    @Test
+    fun `near turn speed engages only within 15px`() {
+        // 近距目标 (0,5)：距离²=25<225 → 用 20°/tick
+        val near = projectileWith(turningProjectile(20f, 0f, 5f), x = 0f, y = 0f)
+        near.targetX = 0f; near.targetY = 5f; near.fliesToPosition = true
+        ProjectileStepper.stepProjectile(near, 1f, emptyList())
+        val nearTurn = near.rotationDeg
+
+        // 远距目标 (0,30)：距离²=900≥225 → 用 2°/tick
+        val far = projectileWith(turningProjectile(20f, 0f, 30f), x = 0f, y = 0f)
+        far.targetX = 0f; far.targetY = 30f; far.fliesToPosition = true
+        ProjectileStepper.stepProjectile(far, 1f, emptyList())
+        val farTurn = far.rotationDeg
+
+        assertTrue(nearTurn > farTurn, "近距转向 $nearTurn 应快于远距 $farTurn")
+        assertEquals(2f, farTurn, 0.001f, "远距 1 tick 仅转 2°")
+        assertEquals(20f, nearTurn, 0.001f, "近距 1 tick 转 20°")
+    }
+
+    // ------------------------------------------------------------------
+    // 19. 终点爆炸：寿命结束仅 explodesOnTimerEnd 触发范围伤害；targetGround 不触发
+    //     依据：Projectile.java:1090-1092；CustomUnit.java:1533
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `end-of-life splash gated by explodesOnTimerEnd not targetGround`() {
+        // 距 15：超出直接命中半径（6+6=12），但在范围半径 20 内，避免直接命中污染寿命结束分支
+        val ground = TargetCandidate("g", 15f, 0f, team = 1, hp = 30f)
+
+        // 仅 targetGround=true、explodesOnTimerEnd=false：寿命结束不产生范围伤害
+        val noBoom = projectileWith(
+            ProjectileParams(index = 1, directDamage = 0f, areaDamage = 15f, areaRadius = 20f,
+                speed = 0f, lifeTicks = 1, targetGround = true, explodesOnTimerEnd = false),
+            targetId = ground.id
+        )
+        noBoom.lifeTicks = 1f
+        val resNoBoom = ProjectileStepper.stepProjectile(noBoom, 1f, listOf(ground))
+        assertTrue(resNoBoom.areaHits.isEmpty())
+        assertTrue(noBoom.dead)
+
+        // explodesOnTimerEnd=true：寿命结束触发范围伤害
+        val boom = projectileWith(
+            ProjectileParams(index = 1, directDamage = 0f, areaDamage = 15f, areaRadius = 20f,
+                speed = 0f, lifeTicks = 1, explodesOnTimerEnd = true),
+            targetId = ground.id
+        )
+        boom.lifeTicks = 1f
+        val resBoom = ProjectileStepper.stepProjectile(boom, 1f, listOf(ground))
+        assertTrue(resBoom.areaHits.any { it.id == "g" })
+    }
 }

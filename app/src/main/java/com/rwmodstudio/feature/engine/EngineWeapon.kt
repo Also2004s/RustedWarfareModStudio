@@ -51,7 +51,9 @@ data class TargetCandidate(
     val radius: Float = 6f,
     val hp: Float = 0f,
     val isBuilding: Boolean = false,
-    val hasShield: Boolean = false
+    val hasShield: Boolean = false,
+    /** 目标当前高度 z（Projectile.java:864 f3 = targetUnit.posZ；命中高度差 f4 = f3 - posZ，1082）。 */
+    val posZ: Float = 0f
 )
 
 // ---------------------------------------------------------------------------
@@ -100,9 +102,28 @@ data class TurretParams(
     val barrelX: Float = 0f,
     val barrelY: Float = 0f,
     val shootDelayTicks: Float = -1f,
+    // ---- 充能（warmup）：对齐 OrderableUnit.advanceMovementLevelTowardTarget:3288-3336、
+    // CustomUnit.getTurretWarmup/CallDownRate/NoReset/ShootDelayTransfer:2806-2829、TurretConfig.java:195-205,384-398 ----
+    /** 充能所需 tick 数；0 = 无充能。源码 `UnitMovementData.speed` 向 `warmup` 累积。 */
+    val warmup: Float = 0f,
+    /** 开火后不清零充能进度（源码 warmupNoReset，TurretConfig.java:205,392-394）。 */
+    val warmupNoReset: Boolean = false,
+    /** 脱离目标后充能进度回落到 0 的速率（tick/tick，默认 4，TurretConfig.java:197,388-390）。 */
+    val warmupCallDownRate: Float = 4f,
+    /** 开火冷却中按剩余充能占比抵扣的量（负值方向；warmup=0 或 0 时不抵扣，CustomUnit.java:2826-2829）。 */
+    val warmupShootDelayTransfer: Float = 0f,
     val canAttackMaxAngle: Float = 5f,
     val limitingRange: Float = 99999f,
-    val limitingMinRange: Float = -1f
+    val limitingMinRange: Float = -1f,
+    // ---- 拦截/反导配置（ProjectileInterceptorHook.java:39-69；TurretConfig.java:143,235-239,539-545） ----
+    /** 可拦截的来袭投射物标签（逗号分隔，AnimationSet/AnimationTag 匹配）；null = 本炮塔不拦截。 */
+    val interceptTags: String? = null,
+    /** 来袭投射物距本单位上限（默认 2000，TurretConfig.java:237）。 */
+    val interceptUnderDistance: Float = 2000f,
+    /** 仅拦截高度高于此值的投射物（默认 -999，TurretConfig.java:239）。 */
+    val interceptOverHeight: Float = -999f,
+    /** 仅拦截「目标点在地面」的来袭投射物距本单位上限（-1 = 不限制，TurretConfig.java:235）。 */
+    val interceptTargetingGroundUnderDistance: Float = -1f
 )
 
 /**
@@ -139,6 +160,26 @@ data class TurretParams(
  * - `armourIgnore`          穿甲值（Projectile.java:151,4365；模板:235；CustomUnit.java:1508）
  * - `tags`                  投射物标签（Projectile.java:1575；模板:252），供拦截匹配；拦截本体未实现（见文件末「未支持项」）
  */
+/**
+ * 派生投射物规格（命中/爆炸/寿命结束时由父投射物生成）。
+ * 对齐源码 `UnitSpawnEntry`（game/units/custom/UnitSpawnEntry.java:7-33）与
+ * `spawnProjectilesOnCreate/Explode/EndOfLife`（ProjectileTemplate.java:80-84；CPT:167-169）：
+ * 引用目标投射物模板，携带相对偏移、数量、触发概率与伤害倍率；父投射物 `depth+1`、
+ * `parentProjectile = 父`（Projectile.java:800,1179,1520）。
+ *
+ * 本模拟器无模板名称解析注册表：[reference] 仅作标识，由上层映射到具体 `ProjectileParams`。
+ */
+data class DerivedProjectileSpec(
+    val reference: String,
+    val count: Int = 1,
+    val spawnChance: Float = 1f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetHeight: Float = 0f,
+    val offsetDir: Float = 0f,
+    val damageMultiplier: Float = 1f
+)
+
 data class ProjectileParams(
     val index: Int,
     val directDamage: Float = 0f,
@@ -153,6 +194,8 @@ data class ProjectileParams(
     val offsetY: Float = 0f,
     val acceleration: Float = 0.1f,
     val turnSpeed: Float = -1f,
+    /** 距目标 <15px（距离²<225）时改用的追踪角速度（°/tick），<0 表示不启用（Projectile.java:910-913；CPT:175；ProjectileTemplate.java:170）。 */
+    val turnSpeedWhenNear: Float = -1f,
     val targetSpeed: Float = -1f,
     val isHoming: Boolean = false,
     val targetGround: Boolean = false,
@@ -182,7 +225,45 @@ data class ProjectileParams(
     val teamColorRatio: Float = 0f,
     val lightSize: Float = 0f,
     val lightColor: Int? = null,
-    val trailEffect: String? = null
+    val trailEffect: String? = null,
+    // ---- 弹道高度 / 高低空过滤（Projectile.java:131-133,188-194,1591-1600） ----
+    /** 弹道顶点区间（默认 minHeight 40 / maxHeight 60，Projectile.java:298-299）。 */
+    val minHeight: Float = 40f,
+    val maxHeight: Float = 60f,
+    /** 仅命中与自身高度同层的目标（Projectile.java:133,1594-1597：空中 ⇔ hitZ≥5）；源码实例默认 true（Projectile.java:290）。 */
+    val matchesTargetAltitude: Boolean = true,
+    /** 不命中飞行目标（Projectile.java:131,1598-1599）。 */
+    val excludesAir: Boolean = false,
+    /** 可命中水下/下潜目标（Projectile.java:129,1591-1593）。 */
+    val canHitSubmerged: Boolean = false,
+    /** 仅伤害敌方（Projectile.java:125,1584-1585）。 */
+    val damageEnemiesOnly: Boolean = false,
+    // ---- 命中去重 / 地形 / 拦截链接（Projectile.java:153-161,24,161） ----
+    /** 记录已命中单位，防止同一目标被重复结算（Projectile.java:153,1575,1630-1634）。 */
+    val trackHitUnits: Boolean = false,
+    /** 与不可通行地形/地形阻挡碰撞（Projectile.java:161,1109-1114）。 */
+    val collidesWithTerrain: Boolean = false,
+    /** 被本投射物拦截时，父（来袭）投射物仅清零寿命而非引爆（ProjectileTemplate.java:24；Projectile.java:1249-1253）。 */
+    val killParentOnHit: Boolean = false,
+    /** 伤害类型标识（透传；类型倍率表在外部 DamageRegistry，本反编译树内缺失，见回报）。 */
+    val damageType: String? = null,
+    // ---- 派生投射物（ProjectileTemplate.java:80-84；CPT:167-169） ----
+    val spawnOnCreate: List<DerivedProjectileSpec> = emptyList(),
+    val spawnOnExplode: List<DerivedProjectileSpec> = emptyList(),
+    val spawnOnEndOfLife: List<DerivedProjectileSpec> = emptyList(),
+    // ---- 视觉透传（S2/U2 快照需要）----
+    val beamImage: String? = null,
+    val beamImageStart: String? = null,
+    val beamImageEnd: String? = null,
+    val beamImageStartRotated: Boolean = false,
+    val beamImageEndRotated: Boolean = false,
+    val beamImageOffsetRate: Float = 0f,
+    val trailEffectRate: Float = 0f,
+    val glowScale: Float = 0f,
+    val textureType: Int = 0,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0
 )
 
 /**
@@ -224,7 +305,9 @@ data class TurretState(
     var angleDeg: Float,
     var angleVelocityDeg: Float = 0f,
     var cooldownTicks: Float = 0f,
-    var recoil: Float = 0f
+    var recoil: Float = 0f,
+    /** 充能进度（tick），对齐源码 `UnitMovementData.speed`；warmup=0 时恒为 0。 */
+    var warmupProgress: Float = 0f
 )
 
 // ---------------------------------------------------------------------------
@@ -471,9 +554,74 @@ class WeaponSystem(
         return checkAim(state, turret, selfX, selfY, selfHeadingDeg, target.x, target.y).ok
     }
 
-    /** 是否可开火：武器可攻击、炮塔可射击、冷却归零。冷却语义见 advanceMovementLevelTowardTarget:3308。 */
+    /**
+     * 反导索敌：从来袭投射物中选出可拦截的最近目标（`ProjectileInterceptorHook.run`，46-69）。
+     * 条件：炮塔配置拦截标签；来袭投射物存活、未被锁定；标签相交；高度高于 interceptOverHeight；
+     * 距本单位 < interceptUnderDistance；地面目标距落点 < interceptTargetingGroundUnderDistance；
+     * 来源非同盟。选中后由上层调用 [markIntercepted] 锁定，避免重复拦截。
+     */
+    fun findInterceptTarget(
+        selfX: Float,
+        selfY: Float,
+        selfTeam: Int,
+        turret: TurretParams,
+        incoming: List<WeaponProjectile>
+    ): WeaponProjectile? {
+        if (turret.interceptTags == null) return null
+        var best: WeaponProjectile? = null
+        var bestSq = Float.MAX_VALUE
+        for (q in incoming) {
+            if (q.dead || q.lifeTicks <= 0f) continue
+            if (q.intercepted) continue
+            if (!ProjectileStepper.tagsIntersects(turret.interceptTags, q.params.tags)) continue
+            if (q.posZ < turret.interceptOverHeight) continue
+            val dSq = distanceSq(selfX, selfY, q.x, q.y)
+            if (dSq > turret.interceptUnderDistance * turret.interceptUnderDistance) continue
+            if (turret.interceptTargetingGroundUnderDistance >= 0f && q.fliesToPosition) {
+                val gR = turret.interceptTargetingGroundUnderDistance
+                val gSq = distanceSq(selfX, selfY, q.targetX, q.targetY)
+                if (gSq > gR * gR) continue
+            }
+            if (!isEnemy(selfTeam, q.ownerTeam)) continue
+            if (dSq < bestSq) {
+                bestSq = dSq
+                best = q
+            }
+        }
+        return best
+    }
+
+    /** 锁定已选中的来袭投射物（hook 59 `hasInterceptor` 语义）。 */
+    fun markIntercepted(q: WeaponProjectile) {
+        q.intercepted = true
+    }
+
+    /**
+     * 是否可开火：武器可攻击、炮塔可射击、冷却归零、充能已满。
+     * 冷却语义见 advanceMovementLevelTowardTarget:3308；充能门禁见 3295-3306,3313-3322。
+     */
     fun canFire(state: TurretState, turret: TurretParams): Boolean {
-        return params.canAttack && turret.canShoot && state.cooldownTicks <= 0f
+        if (!params.canAttack || !turret.canShoot || state.cooldownTicks > 0f) return false
+        if (turret.warmup > 0f && state.warmupProgress < turret.warmup) return false
+        return true
+    }
+
+    /**
+     * 推进充能进度。对齐 `OrderableUnit.advanceMovementLevelTowardTarget:3295-3306`（接敌累积）
+     * 与 `updateAttackTargeting:3277-3279`（脱离目标按 callDownRate 回落）。
+     *
+     * @param engaged 本 tick 是否有有效目标（接敌 = 充能；无目标 = 回落）。
+     */
+    fun stepWarmup(state: TurretState, turret: TurretParams, engaged: Boolean, dt: Float = 1f) {
+        if (turret.warmup <= 0f) {
+            state.warmupProgress = 0f
+            return
+        }
+        state.warmupProgress = if (engaged) {
+            minOf(turret.warmup, state.warmupProgress + dt)
+        } else {
+            maxOf(0f, state.warmupProgress - turret.warmupCallDownRate * dt)
+        }
     }
 
     /**
@@ -481,7 +629,9 @@ class WeaponSystem(
      *
      * 冷却重置：源码 `advanceMovementLevelTowardTarget:3324` 设 `rotation = getAttackDelay(i) + warmupTransfer`；
      * `getAttackDelay` = 炮塔 shootDelay * shootDelayMultiplier（CustomUnit.java:2800-2802）。
-     * 本模拟器忽略 warmup 与伤害倍率，炮塔 `delay` 缺省时回退攻击级 `shootDelayTicks`。
+     * 充能：开火后清零进度，除非 `warmupNoReset`（OrderableUnit.java:3325-3327）；
+     * `warmupShootDelayTransfer` 按剩余充能占比抵扣冷却（CustomUnit.java:2826-2829）。
+     * 炮塔 `delay` 缺省时回退攻击级 `shootDelayTicks`。
      *
      * 炮口位置：对齐 `CustomUnit.getTurretBarrelPosition3D`（CustomUnit.java:4656-4675）：
      * ```
@@ -521,8 +671,14 @@ class WeaponSystem(
         val muzzleY = baseY + s * barrelY + c * turret.barrelX
 
         // 冷却重置（首发：初始 cooldown=0 可立即开火，开火后进入完整冷却）
-        val delay = if (turret.shootDelayTicks >= 0f) turret.shootDelayTicks else params.shootDelayTicks.toFloat()
-        state.cooldownTicks = delay
+        val baseDelay = if (turret.shootDelayTicks >= 0f) turret.shootDelayTicks else params.shootDelayTicks.toFloat()
+        // warmupShootDelayTransfer：仅 warmup>0 且配置了转移量时，按当前充能占比抵扣（CustomUnit.java:2826-2829）
+        val transfer = if (turret.warmup > 0f && turret.warmupShootDelayTransfer != 0f) {
+            -turret.warmupShootDelayTransfer * (state.warmupProgress / turret.warmup)
+        } else 0f
+        state.cooldownTicks = maxOf(0f, baseDelay + transfer)
+        // 充能进度：warmupNoReset 保留，否则开火后清零（OrderableUnit.java:3325-3327）
+        if (!turret.warmupNoReset) state.warmupProgress = 0f
 
         val angle = state.angleDeg
         val vx = c * projectile.speed
@@ -531,6 +687,7 @@ class WeaponSystem(
         return WeaponProjectile(
             id = tick.toInt(),
             ownerId = ownerId,
+            ownerTeam = ownerTeam,
             x = muzzleX,
             y = muzzleY,
             vx = vx,
@@ -547,7 +704,8 @@ class WeaponSystem(
             fliesToPosition = projectile.targetGround,
             posZ = projectile.startZ,
             velocityZ = projectile.velocityZ,
-            delayTimer = projectile.delayedStartTimer
+            delayTimer = projectile.delayedStartTimer,
+            targetZ = 0f
         )
     }
 
@@ -575,6 +733,7 @@ class WeaponSystem(
 data class WeaponProjectile(
     val id: Int,
     var ownerId: String,
+    var ownerTeam: Int = 0,
     var x: Float,
     var y: Float,
     var vx: Float,
@@ -592,7 +751,22 @@ data class WeaponProjectile(
     var dead: Boolean = false,
     var posZ: Float = 0f,
     var velocityZ: Float = 0f,
-    var delayTimer: Float = 0f
+    var delayTimer: Float = 0f,
+    var targetZ: Float = 0f,
+    /** 父投射物：被拦截时指向来袭目标（Projectile.java:55,874-881,1248-1255）。 */
+    var parentProjectile: WeaponProjectile? = null,
+    /** 已命中单位 id 集合（Projectile.java:155,1575,1631-1634）。 */
+    val hitUnits: MutableSet<String> = mutableSetOf(),
+    /** 派生深度（Projectile.java:180,800 depth+1）。 */
+    var depth: Int = 0,
+    /** 弹道是否已过顶点（Projectile.java:194,981-988）。 */
+    var reachedApex: Boolean = false,
+    /** 已被其他拦截者锁定（ProjectileInterceptorHook.java:59,72-82 hasInterceptor）。 */
+    var intercepted: Boolean = false,
+    /** onCreate 派生是否已生成过（Projectile.java:797-801 仅首次进入主流程触发）。 */
+    var onCreateSpawned: Boolean = false,
+    /** 派生自哪条模板引用（上层注册表解析用；源码 CustomUnitProjectileReference.projectileName）。 */
+    var spawnReference: String? = null
 )
 
 /** 单步推进结果：直接命中目标与伤害、范围命中列表、是否爆炸/寿命耗尽。 */
@@ -604,39 +778,49 @@ data class WeaponProjectileStep(
     val areaDamage: Float = 0f,
     val exploded: Boolean = false,
     val expired: Boolean = false,
-    val delayedActive: Boolean = false
+    val delayedActive: Boolean = false,
+    /** 本 tick 生成的派生投射物（onCreate/onExplode/onEndOfLife）。 */
+    val spawned: List<WeaponProjectile> = emptyList(),
+    /** 是否撞地形/掩体停止（Projectile.java:1109-1114 z8）。 */
+    val hitTerrain: Boolean = false,
+    /** 本投射物作为拦截者命中时，被销毁的父（来袭）投射物 id。 */
+    val interceptedParentId: String? = null
 )
 
 /** 投射物碰撞半径（源码 `Projectile.update` 命中判定默认 f34=6.0f，Projectile.java:1068）。 */
 const val PROJECTILE_HIT_RADIUS = 6f
 
 /**
- * 投射物步进器：延迟启动 / 追踪转向 / 速度收敛 / 位移（扫掠命中）/ 命中判定 / 范围伤害 / 寿命结束。
+ * 投射物步进器：延迟启动 / 追踪转向 / 速度收敛 / 位移（扫掠命中）/ 高度弹道 / 命中过滤 /
+ * 命中去重 / 地形阻挡 / 派生投射物 / 拦截链接 / 范围伤害 / 寿命结束。
  * 依据：`Projectile.update`（Projectile.java:766-1127）、`applySplashDamageToUnit`（1568-1616）、
- * `damageUnitWithSplash`（1619-1636）。
+ * `damageUnitWithSplash`（1619-1636）、`ProjectileInterceptorHook`（46-69）。
  *
- * 简化点（注释标明）：
- * - 弹道顶点/高低空交错（ballistic minHeight/maxHeight/reachedApex，Projectile.java:964-995）不模拟；
- *   仅保留 posZ/velocityZ/gravity/trueGravity 的竖向积分。
- * - 高度命中过滤（f4 = 目标 posZ - 投射物 posZ，Projectile.java:1082, 1591-1600）在 2D 模拟器中不判定。
- * - 源码命中判定本身是「当前点 → 目标圆」判定（Projectile.java:1082）；本模拟器额外用「上一位置→新位置」线段
- *   与目标圆求最近距离（扫掠），防止高速投射物单 tick 穿透目标。
- * - 范围伤害衰减公式保留源码的 `(1 - dist/explosionRadius) + 0.1`，封顶 1；`fullSplashDamage` 时全额。
- * - 不做掩体/地形碰撞、拦截、命中单位去重表之外的扩展规则。
+ * 实现要点：
+ * - 高度弹道：gravity/trueGravity 竖向积分（955-962）；ballistic 先升至 maxHeight 顶点再俯冲到目标 Z（974-995）；
+ *   非弹道竖向朝目标 Z 收敛（996-1006）。minHeight 仅作参数保留（源码 983-985 据此调整俯仰角，本 2D 模拟器不建模俯仰）。
+ * - 高低空过滤：水下/空中/同层判定（1591-1600）；直接命中高度差容差 fAbs（1078-1082）。
+ * - 命中去重：trackHitUnits 记录 hitUnits，同一目标不重复结算（153,1575,1630-1634）。
+ * - 地形阻挡：collidesWithTerrain 时按传入的 `terrainPassable` 回调判定不可通行格（1109-1114）。
+ * - 派生投射物：onCreate/onExplode/onEndOfLife 三个触发点（ProjectileTemplate.java:80-84；CPT:167-169）。
+ * - 源码命中判定本身是「当前点 → 目标圆」判定（1082）；本模拟器额外用「上一位置→新位置」线段扫掠防穿透。
+ * - 范围伤害衰减 `(1 - dist/explosionRadius) + 0.1` 封顶 1；`fullSplashDamage` 全额。
  */
 object ProjectileStepper {
 
     fun stepProjectile(
         p: WeaponProjectile,
         dt: Float = 1f,
-        targets: List<TargetCandidate>
+        targets: List<TargetCandidate>,
+        terrainPassable: ((Float, Float) -> Boolean)? = null
     ): WeaponProjectileStep {
         if (p.dead) {
             return WeaponProjectileStep(p, expired = true)
         }
 
-        // 延迟启动（Projectile.java:787-792）：倒计时期间提前返回，不移动/不转向/不扣寿命；
-        // 结束后才进入主流程（源码 797-802 的 onCreate 派生投射物不模拟）。
+        val spawned = mutableListOf<WeaponProjectile>()
+
+        // 延迟启动（Projectile.java:787-792）：倒计时期间提前返回，不移动/不转向/不扣寿命。
         if (p.delayTimer > 0f) {
             p.delayTimer = max(0f, moveTowards(0f, p.delayTimer, dt))
             if (p.delayTimer > 0f) {
@@ -644,22 +828,34 @@ object ProjectileStepper {
             }
         }
 
+        // onCreate 派生（Projectile.java:797-801）：延迟结束后首次进入主流程触发一次。
+        if (!p.onCreateSpawned) {
+            p.onCreateSpawned = true
+            spawned += spawnDerived(p, p.params.spawnOnCreate)
+        }
+
         // 寿命递减（Projectile.java:803）
         p.lifeTicks = max(0f, moveTowards(0f, p.lifeTicks, dt))
 
-        // 追踪目标定位：优先活动目标，否则飞向固定点
-        val activeTarget = targets.firstOrNull { it.id == p.targetId && it.hp > 0f }
+        // 追踪目标定位：优先活动目标（过高度/类别过滤），否则飞向固定点
+        val activeTarget = targets.firstOrNull {
+            it.id == p.targetId && it.hp > 0f && isAcceptable(p, it)
+        }
         val aimX: Float
         val aimY: Float
+        val aimZ: Float
         if (activeTarget != null) {
             aimX = activeTarget.x
             aimY = activeTarget.y
+            aimZ = activeTarget.posZ
         } else if (p.fliesToPosition) {
             aimX = p.targetX
             aimY = p.targetY
+            aimZ = p.targetZ
         } else {
             aimX = p.x
             aimY = p.y
+            aimZ = p.posZ
         }
 
         // 转向（Projectile.java:910-919）：turnSpeed>=0 限速追踪，<0 直接对准
@@ -668,9 +864,16 @@ object ProjectileStepper {
         } else {
             p.rotationDeg
         }
-        if (p.params.turnSpeed >= 0f) {
+        // 距目标 <15px（距离²<225）时切换 turnSpeedWhenNear（Projectile.java:910-913）
+        val nearSq = distanceSq(p.x, p.y, aimX, aimY)
+        val effectiveTurn = if (p.params.turnSpeedWhenNear >= 0f && nearSq < 225f) {
+            p.params.turnSpeedWhenNear
+        } else {
+            p.params.turnSpeed
+        }
+        if (effectiveTurn >= 0f) {
             p.rotationDeg = normalizeAngleDeg(
-                p.rotationDeg + rotateTowardsAngle(p.rotationDeg, targetAngle, p.params.turnSpeed * dt)
+                p.rotationDeg + rotateTowardsAngle(p.rotationDeg, targetAngle, effectiveTurn * dt)
             )
         } else {
             p.rotationDeg = targetAngle
@@ -690,67 +893,91 @@ object ProjectileStepper {
         val prevY = p.y
         val stepLen = speed * dt
 
+        var hitTerrain = false
         // 瞬发（Projectile.java:948, 1086-1089, 1133-1143）：不做水平位移；命中在当前位置结算。
         if (!p.params.instant) {
             p.x += p.vx * dt
             p.y += p.vy * dt
             p.traveled += stepLen
+            integrateVertical(p, aimZ, speed, dt)
 
-            // 竖向积分（Projectile.java:951-962）：velocityZ 初速；gravity 直接递减 posZ；trueGravity 递减 velocityZ。
-            if (p.velocityZ != 0f) {
-                p.posZ += p.velocityZ * dt
-            }
-            if (p.posZ > 0f) {
-                if (p.params.gravity != 0f) p.posZ -= p.params.gravity * dt
-                if (p.params.trueGravity != 0f) p.velocityZ -= p.params.trueGravity * dt
+            // 地形/不可通行格阻挡（Projectile.java:1109-1114，z8）
+            if (p.params.collidesWithTerrain && terrainPassable != null && !terrainPassable(p.x, p.y)) {
+                hitTerrain = true
+                p.dead = true
             }
         }
 
         // 命中判定：瞬发直接命中活动目标；普通投射物按扫掠线段判定
-        val directHit = if (p.params.instant) {
-            findInstantHit(p, targets)
-        } else {
-            findSweptHit(p, prevX, prevY, targets)
+        val directHit = when {
+            hitTerrain -> null
+            p.params.instant -> findInstantHit(p, targets)
+            else -> findSweptHit(p, prevX, prevY, targets)
         }
 
         var directDamage = 0f
         val areaHits = mutableListOf<TargetCandidate>()
         var areaDamage = 0f
         var exploded = false
+        var interceptedParentId: String? = null
 
         if (directHit != null) {
             directDamage = effectiveDirectDamage(p, directHit)
             exploded = true
             p.dead = true
+            registerHit(p, directHit)
             // 范围伤害：直接命中目标之外的其他单位
             if (p.params.areaRadius > 0f && p.params.areaDamage != 0f) {
                 for (c in targets) {
                     if (c.id == directHit.id) continue
-                    // 阵营/友军火力（Projectile.java:1578-1589）
-                    if (!p.params.friendlyFire && c.team == ownerTeamOf(p, targets)) continue
                     if (c.hp <= 0f) continue
+                    if (!isAcceptable(p, c)) continue
+                    if (!p.params.friendlyFire && c.team == ownerTeamOf(p, targets)) continue
+                    if (p.params.damageEnemiesOnly && c.team == p.ownerTeam) continue
                     val dist = sqrt(distanceSq(p.x, p.y, c.x, c.y))
                     if (inAreaRadius(p.params, dist, c)) {
                         areaHits.add(c)
+                        registerHit(p, c)
                     }
                 }
                 areaDamage = p.params.areaDamage
             }
+            spawned += spawnDerived(p, p.params.spawnOnExplode)
+        } else if (hitTerrain) {
+            exploded = true
+            spawned += spawnDerived(p, p.params.spawnOnExplode)
         } else if (p.lifeTicks <= 0f) {
-            // 寿命耗尽：若配置了终点爆炸则触发范围伤害（Projectile.java:1090-1092，explodeOnEndOfLife）
-            // 既有实现保留 targetGround 终点爆炸；源码字段为 explodesOnTimerEnd，二者任一满足即爆炸。
+            // 寿命耗尽：仅 explodesOnTimerEnd 触发终点爆炸（Projectile.java:1090-1092）；
+            // targetGround/hasFixedTarget 只决定瞄准落点，不改变爆炸条件（CustomUnit.java:1533）。
             if (p.params.areaRadius > 0f && p.params.areaDamage != 0f &&
-                (p.params.targetGround || p.params.explodesOnTimerEnd)
+                p.params.explodesOnTimerEnd
             ) {
                 exploded = true
                 for (c in targets) {
                     if (c.hp <= 0f) continue
+                    if (!isAcceptable(p, c)) continue
                     if (!p.params.friendlyFire && c.team == ownerTeamOf(p, targets)) continue
                     val dist = sqrt(distanceSq(p.x, p.y, c.x, c.y))
-                    if (inAreaRadius(p.params, dist, c)) areaHits.add(c)
+                    if (inAreaRadius(p.params, dist, c)) {
+                        areaHits.add(c)
+                        registerHit(p, c)
+                    }
                 }
                 areaDamage = p.params.areaDamage
             }
+            p.dead = true
+            spawned += spawnDerived(p, p.params.spawnOnEndOfLife)
+        }
+
+        // 拦截链接（Projectile.java:1248-1255）：本投射物有父（来袭）时，命中/撞地形/寿命结束后销毁父投射物。
+        if (p.parentProjectile != null && (exploded || hitTerrain || p.lifeTicks <= 0f)) {
+            val parent = p.parentProjectile!!
+            if (p.params.killParentOnHit) {
+                parent.lifeTicks = 0f
+            } else {
+                parent.dead = true
+            }
+            interceptedParentId = parent.id.toString()
             p.dead = true
         }
 
@@ -761,7 +988,10 @@ object ProjectileStepper {
             areaHits = areaHits,
             areaDamage = areaDamage,
             exploded = exploded,
-            expired = p.lifeTicks <= 0f
+            expired = p.lifeTicks <= 0f,
+            spawned = spawned,
+            hitTerrain = hitTerrain,
+            interceptedParentId = interceptedParentId
         )
     }
 
@@ -774,21 +1004,53 @@ object ProjectileStepper {
         }
     }
 
+    /** 目标是否可被本投射物命中：类别 / 高度层过滤（Projectile.java:1591-1600）。 */
+    private fun isAcceptable(p: WeaponProjectile, c: TargetCandidate): Boolean {
+        // 水下目标：目标 posZ<-5 且投射物落点 posZ>=-2，未开 canHitSubmerged 则跳过（1591-1593）
+        if (c.posZ < -5f && p.posZ >= -2f && !p.params.canHitSubmerged) return false
+        // 1594-1600：matchesTargetAltitude 时按高度层匹配（空中 ⇔ hitZ≥5）；
+        // 否则未开 excludesAir 一律排除飞行目标。两个分支互斥（对齐源码 if/else if）。
+        if (p.params.matchesTargetAltitude) {
+            if (c.isFlying != (p.posZ >= 5f)) return false
+        } else if (!p.params.excludesAir && c.isFlying) {
+            return false
+        }
+        return true
+    }
+
+    /** 直接命中高度差容差 fAbs（Projectile.java:1078-1081）。 */
+    private fun heightTolerance(p: WeaponProjectile, dt: Float): Float =
+        3f + abs(p.velocityZ * dt) + abs(p.params.gravity * dt)
+
+    private fun withinHeight(p: WeaponProjectile, c: TargetCandidate, dt: Float): Boolean =
+        abs(c.posZ - p.posZ) < heightTolerance(p, dt)
+
+    private fun alreadyHit(p: WeaponProjectile, c: TargetCandidate): Boolean =
+        p.params.trackHitUnits && p.hitUnits.contains(c.id)
+
+    private fun registerHit(p: WeaponProjectile, c: TargetCandidate) {
+        if (p.params.trackHitUnits) p.hitUnits.add(c.id)
+    }
+
     /**
      * 扫掠命中：线段 (prevX,prevY) → (x,y) 与目标圆求最近距离，≤ 半径即命中（防高速穿透）。
      * 源码本身为当前点判定（Projectile.java:1082）；线段扫掠为本模拟器的增强实现。
-     * 返回距离最近的存活目标。
+     * 命中前过类别/高度/去重过滤。返回距离最近的存活目标。
      */
     private fun findSweptHit(
         p: WeaponProjectile,
         prevX: Float,
         prevY: Float,
-        targets: List<TargetCandidate>
+        targets: List<TargetCandidate>,
+        dt: Float = 1f
     ): TargetCandidate? {
         var best: TargetCandidate? = null
         var bestSq = Float.MAX_VALUE
         for (c in targets) {
             if (c.hp <= 0f) continue
+            // 投射物不直接命中发射者自身（否则出膛即自伤）
+            if (c.id == p.ownerId) continue
+            if (!isAcceptable(p, c) || alreadyHit(p, c) || !withinHeight(p, c, dt)) continue
             val radius = hitRadius(c)
             val near = nearestOnSegment(prevX, prevY, p.x, p.y, c.x, c.y)
             val sq = distanceSq(near.first, near.second, c.x, c.y)
@@ -801,9 +1063,93 @@ object ProjectileStepper {
     }
 
     /** 瞬发命中：源码直接命中 targetUnit（Projectile.java:1086-1089）；固定点瞬发不主动选单位（1134-1138 仅记落点）。 */
-    private fun findInstantHit(p: WeaponProjectile, targets: List<TargetCandidate>): TargetCandidate? {
+    private fun findInstantHit(p: WeaponProjectile, targets: List<TargetCandidate>, dt: Float = 1f): TargetCandidate? {
         if (p.targetId == null) return null
-        return targets.firstOrNull { it.id == p.targetId && it.hp > 0f }
+        return targets.firstOrNull {
+            it.id == p.targetId && it.hp > 0f && isAcceptable(p, it) &&
+            !alreadyHit(p, it) && withinHeight(p, it, dt)
+        }
+    }
+
+    /**
+     * 竖向弹道积分（Projectile.java:951-995）。
+     * - gravity：直接递减 posZ；trueGravity：递减 velocityZ（955-962）。
+     * - ballistic：未到顶点先升至 maxHeight，到达后俯冲到目标 Z（974-995）；
+     *   非弹道：竖向朝目标 Z 收敛，步长 ≤ speed*dt（996-1006）。
+     */
+    private fun integrateVertical(p: WeaponProjectile, aimZ: Float, speed: Float, dt: Float) {
+        if (p.velocityZ != 0f) p.posZ += p.velocityZ * dt
+        if (p.posZ > 0f) {
+            if (p.params.gravity != 0f) p.posZ -= p.params.gravity * dt
+            if (p.params.trueGravity != 0f) p.velocityZ -= p.params.trueGravity * dt
+        }
+        if (p.params.ballistic) {
+            if (!p.reachedApex) {
+                p.posZ = moveTowards(p.params.maxHeight, p.posZ, speed * dt)
+                if (p.posZ >= p.params.maxHeight) p.reachedApex = true
+            } else {
+                p.posZ = moveTowards(aimZ, p.posZ, speed * dt)
+            }
+        } else {
+            p.posZ = moveTowards(aimZ, p.posZ, speed * dt)
+        }
+    }
+
+    /**
+     * 生成派生投射物（UnitSpawnEntry.java:7-33；ProjectileTemplate.java:80-84）。
+     * 继承父位置/速度/队伍/目标，depth+1，parentProjectile=父；伤害乘 spec.damageMultiplier。
+     * [reference] 模板名称由上层注册表解析；本模拟器无注册表，保留标识。
+     */
+    private fun spawnDerived(parent: WeaponProjectile, specs: List<DerivedProjectileSpec>): List<WeaponProjectile> {
+        if (specs.isEmpty()) return emptyList()
+        val out = mutableListOf<WeaponProjectile>()
+        for (spec in specs) {
+            repeat(spec.count) {
+                val childParams = parent.params.copy(
+                    directDamage = parent.params.directDamage * spec.damageMultiplier,
+                    areaDamage = parent.params.areaDamage * spec.damageMultiplier,
+                    spawnOnCreate = emptyList(),
+                    spawnOnExplode = emptyList(),
+                    spawnOnEndOfLife = emptyList()
+                )
+                val child = WeaponProjectile(
+                    id = parent.id * 1000 + out.size,
+                    ownerId = parent.ownerId,
+                    ownerTeam = parent.ownerTeam,
+                    x = parent.x + spec.offsetX,
+                    y = parent.y + spec.offsetY,
+                    vx = parent.vx,
+                    vy = parent.vy,
+                    lifeTicks = parent.lifeTicks,
+                    traveled = 0f,
+                    params = childParams,
+                    targetId = parent.targetId,
+                    sourceX = parent.sourceX,
+                    sourceY = parent.sourceY,
+                    rotationDeg = parent.rotationDeg + spec.offsetDir,
+                    targetX = parent.targetX,
+                    targetY = parent.targetY,
+                    fliesToPosition = parent.fliesToPosition,
+                    posZ = parent.posZ + spec.offsetHeight,
+                    velocityZ = parent.velocityZ,
+                    delayTimer = parent.delayTimer,
+                    targetZ = parent.targetZ,
+                    parentProjectile = parent,
+                    depth = parent.depth + 1,
+                    spawnReference = spec.reference
+                )
+                out.add(child)
+            }
+        }
+        return out
+    }
+
+    /** 标签相交：任一公共标签即匹配（AnimationTag.intersects，ProjectileInterceptorHook.java:59）。 */
+    internal fun tagsIntersects(a: String?, b: String?): Boolean {
+        if (a == null || b == null) return false
+        val sa = a.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        val sb = b.split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+        return sa.any { it in sb }
     }
 
     /** 直接命中伤害倍率（Projectile.java:324-329）：建筑/飞行类别倍率相乘。 */

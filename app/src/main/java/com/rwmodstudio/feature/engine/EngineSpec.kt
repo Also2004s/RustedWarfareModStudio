@@ -1,6 +1,7 @@
 package com.rwmodstudio.feature.engine
 
 import java.util.Locale
+import kotlin.math.max
 
 /**
  * 内置引擎 v3：从合并后的 ini 配置（已走 copyFrom 继承链）解析出完整的单位规格。
@@ -27,6 +28,13 @@ data class EngineAnimationCfg(
     val scaleStart: Float = 1f,
     val scaleEnd: Float = 1f,
     val keyframeTimeScale: Float = 1f,
+    /** blendIn / blendOut 进入/退出混合时间（tick，getInvertedTime 解析）；-1 = 未设置（AnimationConfig.java:128-129）。 */
+    val blendIn: Float = -1f,
+    val blendOut: Float = -1f,
+    /** playbackRate 速率表达式（LogicBoolean number 返回类型）；null = 未设置（AnimationConfig.java:130）。 */
+    val playbackRate: String? = null,
+    /** onActions 逗号分隔动作名（AnimationConfig.java:104-119）。 */
+    val onActions: List<String> = emptyList(),
 ) {
     /** 是否存在帧动画（end=-1 表示无帧动画 keyframe，AnimationConfig.java:123-126）。 */
     val hasFrameAnimation: Boolean get() = end >= 0 && end >= start
@@ -51,6 +59,8 @@ data class EngineGraphicsCfg(
     /** graphics.frame_width，-1 表示未指定（按 图片宽/total_frames 计算） */
     val frameWidth: Int,
     val frameHeight: Int,
+    /** 多列帧图每行列数；0 = 由渲染层按贴图宽/frameWidth 计算（EffectTemplate.java:500-505）。 */
+    val frameColumns: Int = 0,
     val defaultFrame: Int,
     val imageScale: Float,
     val turretImageScale: Float,
@@ -72,6 +82,11 @@ data class EngineGraphicsCfg(
     val scaleTurretImagesTo: Float,
     /** 绘制层枚举名（Parser:1559-1577）：underwater/bottom/ground/ground2/experimentals/air/top/wreaks；null = 默认 ground。 */
     val drawLayer: String?,
+    // ---- 队伍染色（CustomUnitConfigParser.java:1317-1335,1404-1407） ----
+    /** pureGreen / hueAdd / hueShift / disabled。 */
+    val teamColoringMode: String = "pureGreen",
+    val teamColorsOnTurret: Boolean = false,
+    val teamColorsUseHue: Boolean = false,
     /** rotate_with_direction（Parser:1581）：本体是否随朝向旋转，默认 true。 */
     val rotateWithDirection: Boolean,
     val lockBodyRotationWithMainTurret: Boolean,
@@ -93,7 +108,25 @@ data class EngineGraphicsCfg(
     val animMoveSpeed: Float,
     val animIdleStart: Int,
     val animIdleEnd: Int,
-    val animIdleSpeed: Float
+    val animIdleSpeed: Float,
+    // ---- 阴影判别补齐（Parser:1372-1403） ----
+    /** image_shadow 显式为 NONE（或留空）：无阴影贴图，与 AUTO/AUTO_ANIMATED/贴图名四态区分。 */
+    val shadowIsNone: Boolean = false,
+    /** image_shadow_frames 独立布尔：true 时阴影按帧条切帧（Parser:1401-1403），与 AUTO_ANIMATED 相互独立。 */
+    val imageShadowFrames: Boolean = false,
+    // ---- 溅落 / 维修 / 回收特效（Parser:1606-1655） ----
+    val splastEffectReverse: Boolean = true,
+    val repairEffect: String? = null,
+    val repairEffectAtTarget: String? = null,
+    val repairEffectRate: Float = 5f,
+    val reclaimEffect: String? = null,
+    val reclaimEffectAtTarget: String? = null,
+    val reclaimEffectRate: Float = 5f,
+    // ---- 炮塔腿部旋转锁定 / 建造透明度 / 贴图加载（Parser:1584,1585,1338,1349） ----
+    val lockLegRotationWithMainTurret: Boolean = false,
+    val whenBeingBuiltMakeTransparentTill: Float = 1f,
+    val imageSmoothing: Boolean = false,
+    val imageFloatingPointSize: Boolean = false
 ) {
     val hasMoveAnimation: Boolean get() = animations["moving"]?.hasFrameAnimation == true
     val hasIdleAnimation: Boolean get() = animations["idle"]?.hasFrameAnimation == true
@@ -148,6 +181,11 @@ data class EngineTurretCfg(
     val limitingMinRange: Float,
     /** 车体朝向 + idleDir 的单侧扇区限制；null = 关闭（TurretConfig.java:233,516）。 */
     val limitingAngle: Float?,
+    // ---- W2 补齐：拦截/反导配置（ProjectileInterceptorHook.java:39-69；TurretConfig.java:235-239） ----
+    val interceptTags: String? = null,
+    val interceptUnderDistance: Float = 2000f,
+    val interceptOverHeight: Float = -999f,
+    val interceptTargetingGroundUnderDistance: Float = -1f,
     val size: Float,
     val barrelX: Float,
     val barrelY: Float,
@@ -165,7 +203,22 @@ data class EngineTurretCfg(
     val chargeEffectImage: String?,
     val yAxisScaling: Float,
     val height: Float,
-    val linkDelayWithTurret: String?
+    val linkDelayWithTurret: String?,
+    // ---- W 线路补齐：声音/光色/充能附属字段（TurretConfig.java:449-456,388-399,428-437,163,592） ----
+    val shootSoundVol: Float? = null,
+    /** shoot_light 解析后的颜色 ARGB Int；null = 未配置（TurretConfig.java:455）。 */
+    val shootLightColor: Int? = null,
+    val idleDirReversing: Float? = null,
+    val warmupCallDownRate: Float? = null,
+    val warmupNoReset: Boolean? = null,
+    val warmupShootDelayTransfer: Float? = null,
+    val warmupStartEffect: String? = null,
+    val onShootPlayAnimation: String? = null,
+    val barrelHeight: Float? = null,
+    /** attachedTo 解析到的目标炮塔节名（小写），null = 未找到；对应 parentTurret（TurretConfig.java:413-423）。 */
+    val attachedToSection: String? = null,
+    /** linkDelayWithTurret 解析到的链接炮塔节名（小写），null = 未找到；对应 linkedTurret（TurretConfig.java:369-376）。 */
+    val linkedTurretSection: String? = null
 )
 
 data class EngineProjectileCfg(
@@ -206,6 +259,17 @@ data class EngineProjectileCfg(
     val hullDamageMultiplier: Float = 1f,
     val armourIgnore: Float = 0f,
     val tags: String? = null,
+    // ---- W2 补齐：高低空/阵营/去重/地形/拦截链接（Projectile.java:125-161,1591-1600） ----
+    val excludesAir: Boolean = false,
+    val canHitSubmerged: Boolean = false,
+    val matchesTargetAltitude: Boolean = false,
+    val damageEnemiesOnly: Boolean = false,
+    val trackHitUnits: Boolean = false,
+    val collidesWithTerrain: Boolean = false,
+    val killParentOnHit: Boolean = false,
+    val minHeight: Float = 40f,
+    val maxHeight: Float = 60f,
+    val damageType: String? = null,
     // ---- 视觉 / 特效字段（CPT:81-220） ----
     val trailEffect: String? = null,
     val trailEffectRate: Float = 3f,
@@ -222,7 +286,115 @@ data class EngineProjectileCfg(
     val beamImageEnd: String? = null,
     val beamImageStartRotated: Boolean = false,
     val beamImageEndRotated: Boolean = false,
-    val beamImageOffsetRate: Float = 0f
+    val beamImageOffsetRate: Float = 0f,
+    val glowScale: Float = 0f,
+    val textureType: Int = 0,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0,
+    // ---- W 线路补齐：拖尾布尔/命中/摆动/光效/创建与爆炸特效（CPT:143-172,173,162-163,154,237-241,115,80） ----
+    /** trailEffect: true → hasTrail（内置默认拖尾）；false/未配置 = false；自定义效果走 trailEffect（CPT:143-152）。 */
+    val hasTrail: Boolean = false,
+    val targetGroundIncludeTargetHeight: Boolean = false,
+    val lightCastOnGround: Boolean = false,
+    val largeHitEffect: Boolean = false,
+    val wobbleAmplitude: Float = 0f,
+    /** wobbleFrequency 走 getTime（带 s 后缀 ×60），CPT:163。 */
+    val wobbleFrequency: Float = 0f,
+    val effectOnCreate: String? = null,
+    val explodeEffect: String? = null,
+    val explodeEffectOnShield: String? = null,
+    val invisible: Boolean = false,
+    /** 源码 ini 键为 `drawType`（CPT:80），映射到 Projectile.textureType；与旧字段 textureType 并存待下游切换。 */
+    val drawType: Int = 0,
+    val initialUnguidedSpeedX: Float = 0f,
+    val initialUnguidedSpeedY: Float = 0f,
+    val instantReuseLastAlsoChangeTurretAim: Boolean = false,
+    val moveWithParent: Boolean = false
+)
+
+/**
+ * 特效模板配置（对应原版 `EffectTemplate`，EffectTemplate.java:21-103,375-535）。
+ * builtin 非空时为内置特效（small/medium/large/smoke/shockwave/largeExplosion/
+ * smallExplosion/resourcePoolSmoke/noneExplosion）；否则为 `[effect_<name>]` 自定义模板。
+ */
+data class EngineEffectCfg(
+    val name: String,
+    val builtin: String? = null,
+    val image: String? = null,
+    val imageShadow: String? = null,
+    val frameIndex: Int = 0,
+    val frameIndexRandom: Int = 0,
+    val totalFrames: Int = 1,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0,
+    val scaleFrom: Float = 1f,
+    val scaleTo: Float = 1f,
+    val alpha: Float = 1f,
+    val color: Int? = null,
+    val teamColorRatio: Float = 0f,
+    val imageAnchorY: Float = 0.5f,
+    val drawLayer: String = "ground",
+    val lifeTicks: Float = 200f,
+    val lifeRandom: Float = 0f,
+    val xOffsetRelative: Float = 0f,
+    val yOffsetRelative: Float = 0f,
+    val hOffset: Float = 0f,
+    val xOffsetAbsolute: Float = 0f,
+    val yOffsetAbsolute: Float = 0f,
+    val animateFrameStart: Int = 0,
+    val animateFrameEnd: Int = 0,
+    val animateFrameSpeed: Float = 0.5f,
+    val animateFramePingPong: Boolean = false,
+    val animateFrameLooping: Boolean = false,
+    val fadeInTime: Float = 0f,
+    val fadeOut: Boolean = true,
+    val attachedToUnit: Boolean = true,
+    val shadow: Boolean = false,
+    val trailEffect: String? = null,
+    val trailEffectRate: Float = 6f,
+    val spawnChance: Float = 1f,
+    // ---- EffectTemplate 补齐（EffectTemplate.java:388-420,417-420,431-451,464-475,529-533,468） ----
+    val scaleXFrom: Float = 1f,
+    val scaleXTo: Float = 1f,
+    val scaleYFrom: Float = 1f,
+    val scaleYTo: Float = 1f,
+    val xSpeedRelative: Float = 0f,
+    val ySpeedRelative: Float = 0f,
+    val hSpeed: Float = 0f,
+    val dirSpeed: Float = 0f,
+    val pivotOffset: Float = 0f,
+    val dirOffset: Float = 0f,
+    val xOffsetRelativeRandom: Float = 0f,
+    val yOffsetRelativeRandom: Float = 0f,
+    val hOffsetRandom: Float = 0f,
+    val dirOffsetRandom: Float = 0f,
+    val xOffsetAbsoluteRandom: Float = 0f,
+    val yOffsetAbsoluteRandom: Float = 0f,
+    val blendMode: String = "alpha",
+    val drawUnderUnits: Boolean = false,
+    val delayedStartTimer: Float = 0f,
+    val delayedStartTimerRandom: Float = 0f,
+    val liveAfterAttachedDies: Boolean = true,
+    val frameStartRandomAdd: Int = 0,
+    val animateFrameSpeedRandom: Float = 0f,
+    val alsoEmitEffects: String? = null,
+    val alsoEmitEffectsOnDeath: String? = null,
+    val ifSpawnFailsEmitEffects: String? = null,
+    val stripIndex: String? = null
+)
+
+/** 生成列表中的单条单位引用（对应 `UnitSpawner` 解析后的 `CustomUnitSpawnList` 条目，UnitSpawner.java:31-120）。 */
+data class EngineSpawnEntry(
+    val unitType: String,
+    val count: Int = 1,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val offsetZ: Float = 0f,
+    val angle: Float? = null,
+    val teamMode: String? = null,
+    val inheritSpeed: Boolean = false
 )
 
 /** 一个带 autoTrigger / autoTriggerOnEvent 的节（或 [action_*]/[hiddenAction_*] 节）的原始键值集合，交给 EngineLogic 解析执行 */
@@ -268,6 +440,10 @@ data class EngineUnitSpec(
     val projectiles: Map<String, EngineProjectileCfg>,
     /** 可自动触发/动作节（含 autoTrigger / autoTriggerOnEvent 的任意节 + [action_*] + [hiddenAction_*]） */
     val actionSections: List<EngineActionSectionCfg>,
+    /** `[effect_<name>]` 自定义特效模板（键小写），内置特效名走 EngineEffectCfg.builtin。 */
+    val customEffects: Map<String, EngineEffectCfg> = emptyMap(),
+    /** 动作节内 spawnUnit/produceUnits/spawnUnits 生成列表：节名 -> 条目列表。 */
+    val actionSpawnLists: Map<String, List<EngineSpawnEntry>> = emptyMap(),
     /** @memory 声明：名字 -> 类型（number/boolean/string/unit 等） */
     val memories: Map<String, String>,
     val unsupportedKeys: Set<String>,
@@ -315,7 +491,11 @@ data class EngineUnitSpec(
             val shadowRaw = graphicsRaw["imageshadow"]?.trim()
             val shadowAuto = shadowRaw.equals("AUTO", ignoreCase = true)
             val shadowAutoAnim = shadowRaw.equals("AUTO_ANIMATED", ignoreCase = true)
-            val shadowHasFrames = shadowAutoAnim || graphicsRaw["imageshadowframes"].equals("true", true)
+            // Parser:1372 默认 NONE；NONE/留空 = 无阴影贴图，单独成态以便渲染区分（Parser:1399 loadTexture 对 NONE 返回 null）。
+            val shadowNone = shadowRaw == null || shadowRaw.isEmpty() || shadowRaw.equals("NONE", ignoreCase = true)
+            // image_shadow_frames 独立布尔（Parser:1401-1403）；AUTO_ANIMATED 自带 hasShadowFrames=true（Parser:1397）。
+            val imageShadowFrames = graphicsRaw["imageshadowframes"].equals("true", true)
+            val shadowHasFrames = shadowAutoAnim || imageShadowFrames
 
             // 动作动画表：优先独立 [animation_<action>] 节；回退 graphics 段内 `animation_<action>_<key>` 旧写法。
             val animations = parseAnimations(merged, graphicsRaw)
@@ -323,6 +503,11 @@ data class EngineUnitSpec(
             val idleAnim = animations["idle"]
 
             val drawLayerRaw = graphicsRaw["drawlayer"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) }
+            val teamColorsUseHue = graphicsRaw["teamcolorsusehue"]?.equals("true", true) ?: false
+            val teamColoringMode = when (graphicsRaw["teamcoloringmode"]?.trim()?.lowercase(Locale.ROOT)) {
+                "hueadd" -> "hueAdd"; "hueshift" -> "hueShift"; "disabled" -> "disabled"; else -> if (teamColorsUseHue) "hueAdd" else "pureGreen"
+            }
+            val teamColorsOnTurret = graphicsRaw["teamcolorsonturret"]?.equals("true", true) ?: false
 
             val g = EngineGraphicsCfg(
                 image = graphicsRaw["image"]?.trim()?.takeIf { it.isNotEmpty() },
@@ -335,6 +520,7 @@ data class EngineUnitSpec(
                 totalFrames = totalFrames,
                 frameWidth = frameW,
                 frameHeight = frameH,
+                frameColumns = graphicsRaw.f("framecolumns", 0f).toInt(),
                 defaultFrame = defaultFrame,
                 imageScale = graphicsRaw.f("imagescale", 1f),
                 turretImageScale = graphicsRaw.f("turretimagescale", 1f),
@@ -350,6 +536,9 @@ data class EngineUnitSpec(
                 scaleImagesTo = graphicsRaw.f("scaleimagesto", -1f),
                 scaleTurretImagesTo = graphicsRaw.f("scaleturretimagesto", -1f),
                 drawLayer = drawLayerRaw,
+                teamColoringMode = teamColoringMode,
+                teamColorsOnTurret = teamColorsOnTurret,
+                teamColorsUseHue = teamColorsUseHue,
                 rotateWithDirection = graphicsRaw["rotatewithdirection"]?.equals("false", true) != true,
                 lockBodyRotationWithMainTurret = graphicsRaw["lockbodyrotationwithmainturret"].equals("true", true),
                 lockShadowRotationWithMainTurret = graphicsRaw["lockshadowrotationwithmainturret"]?.equals(
@@ -368,7 +557,20 @@ data class EngineUnitSpec(
                 animMoveSpeed = moveAnim?.speed ?: 40f,
                 animIdleStart = idleAnim?.start ?: 0,
                 animIdleEnd = idleAnim?.end ?: -1,
-                animIdleSpeed = idleAnim?.speed ?: 40f
+                animIdleSpeed = idleAnim?.speed ?: 40f,
+                shadowIsNone = shadowNone,
+                imageShadowFrames = imageShadowFrames,
+                splastEffectReverse = graphicsRaw["splasteffectreverse"]?.equals("false", true) != true,
+                repairEffect = graphicsRaw["repaireffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                repairEffectAtTarget = graphicsRaw["repaireffectattarget"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                repairEffectRate = graphicsRaw.f("repaireffectrate", 5f),
+                reclaimEffect = graphicsRaw["reclaimeffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                reclaimEffectAtTarget = graphicsRaw["reclaimeffectattarget"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                reclaimEffectRate = graphicsRaw.f("reclaimeffectrate", 5f),
+                lockLegRotationWithMainTurret = graphicsRaw["locklegrotationwithmainturret"].equals("true", true),
+                whenBeingBuiltMakeTransparentTill = graphicsRaw.f("whenbeingbuiltmaketransparenttill", 1f),
+                imageSmoothing = graphicsRaw["imagesmoothing"].equals("true", true),
+                imageFloatingPointSize = graphicsRaw["imagefloatingpointsize"].equals("true", true)
             )
 
             // ---------- movement ----------
@@ -448,6 +650,16 @@ data class EngineUnitSpec(
                     hullDamageMultiplier = p.f("hulldamagemultiplier", 1f),
                     armourIgnore = p.f("armourignoreamount", 0f),
                     tags = p["tags"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    excludesAir = p["excludesair"].equals("true", true),
+                    canHitSubmerged = p["canhitsubmerged"].equals("true", true),
+                    matchesTargetAltitude = p["matchestargetaltitude"].equals("true", true),
+                    damageEnemiesOnly = p["damageenemiesonly"].equals("true", true),
+                    trackHitUnits = p["trackhitsunits"].equals("true", true),
+                    collidesWithTerrain = p["collideswithterrain"].equals("true", true),
+                    killParentOnHit = p["killparentonhit"].equals("true", true),
+                    minHeight = p.f("minheight", 40f),
+                    maxHeight = p.f("maxheight", 60f),
+                    damageType = p["damagetype"]?.trim()?.takeIf { it.isNotEmpty() },
                     trailEffect = p["traileffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) && !it.equals("true", true) && !it.equals("false", true) },
                     trailEffectRate = p.f("traileffectrate", 3f),
                     lightColor = p.colorOrNull("lightcolor"),
@@ -463,7 +675,27 @@ data class EngineUnitSpec(
                     beamImageEnd = p["beamimageend"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
                     beamImageStartRotated = p["beamimagestartrotated"].equals("true", true),
                     beamImageEndRotated = p["beamimageendrotated"].equals("true", true),
-                    beamImageOffsetRate = p.f("beamimageoffsetrate", 0f)
+                    beamImageOffsetRate = p.f("beamimageoffsetrate", 0f),
+                    glowScale = p.f("glowscale", 0f),
+                    textureType = p.f("texturetype", 0f).toInt(),
+                    frameWidth = p.f("framewidth", -1f).toInt(),
+                    frameHeight = p.f("frameheight", -1f).toInt(),
+                    frameColumns = p.f("framecolumns", 0f).toInt(),
+                    hasTrail = p["traileffect"].equals("true", true),
+                    targetGroundIncludeTargetHeight = p["targetgroundincludetargetheight"].equals("true", true),
+                    lightCastOnGround = p["lightcastonground"].equals("true", true),
+                    largeHitEffect = p["largehiteffect"].equals("true", true),
+                    wobbleAmplitude = p.f("wobbleamplitude", 0f),
+                    wobbleFrequency = p.timeF("wobblefrequency", 0f),
+                    effectOnCreate = p["effectoncreate"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    explodeEffect = p["explodeeffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    explodeEffectOnShield = p["explodeeffectonshield"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                    invisible = p["invisible"].equals("true", true),
+                    drawType = p.f("drawtype", 0f).toInt(),
+                    initialUnguidedSpeedX = p.f("initialunguidedspeedx", 0f),
+                    initialUnguidedSpeedY = p.f("initialunguidedspeedy", 0f),
+                    instantReuseLastAlsoChangeTurretAim = p["instantreuselastalsochangeturretaim"].equals("true", true),
+                    moveWithParent = p["movewithparent"].equals("true", true)
                 )
             }
 
@@ -529,6 +761,10 @@ data class EngineUnitSpec(
                             limitingRange = t.f("limitingrange", 99999f),
                             limitingMinRange = t.f("limitingminrange", -1f),
                             limitingAngle = if (limitingAngleRaw.isNaN()) null else limitingAngleRaw,
+                            interceptTags = t["interceptprojectileswithtags"]?.trim()?.takeIf { it.isNotEmpty() },
+                            interceptUnderDistance = t.f("interceptprojectilesandunderdistance", 2000f),
+                            interceptOverHeight = t.f("interceptprojectilesandoverheight", -999f),
+                            interceptTargetingGroundUnderDistance = t.f("interceptprojectilesandtargetinggroundunderdistance", -1f),
                             size = t.f("size", turretSize),
                             barrelX = t.f("barrelx", 0f),
                             barrelY = t.f("barrely", t.f("size", 0f)),
@@ -539,13 +775,24 @@ data class EngineUnitSpec(
                             attachedTo = t["attachedto"]?.trim()?.takeIf { it.isNotEmpty() },
                             slave = t["slave"].equals("true", true),
                             linkedTurretRef = t["linkedturret"]?.trim()?.takeIf { it.isNotEmpty() },
-                            copyFrom = t["copyfrom"]?.trim()?.takeIf { it.isNotEmpty() },
+                            copyFrom = (t["copyfrom"] ?: index.currentDoc.section(sec)?.prop("copyFrom")?.value)?.trim()?.takeIf { it.isNotEmpty() },
                             invisible = t["invisible"].equals("true", true),
                             warmupTicks = t.timeF("warmup", 0f),
                             chargeEffectImage = t["chargeeffectimage"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
                             yAxisScaling = t.f("yaxisscaling", 1f),
                             height = t.f("height", 0f),
-                            linkDelayWithTurret = t["linkdelaywithturret"]?.trim()?.takeIf { it.isNotEmpty() }
+                            linkDelayWithTurret = t["linkdelaywithturret"]?.trim()?.takeIf { it.isNotEmpty() },
+                            shootSoundVol = t.f("shootsoundvol", Float.NaN).takeIf { !it.isNaN() },
+                            shootLightColor = t.colorOrNull("shootlight"),
+                            idleDirReversing = t.f("idledirreversing", Float.NaN).takeIf { !it.isNaN() },
+                            warmupCallDownRate = t.f("warmupcalldownrate", Float.NaN).takeIf { !it.isNaN() },
+                            warmupNoReset = t["warmupnoreset"]?.let { it.equals("true", true) },
+                            warmupShootDelayTransfer = t.f("warmupshootdelaytransfer", Float.NaN).takeIf { !it.isNaN() },
+                            warmupStartEffect = t["warmupstarteffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                            onShootPlayAnimation = t["onshootplayanimation"]?.trim()?.takeIf { it.isNotEmpty() },
+                            barrelHeight = t.f("barrelheight", Float.NaN).takeIf { !it.isNaN() },
+                            attachedToSection = resolveSectionRef(t["attachedto"]?.trim(), turretSections, "turret_"),
+                            linkedTurretSection = resolveSectionRef(t["linkdelaywithturret"]?.trim(), turretSections, "turret_")
                         )
                     )
                 }
@@ -595,6 +842,21 @@ data class EngineUnitSpec(
             // 旧版遗留：统计无法执行的单位级键
             unsupported.removeAll(emptySet())
 
+            // ---------- 特效模板 [effect_*] ----------
+            val customEffects = linkedMapOf<String, EngineEffectCfg>()
+            for ((sec, props) in merged) {
+                if (!sec.startsWith("effect_")) continue
+                val name = sec.removePrefix("effect_")
+                customEffects[name.lowercase(Locale.ROOT)] = parseEffectCfg(name, props)
+            }
+
+            // ---------- 动作节生成列表 spawnUnit/produceUnits/spawnUnits ----------
+            val actionSpawnLists = linkedMapOf<String, List<EngineSpawnEntry>>()
+            for (sec in actionSections) {
+                val raw = sec.props["spawnunit"] ?: sec.props["produceunits"] ?: sec.props["spawnunits"] ?: continue
+                actionSpawnLists[sec.sectionName] = parseSpawnList(raw)
+            }
+
             return EngineUnitSpec(
                 title = index.currentDoc.file.nameWithoutExtension,
                 displayName = core["name"]?.takeIf { it.isNotBlank() } ?: index.currentDoc.file.nameWithoutExtension,
@@ -625,6 +887,8 @@ data class EngineUnitSpec(
                 turrets = turrets,
                 projectiles = projectiles,
                 actionSections = actionSections,
+                customEffects = customEffects,
+                actionSpawnLists = actionSpawnLists,
                 memories = memories,
                 unsupportedKeys = unsupported - supportedRaw,
                 notes = notes
@@ -652,6 +916,8 @@ data class EngineUnitSpec(
                 val secName = "animation_$action"
                 val sec = merged[secName]
                 val cfg = if (sec != null) {
+                    val onActions = sec["onactions"]?.split(',', '，')?.map { it.trim() }
+                        ?.filter { it.isNotEmpty() } ?: emptyList()
                     EngineAnimationCfg(
                         action = action,
                         start = sec.f("start", 0f).toInt(),
@@ -660,7 +926,11 @@ data class EngineUnitSpec(
                         pingPong = sec["pingpong"].equals("true", true),
                         scaleStart = sec.f("scalestart", 1f),
                         scaleEnd = sec.f("scaleend", 1f),
-                        keyframeTimeScale = sec.f("keyframetimescale", 1f)
+                        keyframeTimeScale = sec.f("keyframetimescale", 1f),
+                        blendIn = sec.f("blendin", -1f),
+                        blendOut = sec.f("blendout", -1f),
+                        playbackRate = sec["playbackrate"]?.trim()?.takeIf { it.isNotEmpty() },
+                        onActions = onActions
                     )
                 } else {
                     // 回退旧写法：graphics 段内 animation_moving_start / animation_idle_end 等
@@ -675,21 +945,147 @@ data class EngineUnitSpec(
             return out
         }
 
-        private fun resolveProjectileSection(ref: String?, projectileSections: List<String>): String? {
+        private fun parseEffectCfg(name: String, p: Map<String, String>): EngineEffectCfg {
+            val builtin = when (name.lowercase(Locale.ROOT)) {
+                "small", "medium", "large", "smoke", "shockwave", "largeexplosion",
+                "smallexplosion", "resourcepoolsmoke", "none" -> name
+                else -> null
+            }
+            val anchor = p["imageanchor"]?.lowercase(Locale.ROOT)
+            return EngineEffectCfg(
+                name = name,
+                builtin = builtin,
+                image = p["image"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("none", true) },
+                imageShadow = p["imageshadow"]?.trim()?.takeIf { it.isNotEmpty() },
+                frameIndex = p.f("frameindex", 0f).toInt(),
+                frameIndexRandom = p.f("frameindexrandom", 0f).toInt(),
+                totalFrames = p.f("totalframes", 1f).toInt().coerceAtLeast(1),
+                frameWidth = p.f("framewidth", -1f).toInt(),
+                frameHeight = p.f("frameheight", -1f).toInt(),
+                frameColumns = p.f("framecolumns", 0f).toInt(),
+                scaleFrom = p.f("scalefrom", 1f),
+                scaleTo = p.f("scaleto", 1f),
+                alpha = p.f("alpha", 1f),
+                color = p.colorOrNull("color"),
+                teamColorRatio = p.f("teamcolorratio", 0f),
+                imageAnchorY = when (anchor) { "top" -> 0f; "bottom" -> 1f; else -> 0.5f },
+                drawLayer = p["drawlayer"] ?: "ground",
+                lifeTicks = p.timeF("life", 200f),
+                lifeRandom = p.f("liferandom", 0f),
+                xOffsetRelative = p.f("xoffsetrelative", 0f),
+                yOffsetRelative = p.f("yoffsetrelative", 0f),
+                hOffset = p.f("hoffset", 0f),
+                xOffsetAbsolute = p.f("xoffsetabsolute", 0f),
+                yOffsetAbsolute = p.f("yoffsetabsolute", 0f),
+                animateFrameStart = p.f("animateframestart", 0f).toInt(),
+                animateFrameEnd = p.f("animateframeend", 0f).toInt(),
+                animateFrameSpeed = p.timeF("animateframespeed", 0.5f),
+                animateFramePingPong = p["animateframepingpong"].equals("true", true),
+                animateFrameLooping = p["animateframelooping"].equals("true", true),
+                fadeInTime = p.timeF("fadeintime", 0f),
+                fadeOut = p["fadeout"]?.equals("false", true) != true,
+                attachedToUnit = p["attachedtounit"]?.equals("false", true) != true,
+                shadow = p["shadow"].equals("true", true),
+                trailEffect = p["traileffect"]?.trim()?.takeIf { it.isNotEmpty() && !it.equals("true", true) && !it.equals("false", true) },
+                trailEffectRate = p.timeF("traileffectrate", 6f),
+                spawnChance = p.f("spawnchance", 1f),
+                scaleXFrom = p.f("scalexfrom", p.f("scalefrom", 1f)),
+                scaleXTo = p.f("scalexto", p.f("scaleto", 1f)),
+                scaleYFrom = p.f("scaleyfrom", p.f("scalefrom", 1f)),
+                scaleYTo = p.f("scaleyto", p.f("scaleto", 1f)),
+                xSpeedRelative = p.f("xspeedrelative", 0f),
+                ySpeedRelative = p.f("yspeedrelative", 0f),
+                hSpeed = p.f("hspeed", 0f),
+                dirSpeed = p.f("dirspeed", 0f),
+                pivotOffset = p.f("pivotoffset", 0f),
+                dirOffset = p.f("diroffset", 0f),
+                xOffsetRelativeRandom = p.f("xoffsetrelativerandom", 0f),
+                yOffsetRelativeRandom = p.f("yoffsetrelativerandom", 0f),
+                hOffsetRandom = p.f("hoffsetrandom", 0f),
+                dirOffsetRandom = p.f("diroffsetrandom", 0f),
+                xOffsetAbsoluteRandom = p.f("xoffsetabsoluterandom", 0f),
+                yOffsetAbsoluteRandom = p.f("yoffsetabsoluterandom", 0f),
+                blendMode = p["blendmode"]?.trim()?.takeIf { it.isNotEmpty() } ?: "alpha",
+                drawUnderUnits = p["drawunderunits"].equals("true", true),
+                delayedStartTimer = p.timeF("delayedstarttimer", 0f),
+                delayedStartTimerRandom = p.f("delayedstarttimerrandom", 0f),
+                liveAfterAttachedDies = p["liveafterattacheddies"]?.equals("false", true) != true,
+                frameStartRandomAdd = p.f("animateframestartrandomadd", 0f).toInt(),
+                animateFrameSpeedRandom = p.timeF("animateframespeedrandom", 0f),
+                alsoEmitEffects = p["alsoemiteffects"]?.trim()?.takeIf { it.isNotEmpty() },
+                alsoEmitEffectsOnDeath = p["alsoemiteffectsondeath"]?.trim()?.takeIf { it.isNotEmpty() },
+                ifSpawnFailsEmitEffects = p["ifspawnfailsemiteffects"]?.trim()?.takeIf { it.isNotEmpty() },
+                stripIndex = p["stripindex"]?.trim()?.takeIf { it.isNotEmpty() }
+            )
+        }
+
+        private fun parseSpawnList(raw: String): List<EngineSpawnEntry> {
+            val out = mutableListOf<EngineSpawnEntry>()
+            for (entry in splitOutsideComma(raw)) {
+                val paren = entry.indexOf('(')
+                val head = if (paren > 0) entry.substring(0, paren) else entry
+                val params = if (paren > 0) entry.substring(paren + 1, entry.lastIndexOf(')').coerceAtLeast(paren)) else ""
+                val star = head.indexOf('*')
+                val type = (if (star > 0) head.substring(0, star) else head).trim().trim('"', '\'')
+                if (type.isEmpty()) continue
+                val count = if (star > 0) head.substring(star + 1).trim().toIntOrNull() ?: 1 else 1
+                val kv = params.split(',').mapNotNull { kv ->
+                    val e = kv.indexOf('=')
+                    if (e < 0) null else kv.substring(0, e).trim() to kv.substring(e + 1).trim()
+                }.toMap()
+                val neutral = kv["neutralteam"].equals("true", true)
+                out.add(
+                    EngineSpawnEntry(
+                        unitType = type,
+                        count = count,
+                        offsetX = kv["offsetx"]?.toFloatOrNull() ?: 0f,
+                        offsetY = kv["offsety"]?.toFloatOrNull() ?: 0f,
+                        offsetZ = kv["offsetz"]?.toFloatOrNull() ?: 0f,
+                        angle = kv["angle"]?.toFloatOrNull(),
+                        teamMode = kv["team"]?.lowercase(Locale.ROOT) ?: if (neutral) "neutral" else null,
+                        inheritSpeed = kv["inheritspeed"].equals("true", true)
+                    )
+                )
+            }
+            return out
+        }
+
+        private fun splitOutsideComma(raw: String): List<String> {
+            val out = ArrayList<String>()
+            val sb = StringBuilder()
+            var depth = 0
+            for (ch in raw) {
+                when (ch) {
+                    '(' -> depth++
+                    ')' -> depth = maxOf(0, depth - 1)
+                    ',' -> if (depth == 0) { out.add(sb.toString().trim()); sb.clear() } else sb.append(ch)
+                    else -> sb.append(ch)
+                }
+            }
+            if (sb.isNotEmpty()) out.add(sb.toString().trim())
+            return out
+        }
+
+        private fun resolveProjectileSection(ref: String?, projectileSections: List<String>): String? =
+            resolveSectionRef(ref, projectileSections, prefix = "projectile_")
+
+        /**
+         * 通用节引用解析：先按 `<prefix><name>` 全名匹配，再按数字 id 匹配后缀，最后按后缀名近似匹配。
+         * 供投射物（prefix=projectile_）与炮塔链接（prefix=turret_）共用，语义对齐
+         * CustomUnitConfig.findProjectileTemplateByName / findProjectileConfigByName。
+         */
+        private fun resolveSectionRef(ref: String?, sections: List<String>, prefix: String): String? {
             val r = ref?.trim() ?: return null
             if (r.isEmpty()) return null
             val lower = r.lowercase(Locale.ROOT)
-            // 先按节名后缀匹配（projectile_<name>）
-            projectileSections.firstOrNull { it == "projectile_$lower" }?.let { return it }
-            // 再按数字 id 匹配（projectile: 1 → projectile_1；也允许 projectile_01 之类）
+            sections.firstOrNull { it == "$prefix$lower" }?.let { return it }
             val asInt = lower.toIntOrNull()
             if (asInt != null) {
-                projectileSections.firstOrNull {
-                    it.removePrefix("projectile_").toIntOrNull() == asInt
+                sections.firstOrNull {
+                    it.removePrefix(prefix).toIntOrNull() == asInt
                 }?.let { return it }
             }
-            // 最后按节内 projectileName / 名称近似
-            projectileSections.firstOrNull { it.removePrefix("projectile_").equals(lower, ignoreCase = true) }?.let { return it }
+            sections.firstOrNull { it.removePrefix(prefix).equals(lower, ignoreCase = true) }?.let { return it }
             return null
         }
 

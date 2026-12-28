@@ -27,6 +27,13 @@ object BuiltInValidator {
      * 注：源码 parseEnum 未匹配会抛 ConfigParseException；但既有冒烟约定 `event-unknown` 为 WARNING，
      * 与 `BuiltInEngineSmokeTest.validatorCatchesBrokenCode` 保持一致，不随意改动级别。
      */
+    /** EffectManager.java 内置 spriteSheet 名称（stripIndex 可直接引用，不是本文件的 [effect_*] 节）。 */
+    private val builtinEffectStrips = setOf(
+        "effects", "effects2", "effects3", "explode_big", "explode_big2", "light_50", "flame", "dust",
+        "smoke_black", "smoke_white", "shockwave", "shockwave_large", "shockwave2", "fire", "lava_bubble",
+        "plasma_shot", "explode_bits", "explode_bits_bug", "projectiles", "projectiles2"
+    )
+
     private val eventNames = setOf(
         "created", "completeandactive", "destroyed", "killedanyunit",
         "queuedunitfinished", "queueitemadded", "queueitemcancelled",
@@ -95,6 +102,34 @@ object BuiltInValidator {
      */
     private val updateFrequencies = setOf("everyframe", "every4frames", "every8frames")
 
+    /**
+     * `[effect_*]blendMode` 合法值。来源：`EffectTemplate.java` 434-442 行，未匹配 `throw ConfigParseException` → ERROR。
+     */
+    private val effectBlendModes = setOf("alpha", "additive")
+
+    /**
+     * `[effect_*]imageAnchor` 合法值。来源：`EffectTemplate.java` 444-455 行，未匹配 `throw ConfigParseException` → ERROR。
+     */
+    private val effectImageAnchors = setOf("top", "center", "bottom")
+
+    /**
+     * `[effect_*]drawType` 合法值（字符串形态）。来源：`EffectTemplate.java` 457-463 行；
+     * 注意：投射物节的 `drawType` 是 `getShort` 数值（CPT:80），不做本枚举校验。
+     */
+    private val effectDrawTypes = setOf("normal", "displacement")
+
+    /**
+     * `[effect_*]priority` 合法值。来源：`gameFramework/effects/EffectQuality.java`（verylow/low/high/veryhigh/critical）；
+     * 解析入口 `EffectTemplate.java` 477-485 行，未匹配 `throw RuntimeException` → ERROR。
+     */
+    private val effectPriorities = setOf("verylow", "low", "high", "veryhigh", "critical")
+
+    /**
+     * 资源节名（`resource_*` / `global_resource_*`）不允许出现的字符。
+     * 来源：`CustomUnitConfigParser.java` 1456/1459 行，命中即 `throw RuntimeException` → ERROR。
+     */
+    private val resourceNameIllegalChars = setOf(' ', '=', '|', ':', ',', '(', ')', '<', '>', '$')
+
     // ======================================================================
     // 逻辑函数表（来源：RWX 逆向源码）
     // ======================================================================
@@ -137,7 +172,67 @@ object BuiltInValidator {
         "z"
     ).map { it.lowercase(Locale.ROOT) }.toSet()
 
-    /** 裸布尔/逻辑关键字（非函数）。来源：`LogicBooleanLoader.java` 74-101 行运算符与字面量。 */
+    // ----------------------------------------------------------------------
+    // 逻辑函数参数规格（参数个数 / 合法命名参数；源码依据见每条注释）
+    // 定级：已知函数参数个数不符 / 命名参数名不存在 → ERROR（源码 BooleanParseException /
+    // ConfigParseException，解析期拒绝加载）；未知函数仍仅 WARNING（见 acceptedLogicNames）。
+    // ----------------------------------------------------------------------
+
+    private data class FuncSpec(
+        val minArgs: Int,
+        val maxArgs: Int,
+        val namedParams: Set<String>,
+        val source: String,
+    )
+
+    /**
+     * 已建模参数的函数表（键为归一化小写函数名）。
+     * 未收录进本表的已知函数（依赖单位 / 地图上下文）不做参数个数 / 参数名强校验，避免误报。
+     */
+    private val logicFunctionSpecs: Map<String, FuncSpec> = mapOf(
+        // LogicNumberFunction.LogicNumberFunctionRawArgs：单数值参数（19-45 行，validateNumberOfArguments 要求 1 个）
+        "int" to FuncSpec(1, 1, emptySet(), "LogicNumberFunction.java 19-45"),
+        "sqrt" to FuncSpec(1, 1, emptySet(), "LogicNumberFunction.FunctionSquareRoot 125"),
+        "cos" to FuncSpec(1, 1, emptySet(), "LogicNumberFunction.FunctionCos 175"),
+        "sin" to FuncSpec(1, 1, emptySet(), "LogicNumberFunction.FunctionSin 225"),
+        // 四点数值距离 / 方向（x1,y1,x2,y2）
+        "distance" to FuncSpec(4, 4, emptySet(), "LogicNumberFunction.FunctionDistance 339-349"),
+        "direction" to FuncSpec(4, 4, emptySet(), "LogicNumberFunction.FunctionDirection 366-376"),
+        "distancesquared" to FuncSpec(4, 4, emptySet(), "LogicNumberFunction.FunctionDistanceSquared 277-287"),
+        // 两点单位距离 / 方向（unit1,unit2）
+        "distancebetween" to FuncSpec(2, 2, emptySet(), "LogicNumberFunction.FunctionDistanceBetween 393-397"),
+        "directionbetween" to FuncSpec(2, 2, emptySet(), "LogicNumberFunction.FunctionDirectionBetween 424-428"),
+        "distancebetweensquared" to FuncSpec(2, 2, emptySet(), "LogicNumberFunction.FunctionDistanceBetweenSquared 308-312"),
+        // 双数值函数（a,b）
+        "max" to FuncSpec(2, 2, setOf("a", "b"), "LogicNumberFunction.FunctionMax 548-552"),
+        "min" to FuncSpec(2, 2, setOf("a", "b"), "LogicNumberFunction.FunctionMin 575-578"),
+        "rnd" to FuncSpec(2, 2, setOf("min", "max"), "LogicNumberFunction.FunctionRnd 511-515"),
+        // 字符串长度（1 个 string 参数，600 行）
+        "length" to FuncSpec(1, 1, emptySet(), "LogicNumberFunction.FunctionLength 600"),
+        // AbstractNumberBoolean：0 个位置参数；命名参数 full/empty/greaterThan/lessThan/equalTo（LogicBoolean.java 611-635）
+        "hp" to FuncSpec(0, 0, setOf("full", "empty", "greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "maxhp" to FuncSpec(0, 0, setOf("full", "empty", "greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "energy" to FuncSpec(0, 0, setOf("full", "empty", "greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "maxenergy" to FuncSpec(0, 0, setOf("full", "empty", "greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "shield" to FuncSpec(0, 0, setOf("full", "empty", "greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "x" to FuncSpec(0, 0, setOf("greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "y" to FuncSpec(0, 0, setOf("greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "dir" to FuncSpec(0, 0, setOf("greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        "teamid" to FuncSpec(0, 0, setOf("greaterthan", "lessthan", "equalto"), "LogicBoolean.AbstractNumberBoolean 611-635"),
+        // TimeBoolean：0 个位置参数；命名参数 laterThanSeconds/withinSeconds（LogicBoolean.java 699-703；源码无 laterThanTicks/withinTicks）
+        "timealive" to FuncSpec(0, 0, setOf("laterthanseconds", "withinseconds"), "LogicBoolean.TimeBoolean 699-703"),
+        "lastconverted" to FuncSpec(0, 0, setOf("laterthanseconds", "withinseconds"), "LogicBoolean.TimeBoolean 699-703"),
+        "customtimer" to FuncSpec(0, 0, setOf("laterthanseconds", "withinseconds"), "LogicBoolean.TimeBoolean 699-703"),
+        "hastakendamage" to FuncSpec(0, 0, setOf("laterthanseconds", "withinseconds"), "LogicBoolean.TimeBoolean 699-703"),
+        // 内存读取：位置参数 name；命名参数 type/default/index（VariableScope.ReadUnitMemoryLogicBoolean 1090-1107）
+        "readunitmemory" to FuncSpec(1, 1, setOf("type", "default", "index"), "VariableScope.ReadUnitMemoryLogicBoolean 1090-1107"),
+        "memory" to FuncSpec(1, 1, setOf("name", "default"), "VariableScope 内存读取别名"),
+    )
+
+    /** 写内存动作键（值为 `内存名=表达式` 或内存名列表；源码 MemoryAction.java 42-49、Parser 1551）。 */
+    private val memoryWriteActionKeys = setOf("setunitmemory", "updateunitmemory", "shrinkarrays")
+
+
     private val bareLogicKeywords = setOf(
         "true", "false", "always", "never", "and", "or", "not", "==", "!=", "<=", ">=", "<", ">"
     )
@@ -447,7 +542,14 @@ object BuiltInValidator {
         "whenbuildingcannotmove", "whenbuildingrotatetoorbackwards", "whenbuildingrotatetoaimatactiontarget",
         "converttokeepcurrenttags", "forcenano", "showrangeuiguide", "friendlyfire", "flameweapon", "instant", "nukeweapon",
         "invisible", "alwaysvisibleinfog", "disableleadtargeting", "movewithparent", "teleportsource", "shouldrevealfog",
-        "isfixedfiring", "dieonattack", "removeonattack"
+        "isfixedfiring", "dieonattack", "removeonattack",
+        // 投射物布尔键（CustomProjectileTemplate.java 各 getBoolean 读取项）
+        "targetground", "areahitairandlandatsametime", "areahitunderwateralways", "fullsplashdamage",
+        "arearadiusfromedge", "interceptprojectileremovetargetlifeonly", "instantreuse",
+        "instantreuseacrossturrets", "instantreusealsochangeturretaim", "largehiteffect", "hitsound",
+        // 效果节布尔键（EffectTemplate.java 各 getBoolean 读取项）
+        "shadow", "drawunderunits", "attachedtounit", "liveafterattacheddies", "atmospheric", "physics",
+        "animateframepingpong", "animateframelooping", "beamimagestartrotated", "beamimageendrotated"
     )
 
     /** 颜色键（源码用 `iniFile.getColorAsInt(...)`，非法颜色原版抛异常 → ERROR）。 */
@@ -460,11 +562,16 @@ object BuiltInValidator {
         "unitsspawnedondeath", "spawnunit", "addunitsintotransport", "oncreatespawnunitof"
     )
 
-    /** 引用：炮塔名（解析到本文件 [turret_*] 节）。 */
-    private val turretRefKeys = setOf("setmainturretas", "whenbuildingrotatetorotaturretx", "fireturretxatground", "fireturretxatselfondeath")
+    /**
+     * 引用：炮塔名（解析到本文件 [turret_*] 节）。
+     * 注：setMainTurretAs / fireTurretXAtSelfOnDeath / whenBuilding_rotateTo_rotateTurretX / fireTurretXAtGround
+     * 在原版解析期缺失即 throw（Parser 2197/2273/2829/2889 行），已在 checkCrossSection 按 ERROR 校验，
+     * 不在此走通用 WARNING 路径。
+     */
+    private val turretRefKeys = emptySet<String>()
 
-    /** 引用：投射物名（解析到本文件 [projectile_*] 节）。 */
-    private val projectileRefKeys = setOf("projectile", "altprojectile", "fireturretxatgroundwithprojectile")
+    /** 引用：投射物名（projectile/altProjectile 由 checkTurretProjectileRef 按 ERROR 校验）。 */
+    private val projectileRefKeys = emptySet<String>()
 
     /** 引用：动作节名（解析到本文件 [action_*]/[hiddenAction_*] 后缀或动作 id）。 */
     private val actionRefKeys = setOf("alsotriggeraction", "alsoqueueaction", "alsotriggerorqueueactionwithtarget")
@@ -501,7 +608,10 @@ object BuiltInValidator {
         "animationmovingspeed", "maxtransportingunits", "techlevel", "mass", "targetheight", "heightchangerate",
         "energyregen", "shieldregen", "armour", "delay", "warmup", "turnspeed", "limitingrange",
         "limitingminrange", "arearadius", "drawsize", "pos", "autotriggercooldowntime", "generationdelay",
-        "moveyaxisscaling"
+        "moveyaxisscaling", "strictlevel", "techlevel", "aiupgradepriority",
+        "autotriggeroneventrecursionlimit", "teamcolorratio", "teamcolorratiosourceratio", "wobblefrequency",
+        "autotargetingondeadtargetrange", "retargetinginflightsearchrange", "recommendedineachbasenum",
+        "maxeachbase"
     )
 
     /** 仅收录源码真正做了范围/整数校验的键；`min = NEG_INF` 表示源码无下限。 */
@@ -526,7 +636,29 @@ object BuiltInValidator {
         // generation_delay：源码 <0 抛 RuntimeException（1524 行）→ 下限 0
         "generationdelay" to NumericRule(min = 0.0, int = false, label = "生成延迟"),
         // moveYAxisScaling：源码必须 >0（1977 行）→ 排他下限 0
-        "moveyaxisscaling" to NumericRule(min = 0.0, exclusiveMin = true, int = false, label = "Y 轴缩放")
+        "moveyaxisscaling" to NumericRule(min = 0.0, exclusiveMin = true, int = false, label = "Y 轴缩放"),
+        // strictLevel：源码 <0 抛异常（1204 行）；上限 1 见 numericUpperBounds
+        "strictlevel" to NumericRule(min = 0.0, int = true, label = "严格级别"),
+        // techLevel：源码 <1 抛异常（1509 行）；上限 3 见 numericUpperBounds
+        "techlevel" to NumericRule(min = 1.0, int = true, label = "科技等级")
+    )
+
+    /**
+     * 数值上限规则（源码真正 throw 出的上界；NumericRule 无 max 字段，单独建表）。
+     * 值为 (上限, 标签)；达到/超过上限按 numeric-range 报错。
+     */
+    private val numericUpperBounds: Map<String, Pair<Double, String>> = mapOf(
+        // strictLevel：源码 >1 抛 ConfigParseException（1207 行）
+        "strictlevel" to (1.0 to "严格级别"),
+        // techLevel：源码 >3 抛 RuntimeException（1506 行）
+        "techlevel" to (3.0 to "科技等级"),
+        // autoTriggerCooldownTime：源码 >120 tick（2 秒）抛异常（1481 行）
+        "autotriggercooldowntime" to (120.0 to "动作冷却时间"),
+        // autoTargetingOnDeadTargetRange / retargetingInFlightSearchRange：>1500 抛异常（CPT:204/207）
+        "autotargetingondeadtargetrange" to (1500.0 to "死亡目标自动索敌范围"),
+        "retargetinginflightsearchrange" to (1500.0 to "飞行中重定位搜索范围"),
+        // autoTriggerOnEventRecursionLimit：源码 >50 抛异常（2968 行）
+        "autotriggeroneventrecursionlimit" to (50.0 to "事件递归上限")
     )
 
     /** 仅记录「未模拟」的动作/媒体键（内置模拟器内核不执行，但不代表原版无法加载）。 */
@@ -650,16 +782,11 @@ object BuiltInValidator {
             d.section("core")?.value("name")?.trim()?.lowercase(Locale.ROOT)?.let { if (it.isNotEmpty()) coreNames.add(it) }
         }
 
-        // 已声明的 @memory 变量名
-        val declaredMemory = mutableSetOf<String>()
-        for (s in doc.sections) {
-            for (p in s.props) {
-                if (p.rawKey.startsWith("@memory")) {
-                    val memName = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim()
-                    if (memName.isNotEmpty()) declaredMemory.add(memName.lowercase(Locale.ROOT))
-                }
-            }
-        }
+        // 已声明的内存变量名（含 copyFrom 继承链：沿父模板链直接扫描原始 prop，避免合并键归一化丢 @memory）。
+        // 来源：VariableScope.defineVariablesRaw 290-301（逗号分隔「type name」，类型在前、名称在后）；
+        // CustomUnitConfigParser 1258-1270（@memory 键：名称在前、冒号后类型）。
+        val declaredMemoryAll = collectDeclaredMemoryNames(doc, index)
+        val declaredMemory = declaredMemoryAll.toSet()
 
         val reportedUnsupported = mutableMapOf<String, Int>()
 
@@ -684,6 +811,11 @@ object BuiltInValidator {
                             ((rule.exclusiveMin && d <= rule.min) || (!rule.exclusiveMin && d < rule.min))
                         ) {
                             add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey}（${rule.label}）取值不合理：$value", "numeric-range")
+                        } else if (numericUpperBounds[key] != null && d > numericUpperBounds[key]!!.first) {
+                            val (max, label) = numericUpperBounds[key]!!
+                            add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey}（$label）取值不合理：$value（上限 ${max.toInt()}）", "numeric-range")
+                        } else if (key == "aiupgradepriority" && d != -1.0 && (d < 0.0 || d > 1.0)) {
+                            add(IssueSeverity.ERROR, p.line, sec, "${p.rawKey}（AI 升级优先级）必须为 -1（默认）或 0~1，当前为「$value」", "numeric-range")
                         }
                     }
                 }
@@ -761,6 +893,27 @@ object BuiltInValidator {
                             add(IssueSeverity.ERROR, p.line, sec, "autoTriggerCheckRate「$value」不合法（可选：everyFrame/every4Frames/every8Frames）", "enum-invalid")
                         }
                     }
+                    // 效果节枚举（仅在 [effect_*] 节内校验；投射物节的同名/数值键不在此列）
+                    "blendmode" -> if (bucket == "effect" && !isPlaceholderValue(value)) {
+                        if (value.trim().lowercase(Locale.ROOT) !in effectBlendModes) {
+                            add(IssueSeverity.ERROR, p.line, sec, "blendMode「$value」不合法（可选：alpha/additive）", "enum-invalid")
+                        }
+                    }
+                    "imageanchor" -> if (bucket == "effect" && !isPlaceholderValue(value)) {
+                        if (value.trim().lowercase(Locale.ROOT) !in effectImageAnchors) {
+                            add(IssueSeverity.ERROR, p.line, sec, "imageAnchor「$value」不合法（可选：top/center/bottom）", "enum-invalid")
+                        }
+                    }
+                    "drawtype" -> if (bucket == "effect" && !isPlaceholderValue(value)) {
+                        if (value.trim().lowercase(Locale.ROOT) !in effectDrawTypes) {
+                            add(IssueSeverity.ERROR, p.line, sec, "drawType「$value」不合法（可选：normal/displacement）", "enum-invalid")
+                        }
+                    }
+                    "priority" -> if (bucket == "effect" && !isPlaceholderValue(value)) {
+                        if (value.trim().lowercase(Locale.ROOT) !in effectPriorities) {
+                            add(IssueSeverity.ERROR, p.line, sec, "priority「$value」不合法（可选：${effectPriorities.joinToString("/")}）", "enum-invalid")
+                        }
+                    }
                 }
 
                 // ---- 空 autoTrigger / requireConditional ----
@@ -783,7 +936,14 @@ object BuiltInValidator {
                     // 不参与 self./裸函数名校验，避免把事件名误判为未知函数。
                     if (key != "autotriggeronevent") {
                         validateLogicFunctions(value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
+                        validateLogicFunctionArgs(value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
+                        checkMemoryReferencesInExpression(declaredMemory, value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                     }
+                }
+
+                // ---- 写内存动作：目标内存名必须已声明 ----
+                if (key in memoryWriteActionKeys) {
+                    checkMemoryWriteTarget(declaredMemory, value, p.line, sec, p.rawKey) { sev, msg, rule -> add(sev, p.line, sec, msg, rule) }
                 }
 
                 // ---- 引用校验：动作 / 单位 / 炮塔 / 投射物 ----
@@ -805,6 +965,10 @@ object BuiltInValidator {
 
                 // ---- @memory 格式 / 类型 / 重复声明 ----
                 if (p.rawKey.startsWith("@memory")) {
+                    // 源码 CustomUnitConfigParser 1268：@memory 值含逗号抛 ConfigParseException（单变量声明）→ ERROR。
+                    if (value.contains(',')) {
+                        add(IssueSeverity.ERROR, p.line, sec, "@memory 每个键只能声明一个变量（源码 1268 行）：「$value」", "memory-format")
+                    }
                     val typeToken = value.substringAfter(':', value).trim().substringBefore(' ').lowercase(Locale.ROOT)
                     if (typeToken.isEmpty()) {
                         add(IssueSeverity.WARNING, p.line, sec, "@memory 格式应为「名字: 类型」，当前为「$value」", "memory-format")
@@ -812,8 +976,9 @@ object BuiltInValidator {
                         add(IssueSeverity.WARNING, p.line, sec, "@memory 类型「$typeToken」未识别（常见：number/boolean/string/unit/文本，及对应数组形式）", "memory-type")
                     }
                     val memName = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim().lowercase(Locale.ROOT)
-                    if (memName.isNotEmpty() && declaredMemory.count { it == memName } > 1) {
-                        add(IssueSeverity.WARNING, p.line, sec, "@memory 变量「${p.rawKey}」重复声明", "memory-duplicate")
+                    // 源码 VariableMapping.create 206 / addSingleDefine 283：同名重复声明抛 RuntimeException → ERROR。
+                    if (memName.isNotEmpty() && declaredMemoryAll.count { it == memName } > 1) {
+                        add(IssueSeverity.ERROR, p.line, sec, "@memory 变量「${p.rawKey}」重复声明（源码 206/283 行）", "memory-duplicate")
                     }
                 }
 
@@ -857,6 +1022,9 @@ object BuiltInValidator {
                 }
             }
         }
+
+        // 跨节一致性校验（重复节名 / 依赖引用 / 节间冲突 / 缺失必填项），依据原版解析期 throw 规则
+        checkCrossSection(index, doc, merged, isTemplate, issues, path)
 
     // 图形动画参数一致性
     val g = merged["graphics"].orEmpty()
@@ -1015,6 +1183,12 @@ object BuiltInValidator {
             report(IssueSeverity.WARNING, "$rawKey 为空", "event-empty")
             return
         }
+        // 事件参数支持表（Parser 2994-3020 行：未列入的参数 / 事件不支持该参数 → ERROR）
+        val paramSupport = mapOf(
+            "withtag" to setOf("tookdamage", "newmessage"),
+            "withprojectiletag" to setOf("tookdamage"),
+            "withactiontag" to setOf("queueitemadded", "queueitemcancelled")
+        )
         for (part in parts) {
             val event = normalizeIniKey(part.substringBefore('('))
             if (event.isNotEmpty() && event !in eventNames) {
@@ -1022,6 +1196,32 @@ object BuiltInValidator {
             }
             if (part.contains('(') && !part.endsWith(")")) {
                 report(IssueSeverity.ERROR, "$rawKey 事件参数括号未闭合：$part", "event-paren")
+            }
+            if (part.contains('(')) {
+                val inside = part.substringAfter('(').substringBeforeLast(')')
+                val params = splitTopLevel(inside, ',').map { it.trim() }.filter { it.isNotEmpty() }
+                val seenParams = mutableSetOf<String>()
+                for (param in params) {
+                    val pk = normalizeIniKey(param.substringBefore('='))
+                    val pv = param.substringAfter('=', "").trim()
+                    if (!seenParams.add(pk)) {
+                        report(IssueSeverity.ERROR, "$rawKey 事件「$event」重复参数「$pk」（Parser 3016 行）", "event-param-duplicate")
+                        continue
+                    }
+                    val allowed = paramSupport[pk]
+                    if (allowed == null) {
+                        report(IssueSeverity.ERROR, "$rawKey 事件参数「$pk」未被源码识别（Parser 3006 行）", "event-param-unknown")
+                        continue
+                    }
+                    if (event !in allowed) {
+                        report(IssueSeverity.ERROR, "$rawKey 事件「$event」不支持参数「$pk」（Parser 3009 行）", "event-param-unsupported")
+                    }
+                    val quoted = (pv.startsWith("'") && pv.endsWith("'")) ||
+                        (pv.startsWith("\"") && pv.endsWith("\""))
+                    if (!quoted) {
+                        report(IssueSeverity.ERROR, "$rawKey 事件参数「$pk」的值必须用引号包裹：$pv（Parser 3013 行）", "event-param-quoted")
+                    }
+                }
             }
         }
     }
@@ -1053,6 +1253,216 @@ object BuiltInValidator {
         }
     }
 
+    // ----------------------------------------------------------------------
+    // 函数参数个数 / 参数名校验（仅对 logicFunctionSpecs 内已建模的函数；嵌套调用递归提取）
+    // ----------------------------------------------------------------------
+
+    private data class CallSite(val name: String, val positional: List<String>, val named: Map<String, String>)
+
+    /** 提取表达式内全部 `name(...)` 调用点（含嵌套）；忽略引号内字符。 */
+    private fun extractCallSites(raw: String): List<CallSite> {
+        val sites = ArrayList<CallSite>()
+        var i = 0
+        val n = raw.length
+        while (i < n) {
+            val c = raw[i]
+            if (c == '\'' || c == '"') {
+                val q = c
+                i++
+                while (i < n && raw[i] != q) i++
+                i++
+                continue
+            }
+            if (c.isLetter() || c == '_' || c == '.') {
+                val start = i
+                while (i < n && (raw[i].isLetterOrDigit() || raw[i] == '_' || raw[i] == '.')) i++
+                val ident = raw.substring(start, i)
+                var j = i
+                while (j < n && raw[j] == ' ') j++
+                if (j < n && raw[j] == '(') {
+                    var depth = 0
+                    var k = j
+                    var quote: Char? = null
+                    while (k < n) {
+                        val q = raw[k]
+                        if (quote != null) { if (q == quote) quote = null; k++; continue }
+                        if (q == '\'' || q == '"') { quote = q; k++; continue }
+                        if (q == '(') depth++
+                        else if (q == ')') { depth--; if (depth == 0) break }
+                        k++
+                    }
+                    val argPart = raw.substring(j + 1, k)
+                    val (pos, named) = splitLogicArgs(argPart)
+                    sites.add(CallSite(normalizeCallName(ident), pos, named))
+                    i = k + 1
+                    continue
+                }
+                i = j
+                continue
+            }
+            i++
+        }
+        return sites
+    }
+
+    /** 去掉 self./game. 前缀后归一化（小写、去下划线），与 spec 表键口径一致。 */
+    private fun normalizeCallName(ident: String): String {
+        var s = ident.trim().lowercase(Locale.ROOT)
+        if (s.startsWith("self.")) s = s.substring(5)
+        if (s.startsWith("game.")) s = s.substring(5)
+        return normalizeIniKey(s)
+    }
+
+    private fun splitLogicArgs(argPart: String): Pair<List<String>, Map<String, String>> {
+        val positional = ArrayList<String>()
+        val named = HashMap<String, String>()
+        for (a in splitTopLevel(argPart, ',')) {
+            val t = a.trim()
+            if (t.isEmpty()) continue
+            val eq = indexOfEqOutside(t)
+            if (eq >= 0) {
+                named[normalizeIniKey(t.substring(0, eq))] = stripQuotes(t.substring(eq + 1).trim())
+            } else {
+                positional.add(stripQuotes(t))
+            }
+        }
+        return positional to named
+    }
+
+    private fun indexOfEqOutside(s: String): Int {
+        var depth = 0
+        var quote: Char? = null
+        for (i in s.indices) {
+            val c = s[i]
+            if (quote != null) { if (c == quote) quote = null; continue }
+            if (c == '\'' || c == '"') { quote = c; continue }
+            when (c) {
+                '(', '[', '{' -> depth++
+                ')', ']', '}' -> depth--
+                '=' -> if (depth == 0) return i
+            }
+        }
+        return -1
+    }
+
+    /** 仅返回布尔值的属性名（归一化小写）；出现在数值函数参数位置属类型混用（源码 parseNumberBlock 抛 BooleanParseException）。 */
+    private val boolOnlyPropertyNames = setOf(
+        "isalive", "alive", "isdead", "dead", "completed", "ismoving", "isattacking",
+        "overwater", "isoverwater", "overliquid", "isoverliquid"
+    )
+
+    /** 已知函数参数个数 / 参数名校验；未收录进 spec 的已知函数不做强校验。 */
+    private fun validateLogicFunctionArgs(
+        raw: String,
+        line: Int,
+        section: String,
+        rawKey: String,
+        report: (IssueSeverity, String, String) -> Unit
+    ) {
+        for (site in extractCallSites(raw)) {
+            val spec = logicFunctionSpecs[site.name] ?: continue
+            if (site.positional.size < spec.minArgs || site.positional.size > spec.maxArgs) {
+                report(
+                    IssueSeverity.ERROR,
+                    "$rawKey 函数「${site.name}」位置参数个数 ${site.positional.size} 不符（源码 ${spec.source}：需要 ${spec.minArgs} 个）",
+                    "logic-arg-count"
+                )
+            }
+            for (key in site.named.keys) {
+                if (key !in spec.namedParams) {
+                    report(
+                        IssueSeverity.ERROR,
+                        "$rawKey 函数「${site.name}」含未知参数名「${key}」（源码 ${spec.source} 允许：${spec.namedParams.joinToString("/")}）",
+                        "logic-arg-name"
+                    )
+                }
+            }
+            // 类型混用：布尔属性作为数值函数参数（其余位置参数为表达式时不做强类型推断，避免误报）。
+            for (arg in site.positional) {
+                val bare = normalizeIniKey(arg.removePrefix("self.").removePrefix("game."))
+                if (bare in boolOnlyPropertyNames) {
+                    report(
+                        IssueSeverity.ERROR,
+                        "$rawKey 函数「${site.name}」把布尔属性「$bare」用作数值参数（源码 parseNumberBlock 要求数值）",
+                        "logic-type-mix"
+                    )
+                }
+            }
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    // 内存变量声明检查
+    // ----------------------------------------------------------------------
+
+    /** 表达式内引用的内存变量：self.memory.<name>、memory(<name>)、readUnitMemory(<name>)。 */
+    private fun checkMemoryReferencesInExpression(
+        declared: Set<String>,
+        raw: String,
+        line: Int,
+        section: String,
+        rawKey: String,
+        report: (IssueSeverity, String, String) -> Unit
+    ) {
+        Regex("self\\.memory\\.([A-Za-z_][A-Za-z0-9_]*)", RegexOption.IGNORE_CASE).findAll(raw).forEach {
+            val name = it.groupValues[1].lowercase(Locale.ROOT)
+            if (name !in declared) {
+                report(IssueSeverity.ERROR, "$rawKey 引用了未声明的内存变量「$name」（源码 VariableScope 1197 行：未知变量抛 RuntimeException）", "memory-undeclared")
+            }
+        }
+        for (site in extractCallSites(raw)) {
+            if (site.name != "readunitmemory" && site.name != "memory") continue
+            val rawName = stripArrayIndex(stripQuotes(site.positional.firstOrNull() ?: site.named["name"] ?: "")).lowercase(Locale.ROOT)
+            if (rawName.isEmpty() || rawName.startsWith("self.") || rawName.startsWith("$")) continue
+            if (rawName !in declared) {
+                report(IssueSeverity.ERROR, "$rawKey 引用了未声明的内存变量「$rawName」（源码 VariableScope 1197/1241 行）", "memory-undeclared")
+            }
+        }
+    }
+
+    /** 写内存动作的目标内存名必须已声明（setUnitMemory/updateUnitMemory=名称=表达式；shrinkArrays=名称列表）。 */
+    private fun checkMemoryWriteTarget(
+        declared: Set<String>,
+        raw: String,
+        line: Int,
+        section: String,
+        rawKey: String,
+        report: (IssueSeverity, String, String) -> Unit
+    ) {
+        if (normalizeIniKey(rawKey) == "shrinkarrays") {
+            for (tok in splitCsv(raw)) {
+                val name = stripArrayIndex(stripQuotes(tok.trim()))
+                if (name.isNotEmpty() && name !in declared) {
+                    report(IssueSeverity.ERROR, "$rawKey 引用了未声明的内存变量「$name」（源码 MemoryAction 53 行）", "memory-undeclared")
+                }
+            }
+            return
+        }
+        for (item in splitTopLevel(raw, ',')) {
+            val t = item.trim()
+            if (t.isEmpty()) continue
+            val eq = indexOfEqOutside(t)
+            val head = if (eq >= 0) t.substring(0, eq) else t
+            val name = stripArrayIndex(stripQuotes(head.trim())).lowercase(Locale.ROOT)
+            if (name.isNotEmpty() && name !in declared) {
+                report(IssueSeverity.ERROR, "$rawKey 写入了未声明的内存变量「$name」（源码 MemoryAction 44 / VariableScope 1241 行）", "memory-undeclared")
+            }
+        }
+    }
+
+    private fun stripArrayIndex(name: String): String {
+        val idx = name.indexOf('[')
+        return if (idx >= 0) name.substring(0, idx).trim() else name
+    }
+
+    private fun stripQuotes(text: String): String {
+        val t = text.trim()
+        if (t.length >= 2 && ((t.first() == '\'' && t.last() == '\'') || (t.first() == '"' && t.last() == '"'))) {
+            return t.substring(1, t.length - 1).trim()
+        }
+        return t
+    }
+
     /** 提取逗号分隔引用 token；占位表达式（$/%/self./unitRef/带括号/嵌套引用）不按字面单位名解析。 */
     private fun refTokens(raw: String): List<String> =
         splitTopLevel(raw, ',').map { it.trim().trim('"', '\'') }.filter {
@@ -1073,7 +1483,8 @@ object BuiltInValidator {
     private fun checkUnitRefs(index: ProjectIndex, coreNames: Set<String>, raw: String, report: (IssueSeverity, String, String) -> Unit) {
     for (token in refTokens(raw)) {
         val lower = token.lowercase(Locale.ROOT)
-        if (index.resolveUnitRef(token) == null && lower !in coreNames) {
+        // 名称引用按 unitByName（区分大小写 + altNames）；路径式引用退回 copyFrom 路径解析；内置枚举短名（UnitTypeEnum）不判缺失
+        if (!index.isBuiltinUnit(token) && index.unitByName(token) == null && index.resolveUnitRef(token) == null && lower !in coreNames) {
             report(IssueSeverity.WARNING, "引用的单位「$token」未在当前项目中找到（可能依赖原版/其他模组）", "unit-ref-missing")
         }
     }
@@ -1138,77 +1549,454 @@ object BuiltInValidator {
     }
 
     private fun checkCopyFrom(index: ProjectIndex, doc: IniDocument, issues: MutableList<ValidationIssue>) {
-        // 1) [core] copyFrom：文件级继承，指向另一个单位/模板文件
+        // 1) [core] copyFrom：文件级继承。多父按 "," 拆分（reverse 优先级在 Loader 合并层实现）；
+        //    路径解析复用 ProjectIndex.resolveCopyFromPath（ROOT:/CORE:/SHARED:/裸路径，:332-375）。
         val copyProp = doc.section("core")?.prop("copyFrom")
         val raw = copyProp?.value?.trim().orEmpty()
         if (raw.isNotEmpty()) {
-            val target = index.resolveUnitRef(raw)
-            if (target == null) {
-                issues.add(ValidationIssue(
-                    IssueSeverity.ERROR, doc.file.absolutePath, copyProp!!.line, "core",
-                    "copyFrom 指向的模板/单位「$raw」未在项目中找到（检查文件名、路径或是否缺少原版/其他模组依赖）", "copyfrom-missing"
-                ))
-            } else {
-                val visited = mutableSetOf(doc.file.absolutePath.lowercase(Locale.ROOT), target.file.absolutePath.lowercase(Locale.ROOT))
-                var cur: IniDocument? = target
+            val visited = mutableSetOf(doc.file.absolutePath.lowercase(Locale.ROOT))
+            for (tok in splitCsv(raw)) {
+                val target = index.resolveCopyFromPath(doc, tok)
+                if (target == null) {
+                    issues.add(ValidationIssue(
+                        IssueSeverity.ERROR, doc.file.absolutePath, copyProp!!.line, "core",
+                        "copyFrom 指向的模板/单位「$tok」未在项目中找到（检查文件名、路径或是否缺少原版/其他模组依赖）", "copyfrom-missing"
+                    ))
+                    continue
+                }
+                if (!visited.add(target.file.absolutePath.lowercase(Locale.ROOT))) {
+                    issues.add(ValidationIssue(
+                        IssueSeverity.ERROR, doc.file.absolutePath, copyProp?.line ?: 1, "core",
+                        "copyFrom 继承链存在循环引用（涉及 ${target.file.name}）", "copyfrom-cycle"
+                    ))
+                    continue
+                }
+                // 递归继承链：逐父段解析，缺失/循环按源码报错
+                var chain: IniDocument = target
                 var guard = 0
-                while (cur != null && guard++ < 16) {
-                    val nextRaw = cur.copyFromValue()?.trim().orEmpty()
+                while (guard++ < 10) {
+                    val nextRaw = chain.copyFromValue()?.trim().orEmpty()
                     if (nextRaw.isEmpty()) break
-                    val next = index.resolveUnitRef(nextRaw)
+                    val nextTok = splitCsv(nextRaw).firstOrNull() ?: break
+                    val next = index.resolveCopyFromPath(chain, nextTok)
                     if (next == null) {
                         issues.add(ValidationIssue(
-                            IssueSeverity.WARNING, cur.file.absolutePath, cur.section("core")?.prop("copyFrom")?.line ?: 1, "core",
-                            "继承链中的 copyFrom「$nextRaw」未找到（来自 ${cur.file.name}）", "copyfrom-chain-missing"
+                            IssueSeverity.WARNING, chain.file.absolutePath,
+                            chain.section("core")?.prop("copyFrom")?.line ?: 1, "core",
+                            "继承链中的 copyFrom「$nextTok」未找到（来自 ${chain.file.name}）", "copyfrom-chain-missing"
                         ))
                         break
                     }
                     if (!visited.add(next.file.absolutePath.lowercase(Locale.ROOT))) {
                         issues.add(ValidationIssue(
-                            IssueSeverity.ERROR, cur.file.absolutePath, cur.section("core")?.prop("copyFrom")?.line ?: 1, "core",
+                            IssueSeverity.ERROR, chain.file.absolutePath,
+                            chain.section("core")?.prop("copyFrom")?.line ?: 1, "core",
                             "copyFrom 继承链存在循环引用（涉及 ${next.file.name}）", "copyfrom-cycle"
                         ))
                         break
                     }
-                    cur = next
+                    chain = next
                 }
             }
         }
 
-        // 2) 普通节里的 copyFrom：指向同一个文件内的另一个节
+        // 2) 节内 @copyFromSection：指向同一文件内的另一个节（节名精确匹配，:378-401）。
         for (s in doc.sections) {
-            if (s.name == "core") continue
-            val cp = s.prop("copyFrom") ?: continue
-            val target = resolveLocalSection(doc, s, cp.value)
-            if (target == null) {
-                issues.add(ValidationIssue(
-                    IssueSeverity.ERROR, doc.file.absolutePath, cp.line, s.rawName,
-                    "节内 copyFrom 指向同文件的节「${cp.value}」未找到（按完整节名或 _后缀 匹配）", "copyfrom-section-missing"
-                ))
-            } else {
-                val seen = mutableSetOf(s.name)
-                var cur: IniSection? = target
-                var guard = 0
-                while (cur != null && guard++ < 16) {
-                    if (!seen.add(cur.name)) {
-                        issues.add(ValidationIssue(
-                            IssueSeverity.ERROR, doc.file.absolutePath, cp.line, s.rawName,
-                            "节内 copyFrom 存在循环引用：[${s.rawName}] -> [${cur.rawName}]", "copyfrom-section-cycle"
-                        ))
-                        break
-                    }
-                    val next = cur.prop("copyFrom") ?: break
-                    cur = resolveLocalSection(doc, cur, next.value)
+            val cp = s.prop("@copyFromSection") ?: continue
+            for (tok in splitCsv(cp.value)) {
+                val target = doc.sections.firstOrNull { it.name == tok.trim().lowercase(Locale.ROOT) }
+                if (target == null) {
+                    issues.add(ValidationIssue(
+                        IssueSeverity.ERROR, doc.file.absolutePath, cp.line, s.rawName,
+                        "节内 @copyFromSection 指向同文件的节「$tok」未找到（节名需精确匹配）", "copyfrom-section-missing"
+                    ))
                 }
             }
         }
     }
 
-    fun resolveLocalSection(doc: IniDocument, from: IniSection, rawValue: String): IniSection? {
-        val v = rawValue.trim().trim('"', '\'').lowercase(Locale.ROOT)
-        if (v.isEmpty()) return null
-        val candidates = doc.sections.filter { it.name != from.name && (it.name == v || it.name.endsWith("_$v")) }
-        return candidates.lastOrNull()
+    /**
+     * 跨节一致性校验：重复节名、依赖引用、节间冲突、必填项。
+     * 定级对齐原版解析期行为：源码 `throw RuntimeException / ConfigParseException` 的出 ERROR；
+     * 仅回退默认/运行期再解析的不在此拦截。每条规则注释标注源码文件与行号。
+     */
+    private fun checkCrossSection(
+        index: ProjectIndex,
+        doc: IniDocument,
+        merged: Map<String, Map<String, String>>,
+        isTemplate: Boolean,
+        issues: MutableList<ValidationIssue>,
+        path: String
+    ) {
+        fun mergedVal(sec: String, key: String): String? =
+            merged[sec]?.get(normalizeIniKey(key)) ?: doc.section(sec)?.value(key)
+
+        fun lineOf(sec: String, key: String): Int =
+            doc.section(sec)?.prop(key)?.line ?: doc.section(sec)?.line ?: 1
+
+        fun err(sec: String, line: Int, msg: String, rule: String) {
+            issues.add(ValidationIssue(IssueSeverity.ERROR, path, line, sec, msg, rule))
+        }
+
+        val turretSections = doc.sections.filter { it.name.startsWith("turret_", true) }
+        val projectileSections = doc.sections.filter { it.name.startsWith("projectile_", true) }
+        val actionSections = doc.sections.filter {
+            it.name.startsWith("action_", true) || it.name.startsWith("hiddenAction_", true)
+        }
+        val effectSections = doc.sections.filter { it.name.startsWith("effect_", true) }
+        val turretNames = (turretSections.map { it.name.substring("turret_".length).lowercase(Locale.ROOT) } + merged.keys.filter { it.startsWith("turret_", true) }.map { it.substring("turret_".length).lowercase(Locale.ROOT) }).toMutableSet().also { if (it.isEmpty()) it.add("1") }
+        val projectileNames = projectileSections.map { it.name.substring("projectile_".length).lowercase(Locale.ROOT) }.toSet()
+        val effectNames = effectSections.map { it.name.substring("effect_".length).lowercase(Locale.ROOT) }.toSet()
+
+        fun refMissing(token: String, names: Set<String>): Boolean {
+            val t = token.trim().trim('"', '\'')
+            if (t.isEmpty() || t.equals("0", true) || t.equals("NONE", true) || t.equals("IGNORE", true)) return false
+            val l = t.lowercase(Locale.ROOT)
+            return names.none { it == l || it.endsWith("_$l") }
+        }
+
+        // ---- 重复的投射物 / 炮塔节名（Parser 2060 / 2097 行 throw RuntimeException）----
+        fun duplicateSuffix(sections: List<IniSection>, prefix: String, ruleId: String, label: String) {
+            val seen = mutableMapOf<String, Int>()
+            for (s in sections) {
+                val suffix = s.name.substring(prefix.length).lowercase(Locale.ROOT)
+                val first = seen[suffix]
+                if (first != null) {
+                    err(s.rawName, s.line, "重复的${label}节「$suffix」（第一次出现在第 $first 行），同名节会覆盖前者", ruleId)
+                } else seen[suffix] = s.line
+            }
+        }
+        duplicateSuffix(projectileSections, "projectile_", "duplicate-projectile", "投射物")
+        duplicateSuffix(turretSections, "turret_", "duplicate-turret", "炮塔")
+
+        // ---- 重复的动作节名（含 action_ 与 hiddenAction_ 之间重名；Parser 2216/2223 行 throw）----
+        val actionByName = mutableMapOf<String, Int>()
+        for (s in actionSections) {
+            val suffix = if (s.name.startsWith("action_", true)) {
+                s.name.substring("action_".length)
+            } else {
+                s.name.substring("hiddenAction_".length)
+            }.lowercase(Locale.ROOT)
+            val first = actionByName[suffix]
+            if (first != null) {
+                err(s.rawName, s.line, "重复的动作节「$suffix」（action_/hiddenAction_ 之间重名，第一次出现在第 $first 行）", "duplicate-action")
+            } else actionByName[suffix] = s.line
+        }
+
+        // ---- 资源节代号：非法字符 / 重名（Parser 1456/1459/1464 行 throw RuntimeException）----
+        val resourceSections = doc.sections.filter {
+            it.name.startsWith("resource_", true) || it.name.startsWith("global_resource_", true)
+        }
+        val resourceNames = mutableSetOf<String>()
+        for (s in resourceSections) {
+            val suffix = if (s.name.startsWith("resource_", true)) {
+                s.name.substring("resource_".length)
+            } else {
+                s.name.substring("global_resource_".length)
+            }.trim()
+            if (suffix.any { it in resourceNameIllegalChars }) {
+                err(s.rawName, s.line, "资源代号「$suffix」含不允许的字符（空格 / =|:,()<>$）", "resource-name-invalid")
+            }
+            if (!resourceNames.add(suffix.lowercase(Locale.ROOT))) {
+                err(s.rawName, s.line, "资源代号「$suffix」在本文件内重复定义", "resource-duplicate")
+            }
+        }
+
+        // ---- core / graphics / movement / attack / ai 级校验 ----
+        val nameVal = mergedVal("core", "name")?.trim()
+        if (!nameVal.isNullOrEmpty()) {
+            if (nameVal.equals("self", true)) {
+                err("core", lineOf("core", "name"), "单位名「$nameVal」是源码保留名（Parser 1228 行）", "unit-name-reserved")
+            }
+            if (nameVal.startsWith("self.", true)) {
+                err("core", lineOf("core", "name"), "单位名不能以 self. 开头（Parser 1231 行）", "unit-name-prefix")
+            }
+        }
+
+        // 主单位贴图必填（Parser 1347 行 getValueStrict 后 baseTexture 为 null 抛 ConfigParseException）；模板除外
+        if (!isTemplate && mergedVal("graphics", "image").isNullOrBlank()) {
+            err("graphics", lineOf("graphics", "image"), "缺少 graphics 节的 image（主单位贴图为必填项，Parser 1347 行）", "image-required")
+        }
+
+        // teamColoringMode 与 teamColorsUseHue 不可同时使用（Parser 1324 行 throw）
+        if (!mergedVal("graphics", "teamColoringMode").isNullOrBlank() &&
+            parseBool(mergedVal("graphics", "teamColorsUseHue"))
+        ) {
+            err("graphics", lineOf("graphics", "teamColoringMode"), "teamColoringMode 与 teamColorsUseHue 不能同时使用（Parser 1324 行）", "conflict-team-color")
+        }
+
+        // streamingCost 与 switchPriceWithStreamingCost=true 互斥（Parser 1498 行 throw）
+        val switchPrice = parseBool(mergedVal("core", "switchPriceWithStreamingCost"))
+        if (switchPrice && !mergedVal("core", "streamingCost").isNullOrBlank() &&
+            !mergedVal("core", "streamingCost").equals("NONE", true)
+        ) {
+            err("core", lineOf("core", "switchPriceWithStreamingCost"), "streamingCost 与 switchPriceWithStreamingCost=true 不能同时使用（Parser 1498 行）", "conflict-streaming-cost")
+        }
+        // resourceRate 与 switchPriceWithStreamingCost=true 互斥（Parser 1547 行 throw）
+        if (switchPrice && !mergedVal("core", "resourceRate").isNullOrBlank()) {
+            err("core", lineOf("core", "resourceRate"), "resourceRate 不能与 switchPriceWithStreamingCost=true 同时使用（Parser 1547 行）", "conflict-resource-rate")
+        }
+
+        // canNotBeDirectlyAttacked 与 canOnlyBeAttackedByUnitsWithTags 互斥（Parser 1742 行 throw）
+        if (parseBool(mergedVal("core", "canNotBeDirectlyAttacked")) &&
+            !mergedVal("core", "canOnlyBeAttackedByUnitsWithTags").isNullOrBlank()
+        ) {
+            err("core", lineOf("core", "canNotBeDirectlyAttacked"),
+                "canNotBeDirectlyAttacked 与 canOnlyBeAttackedByUnitsWithTags 不能同时使用（Parser 1742 行）", "conflict-direct-attack-tags")
+        }
+
+        // 回收/维修限定标签要求具备维修能力（Parser 1812/1815 行 throw）
+        val hasRepair = parseBool(mergedVal("core", "canRepairUnits")) || parseBool(mergedVal("core", "canRepairBuildings"))
+        if (!hasRepair && (!mergedVal("core", "canReclaimUnitsOnlyWithTags").isNullOrBlank() ||
+            !mergedVal("core", "canRepairUnitsOnlyWithTags").isNullOrBlank())
+        ) {
+            err("core", lineOf("core", "canRepairUnitsOnlyWithTags"),
+                "canReclaimUnitsOnlyWithTags / canRepairUnitsOnlyWithTags 要求 canRepairUnits 或 canRepairBuildings 为 true（Parser 1812/1815 行）", "requires-repair")
+        }
+
+        // AI useAsBuilder 要求 isBuilder（Parser 1903 行 throw）
+        val isBuilderRaw = mergedVal("core", "isBuilder")
+        // Parser 1888-1905：isBuilder 缺省时继承 useAsBuilder，仅显式 isBuilder=false 与 useAsBuilder=true 冲突
+        if (parseBool(mergedVal("ai", "useAsBuilder")) && isBuilderRaw != null && !parseBool(isBuilderRaw)) {
+            err("ai", lineOf("ai", "useAsBuilder"), "useAsBuilder=true 但单位不是 builder（缺 isBuilder:true，Parser 1903 行）", "ai-builder-mismatch")
+        }
+
+        val movementType = mergedVal("movement", "movementType")?.trim()?.uppercase(Locale.ROOT)
+        val isBuildingUnit = movementType == "BUILDING" || parseBool(mergedVal("core", "isBuilding"))
+
+        // ignoreMoveOrders 校验（Parser 1969/1972 行 throw）
+        val ignoreRaw = mergedVal("movement", "ignoreMoveOrders")
+        if (!ignoreRaw.isNullOrBlank()) {
+            if (parseBool(ignoreRaw)) {
+                val ms = parseEngineNumber(mergedVal("movement", "moveSpeed"))
+                if (ms != null && ms > 0) {
+                    err("movement", lineOf("movement", "ignoreMoveOrders"), "ignoreMoveOrders=true 要求 moveSpeed=0（Parser 1969 行）", "move-orders-mismatch")
+                }
+            } else if (isBuildingUnit) {
+                err("movement", lineOf("movement", "ignoreMoveOrders"), "建筑单位不支持 ignoreMoveOrders=false（Parser 1972 行）", "move-orders-building")
+            }
+        }
+
+        // meleeEngangementDistance 仅在 isMelee 时可用（Parser 2054 行 throw）
+        if (!mergedVal("attack", "meleeEngangementDistance").isNullOrBlank() &&
+            !parseBool(mergedVal("attack", "isMelee"))
+        ) {
+            err("attack", lineOf("attack", "meleeEngangementDistance"), "meleeEngangementDistance 只能配合 isMelee:true 使用（Parser 2054 行）", "melee-distance-mismatch")
+        }
+
+        // limitingRange 小于 maxAttackRange（Parser 2190 行 throw；前提是全部炮塔都配了 limitingRange）
+        val rawMaxRange = doc.section("attack")?.prop("maxAttackRange")?.value
+        val maxRange = rawMaxRange?.let { parseEngineNumber(it) }
+        val turretLimits = turretSections.map { s -> s.prop("limitingRange")?.value?.let { parseEngineNumber(it) } }
+        if (maxRange != null && turretLimits.isNotEmpty() && turretLimits.all { it != null }) {
+            val minLimit = turretLimits.filterNotNull().minOrNull()!!
+            if (minLimit < maxRange) {
+                err("attack", lineOf("attack", "maxAttackRange"), "炮塔 limitingRange 小于 maxAttackRange（Parser 2190 行）", "limiting-range")
+            }
+        }
+
+        // notPassivelyTargetedByOtherUnits 不支持可攻击单位（Parser 2324 行 throw）
+        val canAttack = parseBool(mergedVal("attack", "isMelee")) || turretSections.isNotEmpty() || projectileSections.isNotEmpty()
+        if (parseBool(mergedVal("ai", "notPassivelyTargetedByOtherUnits")) && canAttack) {
+            err("ai", lineOf("ai", "notPassivelyTargetedByOtherUnits"), "notPassivelyTargetedByOtherUnits 不能用于可攻击单位（Parser 2324 行）", "ai-target-mismatch")
+        }
+
+        // recommendedInEachBaseNum / PriorityIfUnmet 仅建筑可用（Parser 2338/2341 行 throw）
+        if (!isBuildingUnit && (!mergedVal("ai", "recommendedInEachBaseNum").isNullOrBlank() ||
+            !mergedVal("ai", "recommendedInEachBasePriorityIfUnmet").isNullOrBlank())
+        ) {
+            err("ai", lineOf("ai", "recommendedInEachBaseNum"), "recommendedInEachBaseNum / PriorityIfUnmet 仅建筑单位可用（Parser 2338/2341 行）", "ai-recommended-building-only")
+        }
+        val recNum = parseEngineNumber(mergedVal("ai", "recommendedInEachBaseNum"))
+        val maxEach = parseEngineNumber(mergedVal("ai", "maxEachBase"))
+        if (recNum != null && maxEach != null && maxEach < recNum) {
+            err("ai", lineOf("ai", "recommendedInEachBaseNum"), "recommendedInEachBaseNum 不能小于 maxEachBase（Parser 2334 行）", "ai-recommended-range")
+        }
+
+        // ---- 炮塔级校验（TurretConfig.java / Parser 2126/2138 行）----
+        for (s in turretSections) {
+            val suffix = s.name.substring("turret_".length).lowercase(Locale.ROOT)
+            fun tv(key: String): String? = s.prop(key)?.value?.trim()
+
+            val copyFrom = tv("copyFrom")
+            if (!copyFrom.isNullOrBlank() && refMissing(copyFrom, turretNames)) {
+                err(s.rawName, s.prop("copyFrom")!!.line, "炮塔 copyFrom 目标「$copyFrom」未找到对应炮塔节（TurretConfig.java 352 行）", "turret-copyfrom-missing")
+            }
+            val link = tv("linkDelayWithTurret")
+            if (!link.isNullOrBlank() && refMissing(link, turretNames)) {
+                err(s.rawName, s.prop("linkDelayWithTurret")!!.line, "linkDelayWithTurret 目标「$link」未找到对应炮塔节（TurretConfig.java 373 行）", "turret-link-missing")
+            }
+            val attach = tv("attachedTo")
+            if (!attach.isNullOrBlank()) {
+                if (refMissing(attach, turretNames)) {
+                    err(s.rawName, s.prop("attachedTo")!!.line, "attachedTo 目标「$attach」未找到对应炮塔节（TurretConfig.java 417 行）", "turret-attach-missing")
+                }
+                if (attach.lowercase(Locale.ROOT) == suffix) {
+                    err(s.rawName, s.prop("attachedTo")!!.line, "炮塔不能 attachedTo 自身（TurretConfig.java 420 行）", "turret-attach-self")
+                }
+                val parent = turretSections.firstOrNull {
+                    it.name.substring("turret_".length).lowercase(Locale.ROOT) == attach.lowercase(Locale.ROOT)
+                }
+                if (parent != null && !parent.prop("attachedTo")?.value.isNullOrBlank()) {
+                    err(s.rawName, s.prop("attachedTo")!!.line, "炮塔不能挂接到一个本身已挂接的炮塔（TurretConfig.java 420 / Parser 2126 行）", "turret-attach-depth")
+                }
+            }
+            if (parseBool(tv("slave")) && attach.isNullOrBlank()) {
+                err(s.rawName, s.prop("slave")!!.line, "slave=true 必须同时通过 attachedTo 指定从属炮塔（TurretConfig.java 460 行）", "turret-slave-orphan")
+            }
+            if (tv("canShoot") != null && tv("canAttack") != null) {
+                err(s.rawName, s.prop("canShoot")!!.line, "canShoot 与 canAttack 同义，不能同时使用（TurretConfig.java 442 行）", "conflict-can-shoot")
+            }
+            if (tv("barrelY") != null && tv("size") != null) {
+                err(s.rawName, s.prop("barrelY")!!.line, "barrelY 与 size 同义，不能同时使用（TurretConfig.java 504 行）", "conflict-barrel")
+            }
+            val sweepAngle = parseEngineNumber(tv("idleSweepAngle"))
+            if (sweepAngle != null && sweepAngle < 0) {
+                err(s.rawName, s.prop("idleSweepAngle")!!.line, "idleSweepAngle 不能为负（TurretConfig.java 569 行）", "numeric-range")
+            }
+            val sweepRand = parseEngineNumber(tv("idleSweepAddRandomAngle"))
+            if (sweepRand != null && sweepRand < 0) {
+                err(s.rawName, s.prop("idleSweepAddRandomAngle")!!.line, "idleSweepAddRandomAngle 不能为负（TurretConfig.java 566 行）", "numeric-range")
+            }
+        }
+        if (turretSections.size > 31) {
+            err("attack", 1, "炮塔数量超出上限 31（Parser 2138 行），当前 ${turretSections.size} 个", "turret-count")
+        }
+
+        // 炮塔 / 投射物引用（原版解析期缺失即 throw，按 ERROR）
+        val mainTurret = mergedVal("attack", "setMainTurretAs")
+        if (!mainTurret.isNullOrBlank() && refMissing(mainTurret, turretNames)) {
+            err("attack", lineOf("attack", "setMainTurretAs"), "setMainTurretAs 炮塔「$mainTurret」未找到（Parser 2197 行）", "turret-ref-missing")
+        }
+        val deathTurret = mergedVal("core", "fireTurretXAtSelfOnDeath")
+        if (!deathTurret.isNullOrBlank() && refMissing(deathTurret, turretNames)) {
+            err("core", lineOf("core", "fireTurretXAtSelfOnDeath"), "fireTurretXAtSelfOnDeath 炮塔「$deathTurret」未找到（Parser 2273 行）", "turret-ref-missing")
+        }
+
+        // ---- 投射物级校验（CustomProjectileTemplate.java）----
+        for (s in projectileSections) {
+            fun pv(key: String): String? = s.prop(key)?.value?.trim()
+            val inheritedProjectile = s.prop("@copyFromSection") != null || s.prop("copyFrom") != null
+            if (!inheritedProjectile && pv("directDamage").isNullOrBlank() && pv("areaDamage").isNullOrBlank()) {
+                err(s.rawName, s.line, "投射物必须设置 directDamage 或 areaDamage（CPT:47 行）", "projectile-no-damage")
+            }
+            val beam = pv("beamImage")
+            if ((pv("beamImageStart") != null || pv("beamImageEnd") != null) && beam.isNullOrBlank()) {
+                err(s.rawName, s.prop("beamImageStart")?.line ?: s.line, "beamImageStart / beamImageEnd 要求先设置 beamImage（CPT:103/111 行）", "beam-image-missing")
+            }
+            val reuse = parseBool(pv("instantReuseLast"))
+            if ((parseBool(pv("instantReuseLastAlsoChangeTurretAim")) || parseBool(pv("instantReuseLastAcrossTurrets"))) && !reuse) {
+                err(s.rawName, s.prop("instantReuseLastAlsoChangeTurretAim")?.line ?: s.line,
+                    "instantReuseLast_alsoChangeTurretAim / instantReuseLast_acrossTurrets 要求 instantReuseLast（CPT:131/136 行）", "instant-reuse-missing")
+            }
+            if ((parseBool(pv("lightingEffect")) || parseBool(pv("laserEffect"))) && parseBool(pv("targetGround"))) {
+                err(s.rawName, s.prop("targetGround")!!.line, "lightingEffect / laserEffect 不能用于 targetGround 投射物（CPT:186/189 行）", "effect-target-ground")
+            }
+            val ratioSrc = pv("teamColorRatioSourceRatio")
+            if (!ratioSrc.isNullOrBlank() && parseEngineNumber(pv("teamColorRatio")) == 0.0) {
+                err(s.rawName, s.prop("teamColorRatioSourceRatio")!!.line, "teamColorRatio_sourceRatio 要求先设置 teamColorRatio（CPT:219 行）", "team-color-ratio")
+            }
+        }
+
+        // ---- 效果节校验（EffectTemplate.java）----
+        for (s in effectSections) {
+            fun ev(key: String): String? = s.prop(key)?.value?.trim()
+            val createLiquid = ev("createWhenOverLiquid")?.let { parseBool(it) } ?: true
+            val createLand = ev("createWhenOverLand")?.let { parseBool(it) } ?: true
+            if (!createLiquid && !createLand) {
+                err(s.rawName, s.line, "createWhenOverLiquid 与 createWhenOverLand 不能同时为 false（效果将永不生成，EffectTemplate:382 行）", "effect-create-never")
+            }
+            val strip = ev("stripIndex")
+            if (!strip.isNullOrBlank() && !strip.matches(Regex("^[0-9]+$")) && !effectNames.contains(strip.lowercase(Locale.ROOT)) && strip.lowercase(Locale.ROOT) !in builtinEffectStrips) {
+                err(s.rawName, s.prop("stripIndex")!!.line, "stripIndex「$strip」未找到对应 [effect_*] 节（EffectTemplate:471 行）", "effect-strip-missing")
+            }
+            if (parseBool(ev("shadow")) && ev("image") != null && ev("imageShadow").isNullOrBlank()) {
+                err(s.rawName, s.prop("shadow")!!.line, "shadow:true 且有 image 时必须提供 imageShadow（EffectTemplate:516 行）", "effect-shadow-missing")
+            }
+            val totalF = parseEngineNumber(ev("totalFrames"))
+            val end = parseEngineNumber(ev("animateFrameEnd"))
+            if (totalF != null && end != null && end > totalF) {
+                err(s.rawName, s.prop("animateFrameEnd")!!.line, "animateFrameEnd 不能大于 TOTAL_FRAMES（EffectTemplate:527 行）", "anim-frame-range")
+            }
+        }
+
+        // ---- 动作级校验（Parser 2685-2895 行）----
+        val actionById = mutableSetOf<String>()
+        for (s in actionSections) {
+            fun av(key: String): String? = s.prop(key)?.value?.trim()
+            val id = av("id")
+            if (!id.isNullOrBlank()) {
+                if (id.any { it == ' ' || it == ',' || it == ':' || it == '(' } || id.length > 15) {
+                    err(s.rawName, s.prop("id")!!.line, "动作 id「$id」含非法字符或超过 15 字符（Parser 2685-2700 行）", "action-id-invalid")
+                }
+                if (!actionById.add(id.lowercase(Locale.ROOT))) {
+                    err(s.rawName, s.prop("id")!!.line, "动作 id「$id」重复定义（Parser 2705 行）", "action-id-duplicate")
+                }
+            }
+            if (!av("guiBuildUnit").isNullOrBlank() && !av("convertTo").isNullOrBlank()) {
+                err(s.rawName, s.prop("guiBuildUnit")!!.line, "guiBuildUnit 与 convertTo 不能用于同一动作（Parser 2787 行）", "conflict-gui-build")
+            }
+            if (!av("unitShownInUI").isNullOrBlank() && !av("iconImage").isNullOrBlank()) {
+                err(s.rawName, s.prop("unitShownInUI")!!.line, "unitShownInUI 与 iconImage 不能同时使用（Parser 2801 行）", "conflict-unit-ui")
+            }
+            if (!av("guiBuildUnit").isNullOrBlank() && !av("fireTurretXAtGround").isNullOrBlank() &&
+                av("fireTurretXAtGround_withOffset").isNullOrBlank()
+            ) {
+                err(s.rawName, s.prop("fireTurretXAtGround")!!.line, "guiBuildUnit 与无偏移的 fireTurretXAtGround 不能用于同一动作（Parser 2895 行）", "conflict-fire-ground")
+            }
+            if (parseBool(av("whenBuildingRotateToOrBackwards")) && !av("whenBuildingRotateToRotateTurretX").isNullOrBlank()) {
+                err(s.rawName, s.prop("whenBuildingRotateToOrBackwards")!!.line, "rotateTo_orBackwards:true 不能与 rotateTo_rotateTurretX 同时使用（Parser 2832 行）", "conflict-rotate-backwards")
+            }
+            // 动作内炮塔 / 投射物引用（Parser 2829 / 2879 行 throw）
+            val turretRef = av("whenBuildingRotateToRotateTurretX")
+            if (!turretRef.isNullOrBlank() && refMissing(turretRef, turretNames)) {
+                err(s.rawName, s.prop("whenBuildingRotateToRotateTurretX")!!.line, "rotateTo_rotateTurretX 炮塔「$turretRef」未找到（Parser 2829 行）", "turret-ref-missing")
+            }
+            val groundTurret = av("fireTurretXAtGround")
+            if (!groundTurret.isNullOrBlank() && refMissing(groundTurret, turretNames)) {
+                err(s.rawName, s.prop("fireTurretXAtGround")!!.line, "fireTurretXAtGround 炮塔「$groundTurret」未找到（Parser 2889 行）", "turret-ref-missing")
+            }
+            val groundProj = av("fireTurretXAtGround_withProjectile")
+            if (!groundProj.isNullOrBlank() && refMissing(groundProj, projectileNames)) {
+                err(s.rawName, s.prop("fireTurretXAtGround_withProjectile")!!.line, "fireTurretXAtGround_withProjectile 投射物「$groundProj」未找到（Parser 2879 行）", "projectile-ref-missing")
+            }
+        }
+    }
+
+    /**
+     * 收集当前单位及其 copyFrom 继承链上声明的内存变量名（归一化小写）。
+     * 直接扫原始 prop（rawKey 保留 `@memory` 前缀），不依赖合并后键归一化，避免父模板声明丢失。
+     */
+    private fun collectDeclaredMemoryNames(doc: IniDocument, index: ProjectIndex): List<String> {
+        val out = mutableListOf<String>()
+        fun addFromProps(props: List<IniProp>) {
+            for (p in props) {
+                when {
+                    p.rawKey.startsWith("@memory") -> {
+                        val n = p.rawKey.substringAfter("@memory").trim().substringBefore(':').trim().lowercase(Locale.ROOT)
+                        if (n.isNotEmpty()) out.add(n)
+                    }
+                    p.key == "defineunitmemory" -> {
+                        for (tok in splitCsv(p.value)) {
+                            val parts = tok.trim().split(Regex("\\s+"), 2)
+                            if (parts.size == 2) out.add(parts[1].lowercase(Locale.ROOT))
+                        }
+                    }
+                }
+            }
+        }
+        addFromProps(doc.allProps())
+        val visited = mutableSetOf<String>()
+        var cur: IniDocument? = doc
+        while (cur != null) {
+            val path = cur.file.absolutePath
+            if (!visited.add(path)) break
+            val token = cur.copyFromValue() ?: break
+            val parent = index.resolveCopyFromPath(cur, token) ?: break
+            addFromProps(parent.allProps())
+            cur = parent
+        }
+        return out
     }
 
     fun mergeInherited(
@@ -1217,43 +2005,12 @@ object BuiltInValidator {
         stack: MutableSet<String>,
         errors: MutableList<ValidationIssue>
     ): Map<String, Map<String, String>> {
-        val key = doc.file.absolutePath.lowercase(Locale.ROOT)
-        if (!stack.add(key)) return emptyMap()
-        val parentMerged: Map<String, Map<String, String>> = doc.copyFromValue()?.trim()
-            ?.takeIf { it.isNotEmpty() }
-            ?.let { index.resolveUnitRef(it) }
-            ?.takeIf { it.file.absolutePath.lowercase(Locale.ROOT) != key }
-            ?.let { mergeInherited(index, it, stack, errors) }
-            ?: emptyMap()
-
-        val result = linkedMapOf<String, MutableMap<String, String>>()
-        for ((sec, props) in parentMerged) result[sec] = props.toMutableMap()
-
-        val localCache = mutableMapOf<String, MutableMap<String, String>>()
-        val visiting = mutableSetOf<String>()
-        fun resolveSection(s: IniSection): MutableMap<String, String> {
-            localCache[s.name]?.let { return it }
-            if (!visiting.add(s.name)) return linkedMapOf()
-            val m = linkedMapOf<String, String>()
-            parentMerged[s.name]?.let { m.putAll(it) }
-            if (s.name != "core") {
-                val cp = s.prop("copyFrom")
-                if (cp != null) {
-                    val src = resolveLocalSection(doc, s, cp.value)
-                    if (src != null && src.name != s.name) m.putAll(resolveSection(src))
-                }
-            }
-            for (p in s.props) {
-                if (p.key != "copyfrom") m[p.key] = p.value
-            }
-            visiting.remove(s.name)
-            localCache[s.name] = m
-            return m
+        val merged = index.mergeUnit(doc)
+        merged.errors.forEach { e ->
+            errors.add(ValidationIssue(
+                IssueSeverity.WARNING, doc.file.absolutePath, 1, "core", e, "copyfrom-chain"
+            ))
         }
-        for (s in doc.sections) {
-            result[s.name] = resolveSection(s)
-        }
-        stack.remove(key)
-        return result
+        return merged.sections
     }
 }

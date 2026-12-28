@@ -214,7 +214,32 @@ internal fun ConfigPanel(
     spec.projectiles.values.forEach { p ->
         lines.add("  ${p.sectionName}：direct=${p.directDamage}，area=${p.areaDamage}，radius=${p.areaRadius}，speed=${p.speed}，" +
             "life=${p.lifeTicks}tick，frame=${p.frame}，drawSize=${p.drawSize}，image=${p.image ?: "无"}" +
-            "${if (p.instant) "，瞬发" else ""}")
+            "${if (p.instant) "，瞬发" else ""}${p.beamImage?.let { "，光束=$it" } ?: ""}${p.beamImageStart?.let { "，起点=$it" } ?: ""}" +
+            "${p.beamImageEnd?.let { "，终点=$it" } ?: ""}${p.trailEffect?.let { "，拖尾=$it@${"%.1f".format(p.trailEffectRate)}" } ?: ""}" +
+            "${p.lightColor?.let { "，光=#${it.toUInt().toString(16)}" } ?: ""}${if (p.lightSize > 0f) "，光大小=${"%.1f".format(p.lightSize)}" else ""}" +
+            "${if (p.glowScale > 0f) "，glow=${"%.2f".format(p.glowScale)}" else ""}")
+    }
+    if (spec.customEffects.isNotEmpty()) {
+        lines.add("")
+        lines.add("自定义特效模板（${spec.customEffects.size} 个）：")
+        spec.customEffects.values.forEach { e ->
+            lines.add("  ${e.name}：builtin=${e.builtin ?: "自定义"}，image=${e.image ?: "无"}，frames=${e.totalFrames}，" +
+                "frameSize=${e.frameWidth}x${e.frameHeight}，columns=${e.frameColumns}，scale=${"%.2f".format(e.scaleFrom)}→${"%.2f".format(e.scaleTo)}，" +
+                "alpha=${"%.2f".format(e.alpha)}，anchorY=${e.imageAnchorY}，layer=${e.drawLayer}，life=${e.lifeTicks}tick" +
+                "，偏移=(${e.xOffsetRelative},${e.yOffsetRelative},h=${e.hOffset})/abs(${e.xOffsetAbsolute},${e.yOffsetAbsolute})" +
+                "${if (e.animateFrameEnd > e.animateFrameStart) "，动画=${e.animateFrameStart}..${e.animateFrameEnd}@${"%.2f".format(e.animateFrameSpeed)}" +
+                    (if (e.animateFramePingPong) " 乒乓" else "") + (if (e.animateFrameLooping) " 循环" else "") else ""}" +
+                "${if (e.fadeInTime > 0f) "，淡入=${"%.0f".format(e.fadeInTime)}" else ""}${if (e.shadow) "，带阴影" else ""}" +
+                "${if (e.trailEffect != null) "，拖尾=${e.trailEffect}@${e.trailEffectRate}" else ""}")
+        }
+    }
+    if (spec.actionSpawnLists.isNotEmpty()) {
+        lines.add("")
+        lines.add("动作生成列表（${spec.actionSpawnLists.size} 组）：")
+        spec.actionSpawnLists.forEach { (action, entries) ->
+            lines.add("  $action → " + entries.joinToString("、") { "${it.unitType}x${it.count}" +
+                (if (it.offsetX != 0f || it.offsetY != 0f) " @(${"%.1f".format(it.offsetX)},${"%.1f".format(it.offsetY)})" else "") })
+        }
     }
     if (spec.actionSections.isNotEmpty()) {
         lines.add("")
@@ -259,7 +284,7 @@ internal fun ConfigPanel(
     }
 }
 
-// ---------- 状态 / 内存 / 资源 ----------
+// ---------- 状态 / 内存 / 资源 / 次级单位 / 队列 / 载员 / 挂件 / 残骸 / 特效 ----------
 
 @Composable
 internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
@@ -270,12 +295,14 @@ internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
         return
     }
     Column(Modifier.fillMaxSize().padding(horizontal = 10.dp, vertical = 4.dp)) {
-        Text("触发器状态（${snapshot.triggers.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
-        Spacer(Modifier.height(3.dp))
-        if (snapshot.triggers.isEmpty()) {
-            Text("无 autoTrigger / autoTriggerOnEvent 节", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f))
-        } else {
-            LazyColumn(Modifier.fillMaxSize(0.4f), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(3.dp)) {
+            // 触发器
+            item {
+                Text("触发器状态（${snapshot.triggers.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
+            }
+            if (snapshot.triggers.isEmpty()) {
+                item { Text("无 autoTrigger / autoTriggerOnEvent 节", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
                 items(snapshot.triggers) { t ->
                     Text(
                         "[${t.sectionName}] ${t.event ?: "条件"}：${t.condition ?: "-"}（${t.status}）",
@@ -283,14 +310,129 @@ internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
                     )
                 }
             }
-        }
-        Spacer(Modifier.height(6.dp))
-        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text("内存（${snapshot.memory.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
-            Text("资源（${snapshot.resources.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
-        }
-        Spacer(Modifier.height(3.dp))
-        LazyColumn(Modifier.fillMaxSize(), verticalArrangement = androidx.compose.foundation.layout.Arrangement.spacedBy(2.dp)) {
+
+            // 次级生成单位
+            item {
+                Text("次级生成单位（${snapshot.spawnedUnits.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
+            }
+            if (snapshot.spawnedUnits.isEmpty()) {
+                item { Text("无 spawnedUnits（由动作/生成列表派出的附属单位）", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.spawnedUnits) { u ->
+                    Text(
+                        "#${u.id} team=${u.team} 坐标=(${"%.1f".format(u.x)}, ${"%.1f".format(u.y)}) 朝向=${"%.0f".format(u.headingDeg)}° " +
+                            "HP=${"%.0f".format(u.hp)}/${"%.0f".format(u.maxHp)} 动作=${u.actionName} ${if (u.alive) "" else "（死亡）"}" +
+                            (if (u.unresolved) " 【未解析类型】" else "") +
+                            " 染色=${u.teamColoringMode}${if (u.teamColorsOnTurret) "+炮塔" else ""}${if (u.teamColorsUseHue) "+HUE" else ""}" +
+                            (u.runtimeTags.takeIf { it.isNotEmpty() }?.let { " 标签=${it.joinToString(",")}" } ?: ""),
+                        fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f), maxLines = 3, overflow = TextOverflow.Ellipsis
+                    )
+                    u.attachments.forEach { a ->
+                        Text(
+                            "    └ 挂件 ${a.type}: ${a.label}${a.refId?.let { " ref=$it" } ?: ""} " +
+                                "挂点=(${"%.1f".format(a.worldX)}, ${"%.1f".format(a.worldY)})${a.anchorName?.let { " 锚=$it" } ?: ""} " +
+                                "${if (a.rotateWithParent) "随父朝向" else "idleDir=${"%.0f".format(a.idleDir)}"}" +
+                                "${if (a.inheritImage) " 继承本体图" else ""} ${if (a.alive) "" else "（已失效）"}",
+                            fontSize = 9.sp, color = RustedSecondary.copy(alpha = 0.85f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            // 生产队列
+            item { Text("生产队列（${snapshot.queueItems.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+            if (snapshot.queueItems.isEmpty()) {
+                item { Text("无 queueItems", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.queueItems) { q ->
+                    Text(
+                        "${q.typeName} 剩余=${q.remainingTicks}/${q.totalTicks}tick",
+                        fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f)
+                    )
+                }
+            }
+
+            // 载员 / 转换类型
+            item { Text("载员（${snapshot.transport.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+            if (snapshot.transport.isEmpty()) {
+                item { Text("无 transport 载员", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.transport) { v -> Text("  · $v", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f)) }
+            }
+            snapshot.convertedType?.let { ct ->
+                item { Text("转换类型：$ct", fontSize = 10.sp, color = RustedSecondary.copy(alpha = 0.9f)) }
+            }
+
+            // 主单位挂件
+            val primary = snapshot.units.firstOrNull { it.isPrimary } ?: snapshot.units.firstOrNull()
+            if (primary != null && primary.attachments.isNotEmpty()) {
+                item { Text("主单位挂件（${primary.attachments.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+                items(primary.attachments) { a ->
+                    Text(
+                        "  · ${a.type}: ${a.label}${a.refId?.let { " ref=$it" } ?: ""} " +
+                            "挂点=(${"%.1f".format(a.worldX)}, ${"%.1f".format(a.worldY)})${a.anchorName?.let { " 锚=$it" } ?: ""} " +
+                            "${if (a.rotateWithParent) "随父朝向" else "idleDir=${"%.0f".format(a.idleDir)}"}${if (a.inheritImage) " 继承本体图" else ""} ${if (a.alive) "" else "（已失效）"}",
+                        fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 残骸寿命
+            item { Text("残骸（${snapshot.wrecks.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+            if (snapshot.wrecks.isEmpty()) {
+                item { Text("无残骸", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.wrecks) { w ->
+                    Text(
+                        "  · #${w.id} 剩余=${w.remainingTicks}/${w.lifeTicks}tick alpha=${"%.2f".format(w.alpha)} " +
+                            "贴图=${w.imageRef ?: "缺字段 imageRef"}${w.shadowImage?.let { " 影子=$it" } ?: ""}",
+                        fontSize = 9.sp, color = RustedOnBackground.copy(alpha = 0.7f), maxLines = 2, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 特效条目
+            item { Text("特效条目（${snapshot.effects.size}，兼容 lights/dusts/flames）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+            if (snapshot.effects.isEmpty()) {
+                item { Text("无 effects（light/dust/flame 空）", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.effects) { e ->
+                    Text(
+                        "  · [${e.kind}] ${e.ref ?: "内置"} 龄=${e.ageTicks}/${e.totalTicks}tick scale=${"%.2f".format(e.scale)} " +
+                            "alpha=${"%.2f".format(e.alpha)} 帧=${e.frameIndex}${if (e.totalFrames > 1) "/${e.totalFrames}" else ""}" +
+                            "${if (e.animateFrameEnd > e.animateFrameStart) " 动画=${e.animateFrameStart}..${e.animateFrameEnd}@${"%.2f".format(e.animateFrameSpeed)}" +
+                                (if (e.animateFramePingPong) " 乒乓" else "") + (if (e.animateFrameLooping) " 循环" else "") else ""}" +
+                            (e.image?.let { " 贴图=$it" } ?: ""),
+                        fontSize = 9.sp, color = RustedOnBackground.copy(alpha = 0.7f), maxLines = 3, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 投射物条目（光束/拖尾/光效/阴影帧）
+            item { Text("投射物（${snapshot.projectiles.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary) }
+            if (snapshot.projectiles.isEmpty()) {
+                item { Text("无投射物", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.55f)) }
+            } else {
+                items(snapshot.projectiles) { p ->
+                    Text(
+                        "  · #${p.id} team=${p.team} 坐标=(${"%.1f".format(p.x)}, ${"%.1f".format(p.y)}) 角=${"%.0f".format(p.rotationDeg)}° " +
+                            "scale=${"%.2f".format(p.scale)} z=${"%.1f".format(p.z)} 帧=${p.frameIndex}" +
+                            "${p.beamImage?.let { " 光束=$it" } ?: ""}${p.beamImageStart?.let { " 起点=$it" } ?: ""}${p.beamImageEnd?.let { " 终点=$it" } ?: ""}" +
+                            "${p.trailEffect?.let { " 拖尾=$it@${"%.1f".format(p.trailEffectRate)}" } ?: ""}" +
+                            "${if (p.lightColor != null) " 光=#${p.lightColor!!.toUInt().toString(16)}" else ""}${if (p.lightSize > 0f) " 光大小=${"%.1f".format(p.lightSize)}" else ""}" +
+                            "${p.shadowImage?.let { " 影子=$it f=${p.shadowFrame}" } ?: ""}",
+                        fontSize = 9.sp, color = RustedOnBackground.copy(alpha = 0.7f), maxLines = 3, overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            // 内存 / 资源
+            item {
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("内存（${snapshot.memory.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
+                    Text("资源（${snapshot.resources.size}）", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = RustedPrimary)
+                }
+            }
             items(snapshot.memory.entries.toList()) { (k, v) ->
                 Text("内存  $k = $v", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.82f))
             }
@@ -300,6 +442,7 @@ internal fun StatusPanel(snapshot: SimSnapshot?, spec: EngineUnitSpec?) {
         }
     }
 }
+
 
 // ---------- 地图对象面板（MAP_INFO / TEAM_INFO / UNIT / TRIGGER） ----------
 

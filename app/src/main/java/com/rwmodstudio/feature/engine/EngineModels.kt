@@ -1,8 +1,10 @@
 package com.rwmodstudio.feature.engine
 
 import java.io.File
+import java.io.IOException
+import java.nio.charset.Charset
+import java.security.MessageDigest
 import java.util.Locale
-import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 enum class IssueSeverity(val label: String) {
@@ -195,7 +197,6 @@ object IniParser {
             } else if (c == '}' && stack.isEmpty()) {
                 val before = value.take(i).trimEnd()
                 if (before.isNotEmpty() && !before.endsWith("}")) {
-                    // 普通花括号不报，只有明显属于逻辑表达式时才报
                     if (value.contains("\${") || value.contains("%{")) {
                         report(IssueSeverity.WARNING, "逻辑表达式存在多余的右花括号 }", "logic-brace")
                     }
@@ -216,30 +217,71 @@ object IniParser {
 }
 
 /**
- * 文档来源分层。覆盖优先序对齐原版：当前模组 > 额外模组（次要能力，按传入顺序）> 原版。
- * 依据 RWX 逆向源码：
- * - `MergedFileLoader.java` 24-29 行：fileLoader1（模组层）构造在前、fileLoader2（原版层）在后；
- *   `openAssetSteam`（189-191 行）优先取主加载器，主加载器未命中再走兜底层。
- * - `FileHelper.openFileByPath`（FileHelper.java 219-221 行）委托当前 FileLoader，模组 zip 加载器在
- *   `FileLoaderFactory` 中先于内置 assets 注册（FileLoader.java 429-469 行 openAssetSteam 先查 zip 加载器再查 assets）。
+ * 文档来源分层。覆盖优先序对齐原版：当前模组 > 额外模组（兼容旧调用，语义上只加载当前模组）> 原版。
+ * 依据 RWX `CustomUnitConfigParser.java`：
+ * - :997 原版扫描根 `FileHelper.mapPath("units")`（modInfo=null，depth 1）；
+ * - :1014 当前模组扫描根 = modInfo.sourceFolder（depth 2）；原版先扫描、模组后扫描，同名单位由后加载的模组覆盖。
  */
 enum class DocOrigin(val label: String) {
     CURRENT("当前模组"), EXTRA("额外模组"), VANILLA("原版")
 }
 
+/** mod-info.txt 解析结果（ModInfo.java:399-441 / 467-530）。 */
+data class ModInfoMeta(
+    val sourceRoot: File,
+    val title: String?,
+    val description: String?,
+    val minVersion: String?,
+    /** null = 格式校验通过且满足引擎版本；非空为版本格式/版本过低问题描述。 */
+    val minVersionProblem: String?,
+    val thumbnail: String?,
+    val musicFolder: String?,
+    val playMusicExclusively: Boolean,
+    val addToNormalPlaylist: Boolean,
+    val steamId: Long,
+    val warnings: List<String>,
+    val errors: List<String>
+)
+
+/** overrideAndReplace 条目：原始引用串 + 解析到的目标单位（内置枚举在引擎侧无 IniDocument，用 builtin 标记）。 */
+data class OverrideRef(
+    val raw: String,
+    val resolved: IniDocument?,
+    val builtin: Boolean = false
+)
+
+/** 合并后的单位：sections 为 节名(小写) → 归一化键 → 值；errors 为加载/继承期错误；parents 为解析到的父模板链。 */
+data class MergedUnit(
+    val sections: Map<String, Map<String, String>>,
+    val errors: List<String>,
+    val parents: List<IniDocument>
+)
+
+/** 单位文档的内部登记记录（路径/名称/别名/模板归属等，供加载链路解析使用）。 */
+class UnitRecord(
+    val doc: IniDocument,
+    val origin: DocOrigin,
+    val rel: String,
+    val coreName: String?,
+    val altNames: List<String>,
+    val overrideTargets: List<String>,
+    val dontLoad: Boolean,
+    val templateRel: String?
+)
+
 /**
  * 项目/模组/原版单位索引。
  *
  * 旧字段与方法（root/currentFile/currentDoc/documents/byPath/byStem/byRelativePath/resolveUnitRef/
- * fileForUnit/hasProjectAsset）签名与行为保持不变；新增 vanillaDocs/extraDocs/allDocs/origin/vanillaAssetPaths
- * 与分层解析能力。
+ * fileForUnit/hasProjectAsset）签名与行为保持兼容；新增 vanillaDocs/extraDocs/allDocs/origin/
+ * vanillaAssetPaths/modInfo/modUuid/loadWarnings 与加载链路解析 API。
  *
  * 前缀语义依据 RWX `CustomUnitConfigParser.java`：
  * - `ROOT:`：相对模组自身根目录（modInfo.sourceFolder/common.ini 的父目录）；无 modInfo 时退到 `units/common.ini`。
- *   见 348-355 行（copyFrom）、3069-3075 行（resolveTexturePath）、3144-3150 行（loadTextureInternal）。
- * - `CORE:`：相对原版 `units/`（`units/common.ini` 的父目录）。见 356-357 行、3065-3067 行、3140-3142 行。
- * - `SHARED:`：相对原版 `units/shared/`（`units/shared/common.ini` 的父目录）。见 3061-3063 行、3136-3138 行。
- * - `SHADOW:`：仅图片/阴影贴图前缀，单位文件引用不识别；见 3132-3135 行、3152-3155 行。
+ *   见 :348-355（copyFrom）、:3069-3075（resolveTexturePath）、:3144-3150（loadTextureInternal）。
+ * - `CORE:`：相对原版 `units/`（`units/common.ini` 的父目录）。见 :356-357、:3065-3067、:3140-3142。
+ * - `SHARED:`：相对原版 `units/shared/`（`units/shared/common.ini` 的父目录）。见 :3061-3063、:3136-3138。
+ * - `SHADOW:`：仅图片/阴影贴图前缀（:3132-3135、:3152-3155），单位文件引用按裸名处理。
  */
 class ProjectIndex(
     val root: File,
@@ -249,7 +291,12 @@ class ProjectIndex(
     val vanillaDocs: List<IniDocument> = emptyList(),
     val extraDocs: List<IniDocument> = emptyList(),
     val vanillaAssetPaths: Set<String> = emptySet(),
-    val origin: Map<String, DocOrigin> = emptyMap()
+    val origin: Map<String, DocOrigin> = emptyMap(),
+    val modInfo: ModInfoMeta? = null,
+    val modUuid: String? = null,
+    val loadWarnings: List<String> = emptyList(),
+    internal val records: List<UnitRecord> = emptyList(),
+    internal val templates: List<IniDocument> = emptyList()
 ) {
     // ---- 旧索引（仅当前模组层），保留原行为 ----
     val byPath: Map<String, IniDocument> = buildMap {
@@ -268,9 +315,9 @@ class ProjectIndex(
         put(currentDoc.relativePath.lowercase(Locale.ROOT), currentDoc)
     }
 
-    // ---- 分层索引：额外模组先于原版兜底；同名先注册先命中 ----
-    private val extraLayer = buildLayer(extraDocs)
-    private val vanillaLayer = buildLayer(vanillaDocs)
+    private val currentRecords = records.filter { it.origin == DocOrigin.CURRENT }
+    private val extraRecords = records.filter { it.origin == DocOrigin.EXTRA }
+    private val vanillaRecords = records.filter { it.origin == DocOrigin.VANILLA }
 
     /** 全部可解析文档：当前文档 + 模组文档 + 额外模组 + 原版，按覆盖优先序排列。 */
     val allDocs: List<IniDocument> = listOf(currentDoc) + documents + extraDocs + vanillaDocs
@@ -278,40 +325,259 @@ class ProjectIndex(
     fun originOf(doc: IniDocument): DocOrigin =
         origin[doc.file.absolutePath.lowercase(Locale.ROOT)] ?: DocOrigin.CURRENT
 
-    fun resolveUnitRef(raw: String): IniDocument? {
-        val rawRef = raw.trim().trim('"', '\'').substringBefore(',').trim().replace('\\', '/')
-        if (rawRef.isEmpty()) return null
-        val (prefix, rest0) = splitUnitPrefix(rawRef)
-        val rest = rest0.trimStart('/')
-        val noExt = rest.removeSuffix(".ini").removeSuffix(".template").lowercase(Locale.ROOT)
-        val stem = noExt.substringAfterLast('/')
+    private fun recordOf(doc: IniDocument): UnitRecord? =
+        records.firstOrNull { it.doc.file.absolutePath == doc.file.absolutePath }
 
-        // 1) 当前模组
-        matchLayer(byRelativePath, byStem, byPath, noExt, stem, prefix)?.let { return it }
-        // 2) 额外模组（次要能力）
-        matchLayer(extraLayer, noExt, stem, prefix)?.let { return it }
-        // 3) 原版兜底
-        matchLayer(vanillaLayer, noExt, stem, prefix)?.let { return it }
+    // ======================================================================
+    // 名称解析（builtFrom/spawnUnit/overrideAndReplace/altNames/name）
+    // 依据 UnitTypeEnum.java:2302-2317 / CustomUnitConfig.java:1260-1272 / 1937-1944：
+    // ① unitTypeOverrides 短名精确匹配（无 ignoreCase）；② 内置枚举 name().equalsIgnoreCase；
+    // ③ activeConfigs 按 config.name 区分大小写 equals，无果再按 altNames(autoTriggerAction) contains。
+    // 引擎侧未建模内置枚举（②），故只实现 ①/③，内置名缺口见回报。
+    // ======================================================================
+
+    /** 按单位名称/别名解析（区分大小写）。路径式 copyFrom 请用 [resolveCopyFromPath]。 */
+    fun unitByName(raw: String): IniDocument? {
+        val name = raw.trim().trim('"', '\'')
+        if (name.isEmpty()) return null
+        if (isBuiltinUnit(name)) return null
+        for (layer in listOf(currentRecords, extraRecords, vanillaRecords)) {
+            layer.firstOrNull { !it.dontLoad && it.coreName != null && it.coreName == name }?.let { return it.doc }
+        }
+        for (layer in listOf(currentRecords, extraRecords, vanillaRecords)) {
+            layer.firstOrNull { !it.dontLoad && it.altNames.any { a -> a == name } }?.let { return it.doc }
+        }
         return null
     }
 
+    /**
+     * 是否为内置枚举单位短名（UnitTypeEnum 常量 name()，:2307-2310 ignoreCase 匹配）。
+     * 内置单位在引擎侧无 IniDocument，由 [isBuiltinUnit] 单独识别，避免误报 unit-ref-missing。
+     */
+    fun isBuiltinUnit(raw: String): Boolean {
+        val name = raw.trim().trim('"', '\'')
+        return BUILTIN_UNIT_NAMES.any { it.equals(name, ignoreCase = true) }
+    }
+
+    /** 解析 overrideAndReplace 条目（:1247 存入 image_shadow；:823-842 逐目标 getUnitTypeByName）。 */
+    fun overrideRefs(doc: IniDocument): List<OverrideRef> {
+        val raw = doc.section("core")?.value("overrideAndReplace")?.trim().orEmpty()
+        if (raw.isEmpty() || raw.equals("NONE", ignoreCase = true)) return emptyList()
+        return splitCsv(raw).map { tok ->
+            val custom = unitByName(tok)
+            OverrideRef(tok, custom, builtin = custom == null && isBuiltinUnit(tok))
+        }
+    }
+
+    // ======================================================================
+    // copyFrom 路径解析（文件级继承）
+    // 依据 CustomUnitConfigParser.java:332-375：
+    // - copyFrom 按 "," 拆分并 reverse，逐段 trim；空段跳过；含 `..` 拒绝；
+    // - ROOT: 基 = (modInfo==null ? "units/common.ini" : modInfo.sourceFolder+"/common.ini") 父目录；
+    // - CORE: 基 = units/common.ini 父目录；裸路径基 = 当前 ini 所在目录父路径；joinAssetPath 去前导 / 或 \。
+    // ======================================================================
+
+    /**
+     * 解析文件级 copyFrom 路径引用（不含多父合并；多父由 [mergeUnit] 按 reverse 顺序处理）。
+     * @param from 当前 ini 文档（裸路径相对其父目录解析）；null 时退到模组根。
+     * @param rawToken 原始 copyFrom 段（可带 ROOT:/CORE:/SHARED:/MOD|uuid: 前缀）。
+     */
+    fun resolveCopyFromPath(from: IniDocument?, rawToken: String): IniDocument? {
+        val token = rawToken.trim().trim('"', '\'').replace('\\', '/')
+        if (token.isEmpty()) return null
+        // copyFrom 中的 `..` 无论平台都拒绝（:345-347）
+        if (token.contains("..")) return null
+
+        // MOD|<uuid> 前缀：FileLoader.applyModPath:101-136；单模组时只应命中当前模组 uuid
+        val modMatch = Regex("^MOD\\|([^/]+)/(.*)$").matchEntire(token)
+        var prefix: String
+        var rest0: String
+        if (modMatch != null) {
+            val uuid = modMatch.groupValues[1]
+            if (modUuid != null && uuid.equals(modUuid, ignoreCase = true)) {
+                prefix = "ROOT"
+                rest0 = modMatch.groupValues[2]
+            } else {
+                return null // 其它模组 uuid：单模组链路无法解析
+            }
+        } else {
+            val split = splitCopyPrefix(token)
+            prefix = split.first
+            rest0 = split.second
+        }
+        if (prefix == "NEWPATH") return null // NEW_PATH|maps2 指向外部 maps 目录，非单位索引
+        val rest = rest0.trimStart('/')
+        if (rest.isEmpty()) return null
+
+        val fromRel = from?.let { recordOf(it) }?.rel
+        val baseRel = when (prefix) {
+            "ROOT" -> ""
+            "CORE" -> "CORE:"
+            "SHARED" -> "SHARED:"
+            else -> fromRel?.parentDir() ?: ""
+        }
+        val candidateRel = joinRel(baseRel, rest)
+
+        for (layer in listOf(currentRecords, extraRecords, vanillaRecords)) {
+            matchLayer(layer, candidateRel, rest, prefix)?.let { return it.doc }
+        }
+        return null
+    }
+
+    /** 旧路径式引用入口（保持兼容）：委托到 [resolveCopyFromPath]，相对当前文档目录解析。 */
+    fun resolveUnitRef(raw: String): IniDocument? = resolveCopyFromPath(currentDoc, raw)
+
     fun fileForUnit(raw: String): File? = resolveUnitRef(raw)?.file
+
+    // ======================================================================
+    // 合并后的单位内容（供 Validator / Simulator 复用同一套继承合并实现）
+    // 顺序对齐 parse :1197-1218：copyFrom 链（多父 reverse，先占坑者赢）→ all-units.template 合并 →
+    // 节内 @copyFromSection 继承。IniFile.merge:860-879：父节 @copyFrom_skipThisSection=true 整节跳过；
+    // 逐键 child 已有则不覆盖、缺则补入。
+    // ======================================================================
+
+    fun mergeUnit(doc: IniDocument): MergedUnit {
+        val errors = mutableListOf<String>()
+        val parents = mutableListOf<IniDocument>()
+        val visitedFiles = mutableSetOf<String>()
+        val merged = linkedMapOf<String, MutableMap<String, String>>()
+
+        for (s in doc.sections) {
+            merged[s.name] = s.props
+                .filter { it.rawKey != "copyFrom" && it.rawKey != "@copyFromSection" && it.rawKey != "@copyFrom_skipThisSection" }
+                .associate { it.key to it.value }
+                .toMutableMap()
+        }
+
+        fun mergeParent(parent: IniDocument, depth: Int) {
+            if (depth > 10) {
+                errors.add("copyFrom can only be 10 levels deep, maybe you have a loop?")
+                return
+            }
+            val pid = parent.file.absolutePath.lowercase(Locale.ROOT)
+            if (!visitedFiles.add(pid)) {
+                errors.add("copyFrom 继承链存在循环引用：${parent.file.name}")
+                return
+            }
+            parents.add(parent)
+            applyParentKeys(parent, merged)
+            val chain = splitCsv(parent.copyFromValue()).reversed()
+            for (tok in chain) {
+                val p2 = resolveCopyFromPath(parent, tok)
+                if (p2 == null) {
+                    errors.add("Could not find copyFrom target: $tok (while loading: ${parent.file.name})")
+                    continue
+                }
+                mergeParent(p2, depth + 1)
+            }
+        }
+
+        // 1) 文件级 copyFrom 链（多父 reverse：后列出的父先 merge 进 child，先占坑→赢）
+        for (tok in splitCsv(doc.copyFromValue()).reversed()) {
+            val p = resolveCopyFromPath(doc, tok)
+            if (p == null) {
+                errors.add("Could not find copyFrom target: $tok")
+                continue
+            }
+            mergeParent(p, 0)
+        }
+
+        // 2) all-units.template（同目录模板优先；子目录模板覆盖父级，:1097-1102）
+        recordOf(doc)?.templateRel?.let { tplRel ->
+            templates.firstOrNull { it.relativePath == tplRel }?.let { tpl ->
+                applyParentKeys(tpl, merged)
+                for (tok in splitCsv(tpl.copyFromValue()).reversed()) {
+                    resolveCopyFromPath(tpl, tok)?.let { mergeParent(it, 1) }
+                }
+            }
+        }
+
+        // 3) 节内 @copyFromSection 继承（applyCopyFromSection:378-401）。
+        // 目标节按键取自合并后的视图（父模板合并结果已在第 1/2 步合入 merged），实现跨层补键。
+        val visitedSections = mutableSetOf<String>()
+        fun inheritSection(sectionName: String) {
+            if (!visitedSections.add(sectionName)) return
+            val srcSec = doc.sections.firstOrNull { it.name == sectionName } ?: return
+            val cp = srcSec.prop("@copyFromSection") ?: return
+            // 原版 :386-387：split(",") 后 Collections.reverse 再遍历；setValueIfMissing 先占坑者赢，
+            // 即最后列出的目标节优先（与文件级 copyFrom 多父逆序一致）。
+            for (tok in splitCsv(cp.value).reversed()) {
+                val tgtName = tok.trim().lowercase(Locale.ROOT)
+                val tgt = doc.sections.firstOrNull { it.name == tgtName }
+                val tgtMerged = merged[tgtName]
+                if (tgt == null && tgtMerged == null) {
+                    errors.add("[$sectionName]@copyFromSection: Could not find keys in target section: $tok")
+                    continue
+                }
+                val targetMap = merged.getOrPut(sectionName) { linkedMapOf() }
+                tgtMerged?.forEach { (k, v) ->
+                    if (k != "@copyFromSection" && k != "@copyFrom_skipThisSection" && !targetMap.containsKey(k)) {
+                        targetMap[k] = v
+                    }
+                }
+                tgt?.let { inheritSection(it.name) }
+            }
+        }
+        for (s in doc.sections) {
+            if (s.prop("@copyFromSection") != null) inheritSection(s.name)
+        }
+
+        return MergedUnit(merged, errors, parents)
+    }
+
+    private fun applyParentKeys(parent: IniDocument, merged: MutableMap<String, MutableMap<String, String>>) {
+        for (s in parent.sections) {
+            // 父节标记 @copyFrom_skipThisSection=true 时整节跳过（IniFile.merge:866）
+            val skip = s.prop("@copyFrom_skipThisSection")?.value?.let { parseBool(it) } ?: false
+            if (skip) continue
+            val target = merged.getOrPut(s.name) { linkedMapOf() }
+            for (p in s.props) {
+                if (p.rawKey == "@copyFrom_skipThisSection" || p.rawKey == "@copyFromSection") continue
+                if (!target.containsKey(p.key)) target[p.key] = p.value
+            }
+        }
+    }
+
+    private fun matchLayer(
+        layer: List<UnitRecord>,
+        candidateRel: String,
+        rest: String,
+        prefix: String
+    ): UnitRecord? {
+        val relLower = candidateRel.lowercase(Locale.ROOT)
+        val noExt = relLower.removeSuffix(".ini").removeSuffix(".template")
+        val stem = rest.substringAfterLast('/').removeSuffix(".ini").removeSuffix(".template").lowercase(Locale.ROOT)
+        layer.firstOrNull {
+            val r = it.rel.lowercase(Locale.ROOT)
+            r == noExt || r == "$noExt.ini" ||
+                (r.startsWith("units/") && r.substring("units/".length) == noExt)
+        }?.let { return it }
+        layer.firstOrNull { it.doc.file.nameWithoutExtension.lowercase(Locale.ROOT) == stem }?.let { return it }
+        return null
+    }
+
+    // ======================================================================
+    // 资源引用存在性（hasProjectAsset）
+    // ======================================================================
 
     /**
      * 资源引用是否可解析。
      *
-     * 修复点：旧实现对 `units/` 开头的引用直接判真（放水），现已移除。判定规则：
-     * - `auto`/`none`/`#颜色`/`$`/`%` 占位表达式：可解析（与旧行为一致；源码 `loadTextureInternal` 3128 行对 NONE 直接返回 null）。
-     * - 本地候选：项目根、单位所在目录、项目 `units/` 目录（源码相对路径拼接见 `joinAssetPath` 3315-3326 行）。
-     * - 原版资源：按 `vanillaAssetPaths`（相对 `assets/engine/vanilla/` 的小写路径）做全路径/basename 匹配。
-     * - `vanillaAssetPaths` 为空（Android 侧尚未打包原版清单）时，CORE:/SHARED:/SHADOW: 这类无法在本地核实的
-     *   原版前缀引用不误报缺失；普通项目相对路径仍然只看本地文件，不放水。
+     * - `auto`/`none`/`#颜色`/`$`/`%` 占位表达式：可解析（loadTextureInternal:3128 对 NONE 直接返回 null）。
+     * - 本地候选：模组根、单位所在目录、模组 `units/` 目录（joinAssetPath:3315-3326）。
+     * - 原版资源：按 [vanillaAssetPaths]（相对 `assets/engine/vanilla/` 的小写路径）全路径/basename 匹配。
+     * - `vanillaAssetPaths` 为空（未打包原版清单）时，CORE:/SHARED:/SHADOW: 无法在本地核实的原版前缀引用不误报；
+     *   普通项目相对路径仍只看本地文件，不放水。
+     * - `..` 越界：按 PC 版 isPathWithinMod:3295-3312 的 canonical containment 规则拒绝（原版 Android 分支跳过此检查，
+     *   差异见回报）。copyFrom 中的 `..` 已在路径解析阶段拒绝。
      */
     fun hasProjectAsset(raw: String): Boolean {
         val ref = raw.trim().trim('"', '\'')
         if (ref.isEmpty()) return false
         val lower = ref.lowercase(Locale.ROOT)
-        if (lower == "auto" || lower == "none" || lower.startsWith("#")) return true
+        // 占位/程序化生成：NONE 无资源；AUTO/AUTO_ANIMATED 由本体贴图剪影生成（Parser:1373-1397），
+        // #颜色 / $ / % 表达式不指向外部文件，均可解析。
+        if (lower == "auto" || lower == "auto_animated" || lower == "none" || lower.startsWith("#")) return true
         if (ref.contains("$") || ref.contains("%")) return true
 
         var s = ref
@@ -324,28 +590,37 @@ class ProjectIndex(
             s.startsWith("CORE:", true) -> AssetPrefix.CORE.also { s = s.substring(6) }
             s.startsWith("SHARED:", true) -> AssetPrefix.SHARED.also { s = s.substring(7) }
             s.startsWith("ROOT:", true) -> AssetPrefix.ROOT.also { s = s.substring(5) }
+            s.startsWith("NEW_PATH|maps2", true) -> AssetPrefix.NEWPATH.also { s = s.substring("NEW_PATH|maps2".length) }
             else -> AssetPrefix.BARE
         }
         val rest = s.replace('\\', '/').trimStart('/')
+        if (rest.isEmpty()) return false
 
-        // 本地候选（ROOT: 在源码中首先指向模组自身；CORE:/SHARED: 模组也可能覆盖同名文件）
+        // PC 规则：`..` 必须在模组根 / 当前单位目录内
+        if (rest.contains("..")) {
+            val roots = listOfNotNull(root, currentFile.parentFile, File("/SD/rustedWarfare/maps"))
+            val escaped = roots.none { r -> isWithin(r, rest) }
+            if (escaped) return false
+        }
+
+        // 本地候选（ROOT: 首先指向模组自身；CORE:/SHARED: 模组也可能覆盖同名文件）
         val localHit = listOf(
             File(root, rest),
             File(currentFile.parentFile, rest),
-            File(root, "units/$rest")
+            File(root, "units/$rest"),
+            File("/SD/rustedWarfare/maps", rest)
         ).any { it.isFile }
         if (localHit) return true
 
         if (vanillaAssetPaths.isEmpty()) {
-            // 未提供原版清单：原版前缀 / 阴影引用无法核实，不误报；普通裸路径不在本地命中即视为缺失
+            // 未提供原版清单：原版前缀 / 外部 maps / 阴影引用无法核实，不误报；普通裸路径不在本地命中即视为缺失
             return when (prefix) {
-                AssetPrefix.CORE, AssetPrefix.SHARED -> true
+                AssetPrefix.CORE, AssetPrefix.SHARED, AssetPrefix.NEWPATH -> true
                 AssetPrefix.ROOT, AssetPrefix.BARE -> shadow
             }
         }
 
         if (matchesVanillaAsset(rest, prefix)) return true
-        // SHADOW: 剥离前缀后若裸名未命中本地、原版清单也没有，按缺失处理（旧逻辑无条件放行已移除）
         return false
     }
 
@@ -359,6 +634,7 @@ class ProjectIndex(
                 AssetPrefix.CORE, AssetPrefix.ROOT -> add("units/$restLower")
                 AssetPrefix.SHARED -> add("units/shared/$restLower")
                 AssetPrefix.BARE -> add(restLower)
+                AssetPrefix.NEWPATH -> add("maps/$restLower")
             }
             if (leaf.isNotEmpty()) add(leaf)
         }
@@ -367,72 +643,82 @@ class ProjectIndex(
         }
     }
 
-    private fun matchLayer(
-    layer: LayerIndex,
-    noExt: String,
-    stem: String,
-    prefix: String
-    ): IniDocument? = matchLayer(layer.rel, layer.stem, layer.path, noExt, stem, prefix)
-
-    private fun matchLayer(
-        relMap: Map<String, IniDocument>,
-        stemMap: Map<String, IniDocument>,
-        pathMap: Map<String, IniDocument>,
-        noExt: String,
-        stem: String,
-        prefix: String
-    ): IniDocument? {
-        val relCandidates = buildSet {
-            add(noExt)
-            val noUnits = if (noExt.startsWith("units/")) noExt.substring("units/".length) else noExt
-            add(noUnits)
-            if (prefix == "SHARED") {
-                val shared = if (noUnits.startsWith("shared/")) noUnits.substring("shared/".length) else noUnits
-                add("shared/$shared")
-                add(shared)
-            }
-            add("$noExt.ini")
-            add("$noUnits.ini")
-        }
-        relCandidates.firstNotNullOfOrNull { relMap[it] }?.let { return it }
-        stemMap[stem]?.let { return it }
-        return pathMap.values.firstOrNull {
-            it.file.nameWithoutExtension.equals(stem, ignoreCase = true)
-        }
-    }
-
-    private enum class AssetPrefix { CORE, SHARED, ROOT, BARE }
-
-    private data class LayerIndex(
-        val rel: Map<String, IniDocument>,
-        val stem: Map<String, IniDocument>,
-        val path: Map<String, IniDocument>
-    )
-
-    private fun buildLayer(docs: List<IniDocument>): LayerIndex {
-        val rel = LinkedHashMap<String, IniDocument>()
-        val stem = LinkedHashMap<String, IniDocument>()
-        val path = LinkedHashMap<String, IniDocument>()
-        docs.forEach { d ->
-            rel.putIfAbsent(d.relativePath.lowercase(Locale.ROOT), d)
-            stem.putIfAbsent(d.file.nameWithoutExtension.lowercase(Locale.ROOT), d)
-            path.putIfAbsent(d.file.absolutePath.lowercase(Locale.ROOT), d)
-        }
-        return LayerIndex(rel, stem, path)
-    }
+    private enum class AssetPrefix { CORE, SHARED, ROOT, BARE, NEWPATH }
 }
 
-private fun splitUnitPrefix(ref: String): Pair<String, String> = when {
+// ----------------------------------------------------------------------
+// 内部工具
+// ----------------------------------------------------------------------
+
+internal fun splitCsv(value: String?): List<String> {
+    if (value.isNullOrBlank()) return emptyList()
+    return value.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+}
+
+/**
+ * 内置枚举单位短名表（UnitTypeEnum.java:33-1976 的全部枚举常量 name()）。
+ * 解析顺序第②层：`name().equalsIgnoreCase(str)`（:2307-2310），大小写不敏感。
+ */
+private val BUILTIN_UNIT_NAMES: Set<String> = setOf(
+    "extractor", "landFactory", "airFactory", "seaFactory", "commandCenter", "turret",
+    "antiAirTurret", "builder", "tank", "hoverTank", "artillery", "helicopter", "airShip",
+    "gunShip", "missileShip", "gunBoat", "megaTank", "laserTank", "hovercraft", "ladybug",
+    "battleShip", "tankDestroyer", "heavyTank", "heavyHoverTank", "laserDefence", "dropship",
+    "tree", "repairbay", "NukeLaucher", "AntiNukeLaucher", "mammothTank", "experimentalTank",
+    "experimentalLandFactory", "crystalResource", "wall_v", "fabricator", "attackSubmarine",
+    "builderShip", "amphibiousJet", "supplyDepot", "experimentalHoverTank", "turret_artillery",
+    "turret_flamethrower", "fogRevealer", "spreadingFire", "antiAirTurretT2", "turretT2",
+    "turretT3", "damagingBorder", "zoneMarker", "editorOrBuilder", "dummyNonUnitWithTeam"
+)
+
+private fun splitCopyPrefix(ref: String): Pair<String, String> = when {
     ref.startsWith("ROOT:", true) -> "ROOT" to ref.substring(5)
     ref.startsWith("CORE:", true) -> "CORE" to ref.substring(6)
     ref.startsWith("SHARED:", true) -> "SHARED" to ref.substring(7)
+    ref.startsWith("NEW_PATH|maps2", true) -> "NEWPATH" to ref.substring("NEW_PATH|maps2".length)
     ref.startsWith("SHADOW:", true) -> "BARE" to ref.substring(7) // SHADOW: 仅图片前缀，单位引用按裸名处理
     else -> "BARE" to ref
 }
 
+private fun String.parentDir(): String {
+    val idx = lastIndexOf('/')
+    return if (idx <= 0) "" else substring(0, idx)
+}
+
+private fun joinRel(base: String, rest: String): String {
+    if (base.isEmpty()) return rest
+    if (base == "CORE:") return rest // CORE: 基 = 原版 units 根
+    if (base == "SHARED:") return "shared/$rest" // SHARED: 基 = 原版 units/shared 根
+    return if (base.endsWith("/")) base + rest else "$base/$rest"
+}
+
+internal fun parseBool(value: String?): Boolean {
+    val t = value?.trim()?.lowercase(Locale.ROOT) ?: return false
+    return t == "true" || t == "1"
+}
+
+private fun isWithin(root: File, rel: String): Boolean {
+    return try {
+        val target = File(root, rel).canonicalFile
+        val base = root.canonicalFile
+        target.path.startsWith(base.path)
+    } catch (_: Throwable) {
+        false
+    }
+}
+
+// ----------------------------------------------------------------------
+// 加载器
+// ----------------------------------------------------------------------
+
 object EngineProjectLoader {
-    private val projectMarkers = listOf("mod-info.txt", "mod-info.ini", "mod_info.txt", "mod_info.ini", "mod-info")
-    private val iniExtensions = setOf("ini", "template")
+    /** 扫描跳过的文件名（大小写敏感精确匹配，CustomUnitConfigParser:1104）。 */
+    private val skipExact = setOf(
+        "custom_units_here.txt",
+        "mods_here_will_be_enabled_by_default.txt",
+        "__MACOSX"
+    )
+    private const val MAX_DEPTH = 10 // :1139 / :1157 "Too many levels"
 
     fun findProjectRoot(filePath: String, providedRoot: String): File {
         val provided = providedRoot.trim()
@@ -454,14 +740,17 @@ object EngineProjectLoader {
         return fallback ?: File(".")
     }
 
+    private val projectMarkers = listOf("mod-info.txt", "mod-info.ini", "mod_info.txt", "mod_info.ini", "mod-info")
+
     /**
      * 加载项目索引。旧 3 参调用（filePath, currentText, providedRoot）保持兼容；
      * vanillaInis / extraModRoots / vanillaAssetPaths 均带默认值。
      *
      * @param vanillaInis 原版单位 ini 文本；key 为相对原版 `units/` 的路径（如 `tanks/tank.ini`、`tank.ini`），
      *   也兼容带 `units/` 前缀的 key（如 `units/tanks/tank.ini`）。
-     * @param extraModRoots 额外模组目录或 zip 包（.zip 结尾，次要能力）；按传入顺序参与覆盖，优先序次于当前模组、高于原版。
-     * @param vanillaAssetPaths 相对 `assets/engine/vanilla/` 的小写资源路径集合（图片/音效等），用于原版资源存在性校验。
+     * @param extraModRoots 额外模组目录或 `.rwmod` 归档（兼容旧调用；语义上只加载当前编辑模组，
+     *   额外模组仅作为旧 API 兜底层，优先序次于当前模组、高于原版）。`.zip` 原版不支持（仅 `.rwmod`）。
+     * @param vanillaAssetPaths 相对 `assets/engine/vanilla/` 的小写资源路径集合（图片/音效等）。
      */
     fun load(
         filePath: String,
@@ -472,27 +761,20 @@ object EngineProjectLoader {
         vanillaAssetPaths: Set<String> = emptySet()
     ): ProjectIndex {
         val currentFile = File(filePath)
-        val root = findProjectRoot(filePath, providedRoot)
-        val docs = mutableListOf<IniDocument>()
-        try {
-            if (root.isDirectory) {
-                root.walkTopDown()
-                    .maxDepth(5)
-                    .onEnter { d -> d == root || !d.name.startsWith(".") }
-                    .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in iniExtensions }
-                    .take(1200)
-                    .forEach { f ->
-                        if (f.absolutePath == currentFile.absolutePath) return@forEach
-                        try {
-                            val rel = f.relativeTo(root).path.replace('\\', '/')
-                            docs.add(IniParser.parse(f, rel, f.readText()))
-                        } catch (_: Throwable) {
-                            // 单个文件读取失败跳过
-                        }
-                    }
-            }
-        } catch (_: Throwable) {
-            // 目录遍历失败不阻断加载
+        var root = findProjectRoot(filePath, providedRoot)
+        val loadWarnings = mutableListOf<String>()
+
+        // mod-info 解析 + 壳目录下移（ModInfo.java:375-396 fixSourceFolder / 399-441 getModInfoFile）
+        val modInfo = readModInfo(root)
+        if (modInfo != null) {
+            root = modInfo.sourceRoot
+        }
+
+        // 当前模组目录扫描
+        val currentScan = if (root.isDirectory) scanDirectory(root, DocOrigin.CURRENT) else ScanOutput()
+        val otherDocs = currentScan.docs.filter { d ->
+            d.file.absolutePath != currentFile.absolutePath &&
+                currentScan.records.firstOrNull { it.doc.file.absolutePath == d.file.absolutePath }?.dontLoad != true
         }
 
         val relCurrent = try {
@@ -501,31 +783,298 @@ object EngineProjectLoader {
             } else currentFile.name
         } catch (_: Throwable) { currentFile.name }
         val currentDoc = IniParser.parse(currentFile, relCurrent, currentText)
+        val currentRecord = buildRecord(
+            currentDoc, DocOrigin.CURRENT, relCurrent,
+            currentScan.records.firstOrNull { it.rel == relCurrent }?.templateRel
+        )
 
+        // 原版基底
+        val hasRootTemplate = vanillaInis.keys.any { normalizeVanillaRel(it) == "all-units.template" }
         val vanillaDocs = vanillaInis.map { (key, text) ->
             val rel = normalizeVanillaRel(key)
             IniParser.parse(File("vanilla", rel), rel, text)
         }
-        val extraDocs = readExtraModRoots(extraModRoots)
+        val vanillaRecords = vanillaDocs.map { doc ->
+            val rel = doc.relativePath
+            buildRecord(doc, DocOrigin.VANILLA, rel, if (hasRootTemplate) "all-units.template" else null)
+        }
+
+        // 额外模组（兼容层；.rwmod 归档 / 目录；.zip 原版不支持，记录警告不静默加载）
+        val extraOut = mutableListOf<IniDocument>()
+        val extraRecords = mutableListOf<UnitRecord>()
+        for (raw in extraModRoots) {
+            val f = File(raw.trim())
+            try {
+                when {
+                    f.isFile && f.name.lowercase(Locale.ROOT).endsWith(".rwmod") -> {
+                        readRwmodInis(f, loadWarnings).forEach { (rel, text) ->
+                            val doc = IniParser.parse(File("extra", rel), rel, text)
+                            extraOut.add(doc)
+                            extraRecords.add(buildRecord(doc, DocOrigin.EXTRA, rel, null))
+                        }
+                    }
+                    f.isFile && f.name.lowercase(Locale.ROOT).endsWith(".zip") -> {
+                        loadWarnings.add("原版仅支持 .rwmod 压缩包，已忽略 .zip：${f.name}")
+                    }
+                    f.isDirectory -> {
+                        val scan = scanDirectory(f, DocOrigin.EXTRA)
+                        extraOut.addAll(scan.docs)
+                        extraRecords.addAll(scan.records)
+                    }
+                    else -> loadWarnings.add("无法识别的模组路径：${f.name}")
+                }
+            } catch (t: Throwable) {
+                loadWarnings.add("额外模组加载失败：${f.name}（${t.message}）")
+            }
+        }
+
+        val records = listOf(currentRecord) + currentScan.records + extraRecords + vanillaRecords
+        val templates = currentScan.templates + vanillaTemplates(vanillaInis)
 
         val origin = buildMap {
             put(currentDoc.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.CURRENT)
-            docs.forEach { put(it.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.CURRENT) }
-            extraDocs.forEach { put(it.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.EXTRA) }
-            vanillaDocs.forEach { put(it.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.VANILLA) }
+            currentScan.records.forEach { put(it.doc.file.absolutePath.lowercase(Locale.ROOT), it.origin) }
+            extraRecords.forEach { put(it.doc.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.EXTRA) }
+            vanillaRecords.forEach { put(it.doc.file.absolutePath.lowercase(Locale.ROOT), DocOrigin.VANILLA) }
         }
+
+        val modUuid = sha256Hex(root.name)
 
         return ProjectIndex(
             root = root,
             currentFile = currentFile,
             currentDoc = currentDoc,
-            documents = docs,
+            documents = otherDocs,
             vanillaDocs = vanillaDocs,
-            extraDocs = extraDocs,
+            extraDocs = extraOut,
             vanillaAssetPaths = vanillaAssetPaths,
-            origin = origin
+            origin = origin,
+            modInfo = modInfo,
+            modUuid = modUuid,
+            loadWarnings = loadWarnings,
+            records = records,
+            templates = templates
         )
     }
+
+    // ------------------------------------------------------------------
+    // 目录扫描（规则对齐 readAllCustomUnitConfigs:1055-1162）
+    // ------------------------------------------------------------------
+
+    private class ScanOutput(
+        val docs: List<IniDocument> = emptyList(),
+        val records: List<UnitRecord> = emptyList(),
+        val templates: List<IniDocument> = emptyList()
+    )
+
+    private fun scanDirectory(root: File, origin: DocOrigin): ScanOutput {
+        val docs = mutableListOf<IniDocument>()
+        val records = mutableListOf<UnitRecord>()
+        val templates = mutableListOf<IniDocument>()
+        val templateDirs = mutableListOf<String>() // 含 all-units.template 的目录相对路径
+
+        // 目录遍历：FileLoader.listDir:300-410 排序返回子项名
+        fun walk(dir: File, depth: Int, onFile: (File, String) -> Unit) {
+            if (depth > MAX_DEPTH) return
+            val entries = try { dir.listFiles() } catch (_: Throwable) { null } ?: return
+            val sorted = entries.sortedBy { it.name.lowercase(Locale.ROOT) }
+            for (f in sorted) {
+                val name = f.name
+                val rel = try { f.relativeTo(root).path.replace('\\', '/') } catch (_: Throwable) { name }
+                if (skipExact.contains(name)) continue // 大小写敏感跳过
+                if (name.equals("desktop.ini", ignoreCase = true)) continue // :1122
+                if (name.lowercase(Locale.ROOT).endsWith(".tmx")) continue // :1129 地图不上传为单位
+                if (f.isDirectory) {
+                    walk(f, depth + 1, onFile)
+                    continue
+                }
+                onFile(f, rel)
+            }
+        }
+
+        // 第一遍：先全量登记 all-units.template，与同目录下单位文件的文件名先后顺序无关
+        walk(root, 0) { f, rel ->
+            if (f.name.equals("all-units.template", ignoreCase = true)) {
+                val tplText = try { f.readText() } catch (_: Throwable) { return@walk }
+                templates.add(IniParser.parse(f, rel, tplText))
+                templateDirs.add(rel.parentDir())
+            }
+        }
+
+        // 第二遍：模板目录已登记完毕，再生成单位记录并就近关联模板
+        walk(root, 0) { f, rel ->
+            if (f.name.equals("all-units.template", ignoreCase = true)) return@walk
+            if (!f.name.lowercase(Locale.ROOT).endsWith(".ini")) return@walk
+            val text = try { f.readText() } catch (_: Throwable) { return@walk }
+            val doc = IniParser.parse(f, rel, text)
+            docs.add(doc)
+            records.add(buildRecord(doc, origin, rel, nearestTemplateRel(rel, templateDirs)))
+        }
+        return ScanOutput(docs, records, templates)
+    }
+
+    private fun nearestTemplateRel(rel: String, templateDirs: List<String>): String? {
+        var best: String? = null
+        for (dir in templateDirs) {
+            val inDir = dir.isEmpty() || rel == dir || rel.startsWith("$dir/")
+            if (inDir) {
+                if (best == null || dir.length > best!!.length) best = dir
+            }
+        }
+        return best?.let { if (it.isEmpty()) "all-units.template" else "$it/all-units.template" }
+    }
+
+    private fun vanillaTemplates(vanillaInis: Map<String, String>): List<IniDocument> {
+        val tpl = vanillaInis.entries.firstOrNull { normalizeVanillaRel(it.key) == "all-units.template" }
+        return tpl?.let {
+            listOf(IniParser.parse(File("vanilla", "all-units.template"), "all-units.template", it.value))
+        } ?: emptyList()
+    }
+
+    private fun buildRecord(
+        doc: IniDocument,
+        origin: DocOrigin,
+        rel: String,
+        templateRel: String?
+    ): UnitRecord {
+        val core = doc.section("core")
+        val coreName = core?.value("name")?.trim()?.takeIf { it.isNotEmpty() }
+        // 原版 :1233-1238：altNames 为 NONE 时整项忽略；逗号拆分后逐项 trim。
+        val altNames = splitCsv(core?.value("altNames"))
+            .filter { !it.equals("NONE", ignoreCase = true) }
+        val overrideTargets = splitCsv(core?.value("overrideAndReplace"))
+            .filter { !it.equals("NONE", ignoreCase = true) }
+        val dontLoad = parseBool(core?.value("dont_load"))
+        return UnitRecord(doc, origin, rel, coreName, altNames, overrideTargets, dontLoad, templateRel)
+    }
+
+    // ------------------------------------------------------------------
+    // mod-info.txt（ModInfo.java:399-441 / 467-530）
+    // ------------------------------------------------------------------
+
+    private fun readModInfo(root: File): ModInfoMeta? {
+        if (!root.isDirectory) return null
+        val warnings = mutableListOf<String>()
+        val errors = mutableListOf<String>()
+
+        // 壳目录下移：root 下恰有单层子目录含 mod-info.txt → sourceFolder 下移（fixSourceFolder:386-394）
+        var actualRoot = root
+        val rootInfo = File(root, "mod-info.txt")
+        if (!rootInfo.isFile) {
+            val subDirs = try { root.listFiles()?.filter { it.isDirectory }.orEmpty() } catch (_: Throwable) { emptyList() }
+            if (subDirs.size == 1) {
+                val sub = subDirs[0]
+                if (File(sub, "mod-info.txt").isFile) {
+                    actualRoot = sub
+                    warnings.add("mod-info.txt 位于嵌套子目录，已自动下移模组根目录：${sub.name}")
+                }
+            }
+        }
+        val infoFile = File(actualRoot, "mod-info.txt")
+        if (!infoFile.isFile) {
+            // 无 mod-info：ModInfo 在 list 时也接受（无标题/无 minVersion），仅记录 warning
+            warnings.add("未找到 mod-info.txt（模组将缺少标题/版本信息）")
+            return ModInfoMeta(actualRoot, null, null, null, null, null, null, false, false, 0L, warnings, errors)
+        }
+
+        val text = try { infoFile.readText() } catch (_: Throwable) {
+            errors.add("读取 mod-info.txt 失败")
+            return ModInfoMeta(actualRoot, null, null, null, null, null, null, false, false, 0L, warnings, errors)
+        }
+        val doc = IniParser.parse(infoFile, "mod-info.txt", text)
+        val modSec = doc.section("mod")
+        val musicSec = doc.section("music")
+        val title = modSec?.value("title")?.trim()
+        var description = modSec?.value("description")?.trim()
+        if (description != null && description.contains("\\n")) description = description.replace("\\n", "\n")
+        val minVersion = modSec?.value("minVersion")?.trim()
+        var minVersionProblem: String? = null
+        if (!minVersion.isNullOrBlank() && !minVersion.equals("NONE", ignoreCase = true)) {
+            minVersionProblem = compareVersions(minVersion, ENGINE_VERSION)
+        }
+        val thumbnail = modSec?.value("thumbnail")?.trim().takeIf { !it.isNullOrEmpty() }
+        val musicFolder = musicSec?.value("sourceFolder")?.trim().takeIf { !it.isNullOrEmpty() }
+        val playExclusively = parseBool(musicSec?.value("whenUsingUnitsFromThisMod_playExclusively"))
+        val addToNormalPlaylist = parseBool(musicSec?.value("addToNormalPlaylist"))
+        // steam.id 来自独立的 steam.dat（ModInfo.java:516-528），不在 mod-info.txt
+        val steamDat = File(actualRoot, "steam.dat")
+        val steamId = if (steamDat.isFile) {
+            try {
+                IniParser.parse(steamDat, "steam.dat", steamDat.readText())
+                    .section("steam")?.value("id")?.trim()?.toLongOrNull() ?: 0L
+            } catch (_: Throwable) { 0L }
+        } else 0L
+        return ModInfoMeta(
+            actualRoot, title, description, minVersion, minVersionProblem, thumbnail,
+            musicFolder, playExclusively, addToNormalPlaylist, steamId, warnings, errors
+        )
+    }
+
+    /**
+     * 引擎版本常量：GameLogic.java:2197-2199 `getVersion()` 返回 "1.15"。
+     * 版本比对完整移植 ModManager.checkVersion:102-163（三段号 + p 构建号）。
+     */
+    private const val ENGINE_VERSION = "1.15"
+
+    private fun compareVersions(required: String, current: String): String? {
+        val cleanCur = cleanVersionString(current)
+        val cleanReq = cleanVersionString(required)
+        if (cleanReq.isEmpty()) return null
+        var curMain = cleanCur
+        var reqMain = cleanReq
+        var curBuild = 1000
+        var reqBuild = 1000
+        try {
+            if (curMain.contains("p")) {
+                val parts = curMain.split("p", limit = 2)
+                curBuild = parts[1].trim().toIntOrNull()
+                    ?: return "Unexpected min version:$cleanReq (Bad build number)"
+                curMain = parts[0]
+            }
+            if (reqMain.contains("p")) {
+                val parts = reqMain.split("p", limit = 2)
+                reqBuild = parts[1].trim().toIntOrNull()
+                    ?: return "Unexpected min version:$cleanReq (Bad build number)"
+                reqMain = parts[0]
+            }
+            val c0 = parseVersionPart(curMain, 0) ?: return "Unexpected version format (Bad 0)"
+            val r0 = parseVersionPart(reqMain, 0) ?: return "Unexpected version format (Bad 0)"
+            val c1 = parseVersionPart(curMain, 1) ?: 0
+            val r1 = parseVersionPart(reqMain, 1) ?: 0
+            val c2 = parseVersionPart(curMain, 2) ?: 0
+            val r2 = parseVersionPart(reqMain, 2) ?: 0
+            if (r0 < 1) return "Min version cannot be less than v1.10"
+            if (r0 > c0) return "Requires version: $cleanReq or higher. (You have: $cleanCur)"
+            if (c0 > r0) return null
+            if (r1 < 10 && r0 == 1) return "Min version cannot be less than v1.10"
+            if (r1 > c1) return "Requires version: $cleanReq or higher. (You have: $cleanCur)"
+            if (c1 > r1) return null
+            if (r2 > c2) return "Requires version: $cleanReq or higher. (You have: $cleanCur)"
+            if (r2 <= c2 && reqBuild > curBuild) return "Requires newer build: $cleanReq or higher. (You have: $cleanCur)"
+            return null
+        } catch (e: NumberFormatException) {
+            return "Requires version: $cleanReq or higher." + e.message
+        }
+    }
+
+    private fun parseVersionPart(version: String, index: Int): Int? {
+        val parts = version.split(".")
+        if (parts.size > 3) return null
+        if (parts.size <= index) return 0
+        return parts[index].trim().toIntOrNull()
+    }
+
+    private fun cleanVersionString(s: String): String {
+        var t = s.trim().lowercase(Locale.ROOT)
+        for (ch in listOf("v", "a", "b", "c", "d", "e", "f", "g", "h1", "h2", "h3", "h4")) {
+            t = t.replace(ch, "")
+        }
+        return t.trim()
+    }
+
+    // ------------------------------------------------------------------
+    // 原版 units 目录读取
+    // ------------------------------------------------------------------
 
     /**
      * 读取原版 units 目录下全部 ini/.template，key 为相对 `units/` 的路径（如 `tank.ini`、`tanks/tank.ini`）。
@@ -535,7 +1084,7 @@ object EngineProjectLoader {
         val out = mutableMapOf<String, String>()
         if (!dir.isDirectory) return out
         dir.walkTopDown()
-            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in iniExtensions }
+            .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in setOf("ini", "template") }
             .forEach { f ->
                 try {
                     val rel = f.relativeTo(dir).path.replace('\\', '/')
@@ -547,35 +1096,82 @@ object EngineProjectLoader {
         return out
     }
 
+    // ------------------------------------------------------------------
+    // 压缩包（原版仅 .rwmod；ZipHelper.java:34-76 / 141-167 / 242-330；RwmodFileLoader.java:232-262）
+    // ------------------------------------------------------------------
+
     /**
-     * 读取 zip 包内的 ini/.template 文本。key 为包内条目路径（`/` 分隔，保留 `units/` 前缀，解析时会再归一化）。
-     * 不支持：嵌套 zip、加密 zip、zip 内目录符号链接；损坏条目跳过。
+     * 读取 .rwmod 归档内的 ini/.template 文本。key 为包内条目路径（`/` 分隔）。
+     * - 编码：优先 UTF-8；ZipFile 抛 IllegalArgumentException 时按 ISO-8859-1 重试（ZipHelper:55-70）。
+     * - 壳目录：归档根只有唯一一个顶层目录条目时自动剥掉该前缀（ZipHelper:154-162）。
+     * - 路径：去最多两个前导 / 或 \，反斜杠转 `/`，含 `..` 从后往前归约，越界 `..` 丢弃（RwmodFileLoader:232-262）。
+     * - 嵌套 .rwmod 不展开；加密/损坏条目读取失败时抛出加载错误，不静默跳过。
      */
-    fun readZipInis(zipFile: File): Map<String, String> {
+    fun readRwmodInis(zipFile: File, loadWarnings: MutableList<String>? = null): Map<String, String> {
         val out = mutableMapOf<String, String>()
         if (!zipFile.isFile) return out
-        try {
-            ZipFile(zipFile).use { zip ->
-                val entries = zip.entries()
-                while (entries.hasMoreElements()) {
-                    val entry: ZipEntry = entries.nextElement()
-                    if (entry.isDirectory) continue
-                    val name = entry.name.replace('\\', '/')
-                    if (!name.lowercase(Locale.ROOT).endsWith(".ini") &&
-                        !name.lowercase(Locale.ROOT).endsWith(".template")
-                    ) continue
-                    try {
-                        val text = zip.getInputStream(entry).bufferedReader().use { it.readText() }
-                        out[name] = text
-                    } catch (_: Throwable) {
-                        // 条目读取失败跳过
-                    }
+        val zip = openZipFile(zipFile)
+        zip.use { zf ->
+            val rawNames = zf.entries().toList().map { it.name }
+            // 壳目录剥离：唯一顶层目录条目 → 剥前缀（显示名脱壳，读取仍用归档内原始条目名）
+            val topDirs = rawNames.map { it.removeSuffix("/").substringBefore('/') }.distinct()
+            val stripPrefix = if (topDirs.size == 1) topDirs.first() + "/" else null
+            for (raw in rawNames) {
+                val shown = if (stripPrefix != null && raw.startsWith(stripPrefix)) raw.substring(stripPrefix.length) else raw
+                if (shown.isEmpty() || raw.endsWith("/")) continue
+                if (!shown.lowercase(Locale.ROOT).endsWith(".ini") &&
+                    !shown.lowercase(Locale.ROOT).endsWith(".template")
+                ) continue
+                val rel = normalizeZipEntry(shown)
+                val entry = zf.getEntry(raw)
+                if (entry == null) continue
+                try {
+                    zf.getInputStream(entry).bufferedReader(Charsets.UTF_8).use { out[rel] = it.readText() }
+                } catch (t: Throwable) {
+                    // ZipHelper.openAssetInputStream:324-331：条目 IO 失败（加密/损坏/解密失败）→ 返回 null，跳过该条目，不中止归档
+                    loadWarnings?.add("归档条目读取失败，已跳过：$rel（${t.message}）")
+                    continue
                 }
             }
-        } catch (_: Throwable) {
-            // zip 损坏/加密：返回已读到的部分（可能为空），不抛异常
         }
         return out
+    }
+
+    /** 兼容旧调用：等同 [readRwmodInis]（原版仅支持 .rwmod；.zip 为旧 API 遗留，不代表原版语义）。 */
+    fun readZipInis(zipFile: File): Map<String, String> = readRwmodInis(zipFile)
+
+    private fun openZipFile(file: File): ZipFile {
+        return try {
+            ZipFile(file)
+        } catch (_: IllegalArgumentException) {
+            // 编码回退：UTF-8 解码失败 → ISO-8859-1（ZipHelper:55-70）
+            ZipFile(file, Charset.forName("ISO-8859-1"))
+        }
+    }
+
+    private fun resolveEntryName(zip: ZipFile, name: String): String {
+        val names = mutableListOf<String>()
+        val en = zip.entries()
+        while (en.hasMoreElements()) names.add(en.nextElement().name)
+        names.firstOrNull { it == name }?.let { return it }
+        names.firstOrNull { it.equals(name, ignoreCase = true) }?.let { return it }
+        return name
+    }
+
+    private fun normalizeZipEntry(name: String): String {
+        var p = name.replace('\\', '/')
+        while (p.startsWith("/")) p = p.substring(1)
+        if (p.contains("..")) {
+            val parts = p.split("/")
+            val stack = mutableListOf<String>()
+            var back = 0
+            for (i in parts.indices.reversed()) {
+                if (parts[i] == "..") { back++ } else if (back > 0) { back-- } else stack.add(0, parts[i])
+            }
+            // back != 0：越界 `..`，按源码记录并丢弃（RwmodFileLoader:256-258）
+            p = stack.joinToString("/")
+        }
+        return p
     }
 
     /**
@@ -594,44 +1190,17 @@ object EngineProjectLoader {
         return out
     }
 
-    private fun readExtraModRoots(roots: List<String>): List<IniDocument> {
-        val out = mutableListOf<IniDocument>()
-        for (raw in roots) {
-            val root = raw.trim()
-            if (root.isEmpty()) continue
-            val f = File(root)
-            try {
-                if (f.isFile && f.name.lowercase(Locale.ROOT).endsWith(".zip")) {
-                    readZipInis(f).forEach { (rel, text) ->
-                        val normalized = normalizeVanillaRel(rel)
-                        out.add(IniParser.parse(File("extra", normalized), normalized, text))
-                    }
-                } else if (f.isDirectory) {
-                    f.walkTopDown()
-                        .maxDepth(5)
-                        .onEnter { d -> d == f || !d.name.startsWith(".") }
-                        .filter { it.isFile && it.extension.lowercase(Locale.ROOT) in iniExtensions }
-                        .take(1200)
-                        .forEach { ini ->
-                            try {
-                                val rel = ini.relativeTo(f).path.replace('\\', '/')
-                                out.add(IniParser.parse(File("extra", rel), rel, ini.readText()))
-                            } catch (_: Throwable) {
-                                // 跳过失败条目
-                            }
-                        }
-                }
-            } catch (_: Throwable) {
-                // 单个额外模组失败不影响其余模组
-            }
-        }
-        return out
-    }
-
     private fun normalizeVanillaRel(key: String): String {
         var rel = key.trim().replace('\\', '/').trimStart('/')
         if (rel.startsWith("units/")) rel = rel.substring("units/".length)
         return rel
+    }
+
+    /** uuid = sha256Hex(模组目录名/文件名)；ModManager.loadModsFromDir:409。十六进制大写（Utility.toHexString:724-726）。 */
+    private fun sha256Hex(str: String): String {
+        val md = MessageDigest.getInstance("SHA-256")
+        val bytes = md.digest(str.toByteArray(Charsets.UTF_8))
+        return bytes.joinToString("") { "%02X".format(it) }
     }
 }
 

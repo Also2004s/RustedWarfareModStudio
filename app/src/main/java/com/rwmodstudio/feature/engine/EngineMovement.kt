@@ -17,10 +17,11 @@ import kotlin.math.sqrt
  *
  * 速度单位 px/tick；1 tick = 1/60 秒；`dt` 为 tick 倍数（默认 1）。
  *
- * 简化点（无法完整搬运的部分已在对应函数注释中标明）：
- * - 编队/运输挂载/路径重试（pathRetryTimer、advancePathPosition、transportRecoveryTime 等）不模拟；
- * - 软碰撞中的阵营/运输挂载重质量倍率、onCollision 回调、邻近单位链表排序不模拟；
- * - 墙体碰撞只做“目标格不可通行 → 沿轴滑一步 → 都不行则原地不动”，不调用原版 PathfindingUtils 边缘求解。
+ * 已对齐（见对应函数注释与行号）：
+ * - 软碰撞：分组/互指目标门控、onCollision 跳过/回调、nearbyUnits 10 槽最近选取、除数减速、1.7/5.0 质量倍率、
+ *   运输/挂载/静止倍率、非可移动按无限质量、质量拆分；卡住恢复计时 blockedRecoveryTime/misses。
+ * - 路径重试 pathRetryTimer 阈值决策（3019-3038）通过 PathRetryHook 接出；bomber 俯冲/撤退航线（navigateToPosition 2594-2611）。
+ * 未复刻（详见回报清单，附源码证据）：编队槽位、运输事件回调（在 EngineTransport）、DynamicUnitPath 流场路径。
  */
 
 /**
@@ -80,11 +81,40 @@ interface MovementWorld {
     /** 阻挡等级（0 = 可通行；参照 MapTile movementBlockLevel）。 */
     fun blockLevelAt(x: Float, y: Float): Int
 
+    /**
+     * 忽略建筑占地后的阻挡判定（对应 `PathEngine.isTileBlockedIgnoringBuildings`，PathEngine.java:100-102）。
+     * 仅用于 `applyPositionChange` 1020-1029 的 z3 分支：出生格被建筑占地覆盖、而目标格在忽略建筑后可通行时，
+     * 不沿墙边钳制（z3=true）。默认 false：接入方未提供建筑忽略判定时按原行为处理。
+     */
+    fun isBlockedIgnoringBuildings(x: Float, y: Float, movementType: String): Boolean = false
+
     /** 地形格子宽度（像素），默认 20（原版 tileWorldSizeX）。 */
     fun tileWidth(): Float = 20f
 
     /** 地形格子高度（像素），默认 20。 */
     fun tileHeight(): Float = 20f
+}
+
+/**
+ * 软碰撞 onCollision 回调（对齐 OrderableUnit.resolveSoftCollisionWithUnit 1144：
+ * `!baseUnit.onCollision(this, f) && !onCollision(baseUnit, f)`）。
+ * 返回 true 表示该单位被遮挡/不参与推开（如 Tree/装饰），与 SoftCollisionUnit.onCollision 布尔叠加。
+ */
+interface SoftCollisionCallback {
+    /** 两单位候选配对；返回 true 跳过推开。 */
+    fun onCollision(a: SoftCollisionUnit, b: SoftCollisionUnit): Boolean
+}
+
+/**
+ * 路径重试钩子（对齐 OrderableUnit.applyMovementToward 3019-3038 的 pathRetryTimer 阈值决策）。
+ * Simulator 接入：advanceWaypoint = 推进到下一路径点；clearPath = 清当前路径触发重寻路。
+ */
+interface PathRetryHook {
+    /** 路径重试达到阈值：前进到下一路径点（advancePathPosition，3022/3035）。 */
+    fun onAdvanceWaypoint()
+
+    /** 路径重试/卡住达到阈值：清除当前路径，触发重寻路（clearPathData，3026/3029）。 */
+    fun onClearPath()
 }
 
 /**
@@ -106,6 +136,16 @@ data class MovementState(
     var velocityY: Float = 0f,
     var isMoving: Boolean = false,
     var isRotating: Boolean = false,
+    /** 卡住恢复计时（OrderableUnit.blockedRecoveryTime；1031-1039 累计/清零）。 */
+    var blockedRecoveryTime: Float = 0f,
+    /** 连续未被阻挡的 tick 计数（blockedRecoveryMisses；连续 3 次后清零 blockedRecoveryTime，1034-1038）。 */
+    var blockedRecoveryMisses: Int = 0,
+    /** 路径重试计时（pathRetryTimer；>200 影响软碰撞质量倍率，1185-1187）。 */
+    var pathRetryTimer: Float = 0f,
+    /** bomber 导航角（navigateToPosition 2595-2596；< -900 表示未记录）。 */
+    var navigationAngle: Float = -999f,
+    /** bomber 副武器/炸弹装填中（isSecondaryRecharging，OrderableUnit:188/2032/2599）。 */
+    var isSecondaryRecharging: Boolean = false,
 ) {
     fun reset(x: Float, y: Float, headingDeg: Float) {
         this.x = x
@@ -117,6 +157,11 @@ data class MovementState(
         velocityY = 0f
         isMoving = false
         isRotating = false
+        blockedRecoveryTime = 0f
+        blockedRecoveryMisses = 0
+        pathRetryTimer = 0f
+        navigationAngle = -999f
+        isSecondaryRecharging = false
     }
 }
 
@@ -142,8 +187,14 @@ sealed class MoveTarget {
  * @param state 单位位置/油门状态
  * @param params 运动参数（radius/mass/softCollisionOnAll/collisionGroup 等）
  * @param collisionGroup 软碰撞分组；仅同组单位互相推开（OrderableUnit.java:1085）
- * @param sameTeam 是否同队；同队才应用 1.7 静止单位质量倍率（1180-1207）
+ * @param sameTeam 是否同队；同队才应用静止/运输/卡住质量倍率（1180-1207）
  * @param isTargetPair 互为攻击目标时不互相推开（OrderableUnit.java:1085 targetUnit 互指）
+ * @param pathRetryTimer 路径重试计时（>200 时同队质量倍率从 1.7 升到 5.0，1185-1187）
+ * @param moveThrottle 覆盖油门读数；null 取 state.throttle（静止判定 1201-1205）
+ * @param isTransported 是否被搭载（transportContainer != null；1188-1200 运输挂载重质量）
+ * @param isAttached 是否运输挂载（isTransportAttached；1197-1200）
+ * @param isMovable 是否可移动（MovableUnit 实例；否则按无限质量处理，1209-1211）
+ * @param onCollision onCollision 回调返回 true 时跳过推开（1144；Tree.java:300 遮挡不推）
  */
 data class SoftCollisionUnit(
     val state: MovementState,
@@ -151,6 +202,12 @@ data class SoftCollisionUnit(
     val collisionGroup: Int = params.collisionGroup,
     val sameTeam: Boolean = true,
     val isTargetPair: Boolean = false,
+    val pathRetryTimer: Float = 0f,
+    val moveThrottle: Float? = null,
+    val isTransported: Boolean = false,
+    val isAttached: Boolean = false,
+    val isMovable: Boolean = true,
+    val onCollision: Boolean = false,
 )
 
 /** 角度归一化到 (-180, 180]，对齐 `Utility.rotateTowardsAngle`（Utility.java:358-367）。 */
@@ -197,6 +254,58 @@ private fun sinDeg(deg: Float): Float = sin(Math.toRadians(deg.toDouble())).toFl
  */
 class MovementModel(val params: MovementParams, val world: MovementWorld? = null) {
 
+    /** 路径重试决策钩子（可选；null 时阈值决策只更新计时，不触发路径动作）。 */
+    var pathRetryHook: PathRetryHook? = null
+
+    /** 当前能量/最大能量比值（0..1）；bomber 撤退判定用（navigateToPosition 2602）。缺省按 1.0（满能量）。 */
+    var energyRatioProvider: (() -> Float)? = null
+
+    /** 副武器/炸弹是否装填中（isSecondaryBarRecharging，CustomUnit.isSecondaryBarRecharging）；bomber 近距进入装填后撤（2598）。 */
+    var secondaryBarRechargingProvider: (() -> Boolean)? = null
+
+    private fun energyRatio(): Float = energyRatioProvider?.invoke() ?: 1f
+    private fun secondaryRecharging(): Boolean = secondaryBarRechargingProvider?.invoke() ?: false
+
+    /** 是否存在第二条及以上路径点（activePathCount>=2，PathSolver/OrderableUnit 3020/3025/3031）。缺省 true。 */
+    var hasSecondaryWaypointProvider: (() -> Boolean)? = null
+    private fun hasSecondaryWaypoint(): Boolean = hasSecondaryWaypointProvider?.invoke() ?: true
+
+    /**
+     * 是否存在流场路径提供者（pathPositionProvider != null，OrderableUnit 3025/3031）。
+     * 流场激活时，「清路径重寻 / 推进到下一路径点」两类决策被源码跳过（3025/3031 的 `pathPositionProvider == null` 条件）。
+     * 缺省 null = 无流场（等价 provider == null）。
+     */
+    var flowFieldActiveProvider: (() -> Boolean)? = null
+    private fun hasFlowField(): Boolean = flowFieldActiveProvider?.invoke() ?: false
+
+    /**
+     * 路径重试计时与阈值决策（对齐 OrderableUnit.applyMovementToward 3018-3038）。
+     * 油门有效时累计 pathRetryTimer；达到阈值经 PathRetryHook 接出“推进路径点 / 清路径重寻”。
+     * activePathCount>=2 条件由 hasSecondaryWaypointProvider 提供；无钩子时仅更新计时。
+     */
+    private fun updatePathRetry(state: MovementState, throttle: Float, dt: Float, distSq: Float) {
+        val hook = pathRetryHook ?: return
+        if (throttle > 0f) {
+            state.pathRetryTimer += dt
+            // 3020：>200 && distSq<3600 && activePathCount>=2 → advancePathPosition（无流场门控）
+            if (state.pathRetryTimer > 200f && distSq < 3600f && hasSecondaryWaypoint()) {
+                hook.onAdvanceWaypoint()
+            }
+            // 3025：>600 && activePathCount>=2 && pathPositionProvider==null → clearPathData
+            if (state.pathRetryTimer > 600f && hasSecondaryWaypoint() && !hasFlowField()) {
+                hook.onClearPath()
+            }
+            // 3028：>80 && blockedRecoveryTime>30 → clearPathData（无流场门控）
+            if (state.pathRetryTimer > 80f && state.blockedRecoveryTime > 30f) {
+                hook.onClearPath()
+            }
+            // 3031：>40 && activePathCount>=2 && pathPositionProvider==null → 下一路径点更近则 advancePathPosition
+            if (state.pathRetryTimer > 40f && hasSecondaryWaypoint() && !hasFlowField()) {
+                hook.onAdvanceWaypoint()
+            }
+        }
+    }
+
     /**
      * 推进一个 tick。
      *
@@ -222,7 +331,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
         val remaining = rotateToward(state, targetHeading, dt)
 
         // 2. 计算期望油门 fBc（applyMovementToward 2934-3007）
-        val desiredThrottle = computeThrottleTarget(state, distSq, remaining, goal.singleWaypoint)
+        val desiredThrottle = computeThrottleTarget(state, distSq, remaining, goal.singleWaypoint, goal.arriveRadius)
 
         // 3. 倒车：对齐 3051-3053；原版 isRotating（倒车全速标志）由 rotateToward 内部置位，
         //    这里简化为“目标朝向与当前朝向差 > 90°”即按倒车比例后退。
@@ -237,6 +346,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
 
         applyThrottle(state, throttleTarget, dt)
         state.isMoving = true
+        updatePathRetry(state, throttleTarget, dt, distSq)
         integrateVelocity(state, dt)
     }
 
@@ -309,6 +419,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
         distSq: Float,
         remaining: Float,
         singleWaypoint: Boolean,
+        arrivalRadius: Float = 4f,
     ): Float {
         // f4 角度阈值（2934-2963）
         var f4 = 20f
@@ -322,9 +433,9 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
         if (state.throttle > 0.4f && distSq > 16900f) f4 = 180f
         if (params.ignoreMoveOrders) f4 = 181f
 
-        // fBc（2965-2990）：未对准或非末点且距离不足 4px 时不给油门
+        // fBc（2965-2990）：末点（activePathCount==1）距离不足到达半径、或非末点未对准，均不给油门（3012：4*4）
         var fBc = 0f
-        if ((singleWaypoint || distSq >= 4f * 4f) && abs(remaining) <= f4) {
+        if ((!singleWaypoint || distSq >= arrivalRadius * arrivalRadius) && abs(remaining) <= f4) {
             fBc = 1f
         }
         // 2967-2987：stateFlag3（跟随编队减速）/ transportedBy（运输单位加减速）分支不模拟。
@@ -422,17 +533,18 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             }
         }
 
-        applyPositionChange(state, stepX, stepY)
+        applyPositionChange(state, stepX, stepY, dt)
     }
 
     /**
      * 墙体阻挡（对齐 `OrderableUnit.applyPositionChange` 978-1049 + `PathfindingUtils.findBlockingEdgePoint` 103-148）。
      * 流程：目标格阻挡时，先按对角移动检查两个正交替代格；两正交格均阻挡则原地不动；
      * 否则按阻挡矩形与位移线段的相交边求边缘点并钳制到墙边（±0.01 格）。
-     * 未复刻：blockedRecoveryTime/blockedRecoveryMisses 计时（1031-1039）、建筑忽略阻挡分支（1020 z3）、
-     * 运输单位 spawnExitLockTimer（992）。
+     * 已接入：blockedRecoveryTime/blockedRecoveryMisses 计时（1031-1039）；
+     * z3 建筑忽略分支（1020-1029）：出生格被建筑占地覆盖、目标格忽略建筑后可通行时不沿墙边钳制。
+     * 未复刻：运输单位 spawnExitLockTimer 在运动位移内的锁定（992，锁定在 EngineTransport 处理）。
      */
-    private fun applyPositionChange(state: MovementState, stepX: Float, stepY: Float) {
+    private fun applyPositionChange(state: MovementState, stepX: Float, stepY: Float, dt: Float) {
         val worldRef = world
         if (worldRef == null) {
             state.x += stepX
@@ -449,6 +561,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
         if (worldRef.isPassableAt(targetX, targetY, params.movementType, params.radius)) {
             state.x = targetX
             state.y = targetY
+            updateRecoveryTimer(state, blocked = false, dt)
             return
         }
 
@@ -466,7 +579,9 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             val aBlocked = !worldRef.isPassableAt(orthoAX, orthoAY, params.movementType, params.radius)
             val bBlocked = !worldRef.isPassableAt(orthoBX, orthoBY, params.movementType, params.radius)
             if (aBlocked && bBlocked) {
-                return // 两侧都堵：原地不动
+                // 两侧都堵：原地不动（z=true，1012-1015）
+                updateRecoveryTimer(state, blocked = true, dt)
+                return
             }
             if (!aBlocked) {
                 targetX = orthoAX
@@ -477,15 +592,42 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             }
         }
 
+        // 1020-1029 z3 分支：出生格被阻挡、而目标格忽略建筑占地后可通行 → 不沿墙边钳制。
+        val startBlocked = !worldRef.isPassableAt(fromX, fromY, params.movementType, 0f)
+        val z3 = startBlocked && !worldRef.isBlockedIgnoringBuildings(targetX, targetY, params.movementType)
+
         // 边缘点钳制（findBlockingEdgePoint）；求不到则保持正交滑动后的坐标，仍不可通行就原地不动。
-        val edge = findBlockingEdgePoint(worldRef, fromX, fromY, targetX, targetY, nx, ny, tw, th)
+        val edge = if (z3) null else
+            findBlockingEdgePoint(worldRef, fromX, fromY, targetX, targetY, nx, ny, tw, th)
         if (edge != null) {
             targetX = edge.first
             targetY = edge.second
         }
-        if (!worldRef.isPassableAt(targetX, targetY, params.movementType, params.radius)) return
+        if (!worldRef.isPassableAt(targetX, targetY, params.movementType, params.radius)) {
+            updateRecoveryTimer(state, blocked = true, dt)
+            return
+        }
         state.x = targetX
         state.y = targetY
+        // 沿墙滑动到边缘点：z2=true（1018-1026），计入卡住计时；z3 分支不计入卡住。
+        updateRecoveryTimer(state, blocked = edge != null && !z3, dt)
+    }
+
+    /**
+     * 卡住恢复计时（对齐 applyPositionChange 1031-1039）：
+     * 被阻挡时 blockedRecoveryTime += dt、misses 清零；未被阻挡且计时非零则 misses++，连续 3 次后清零。
+     */
+    private fun updateRecoveryTimer(state: MovementState, blocked: Boolean, dt: Float) {
+        if (blocked) {
+            state.blockedRecoveryTime += dt
+            state.blockedRecoveryMisses = 0
+        } else if (state.blockedRecoveryTime != 0f && dt > 0f) {
+            state.blockedRecoveryMisses++
+            if (state.blockedRecoveryMisses >= 3) {
+                state.blockedRecoveryTime = 0f
+                state.blockedRecoveryMisses = 0
+            }
+        }
     }
 
     /**
@@ -595,6 +737,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
         val dx = targetX - state.x
         val dy = targetY - state.y
         val dist = sqrt(dx * dx + dy * dy)
+        val dsq = dx * dx + dy * dy
         val toTarget = headingTo(state.x, state.y, targetX, targetY)
         val spread = params.attackMovementSpread * 10f
         val desiredHeading: Float
@@ -612,8 +755,25 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
                 desiredHeading = if (dist < engagementRange) toTarget + 180f else toTarget
             }
             "bomber" -> {
-                // 俯冲接近目标；投弹与投弹后脱离航线未复刻（OrderableUnit.updateAttackCommand 2020-2038）。
-                desiredHeading = toTarget
+                // 对齐 OrderableUnit.navigateToPosition 2594-2611：
+                // 记录导航角；近距且副武器装填中 → 进入装填撤退；能量不足时沿导航角反向 600px 脱离，
+                // 能量回满则清装填、复位导航角、清路径重新接敌。
+                if (state.navigationAngle < -900f) state.navigationAngle = toTarget
+                if (dsq < 10000f && secondaryRecharging()) state.isSecondaryRecharging = true
+                if (state.isSecondaryRecharging) {
+                    val er = energyRatio()
+                    if (er < 0.6f || (dsq < 40000f && er < 1f)) {
+                        desiredHeading = state.navigationAngle + 180f
+                    } else {
+                        state.isSecondaryRecharging = false
+                        state.navigationAngle = -999f
+                        pathRetryHook?.onClearPath()
+                        desiredHeading = toTarget
+                    }
+                } else {
+                    // 俯冲接近目标；bomber 不在交战距离停车（1980 行排除 bomber）。
+                    desiredHeading = toTarget
+                }
             }
             else -> {
                 desiredHeading = toTarget
@@ -638,29 +798,99 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
     }
 
     companion object {
+        /** nearbyUnits 槽位上限（对齐 OrderableUnit.nearbyUnits = new BaseUnit[10]，1109）。 */
+        private const val NEARBY_SLOTS = 10
+
         /**
-         * 多单位软碰撞（对齐 OrderableUnit.updateAllUnitCollisions 476-535 的两阶段：邻近登记 → 实际推开）。
-         * 这里用 O(n²) 两两遍历替代空间索引 nearbyUnits（源码 507-511 收集邻近单位、529-531 二次遍历推开）。
-         * 分组过滤（collisionGroup 相同，1085）、互为攻击目标不推（1085）、同队静止单位 1.7 倍质量（1180-1207）按源码。
-         * 未复刻：nearbyUnits 最近 10 单位链表、5.0 倍 pathRetryTimer 质量倍率（1185-1187）、onCollision 回调、
-         * 运输挂载重质量倍率（1188-1200）、单位邻近代价图 f （PathCostMap.buildUnitProximityCost 447-496）。
+         * 邻近空间查询半径外延（对齐 OrderableUnit.updateAllUnitCollisions 495/502：
+         * 移动单位 radius+7、静止单位 radius+5）。本模型不区分移动/静止，统一取 +7。
          */
-        fun resolveSoftCollisions(units: List<SoftCollisionUnit>, dt: Float = 1f) {
+        private const val NEARBY_QUERY_PAD = 7f
+
+        /**
+         * 多单位软碰撞（对齐 OrderableUnit.updateAllUnitCollisions 476-535 两阶段：邻近登记 → 实际推开）。
+         * 先按 nearbyUnits 10 槽最近单位选取（1101-1142 排序插入），再对选中配对推开。
+         * 分组过滤（collisionGroup 相同，1085）、互为攻击目标不推（1085）、onCollision 布尔/回调跳过（1144）、
+         * 同队 1.7/5.0 质量倍率（1180-1207）、运输/挂载/静止倍率（1188-1205）按源码。
+         *
+         * @param callback onCollision 回调；返回 true 跳过该配对（可空，兼容旧调用）。
+         */
+        fun resolveSoftCollisions(
+            units: List<SoftCollisionUnit>,
+            dt: Float = 1f,
+            callback: SoftCollisionCallback? = null,
+        ) {
+            val pairs = selectNearbyPairs(units, callback)
+            for ((a, b) in pairs) {
+                // 1174-1175：基础推重质量
+                var massA = a.params.mass
+                var massB = b.params.mass
+                if (a.sameTeam && b.sameTeam) {
+                    // 1182-1187：卡住（pathRetryTimer>200）时倍率 5.0，否则 1.7
+                    val f11 = if (a.pathRetryTimer > 200f || b.pathRetryTimer > 200f) 5.0f else 1.7f
+                    val throttleA = a.moveThrottle ?: a.state.throttle
+                    val throttleB = b.moveThrottle ?: b.state.throttle
+                    when {
+                        // 1188-1191：a 被 b 搭载 → b 是承载方，b 质量 ×f11
+                        a.isTransported && !b.isTransported -> massB *= f11
+                        // 1192-1195：b 被 a 搭载 → a 质量 ×f11
+                        b.isTransported && !a.isTransported -> massA *= f11
+                        // 1197-1200：挂载状态
+                        a.isAttached && b.isTransported -> massA *= f11
+                        b.isAttached && a.isTransported -> massB *= f11
+                        // 1201-1205：静止一方被推时质量 ×f11
+                        throttleA == 0f && throttleB != 0f -> massA *= f11
+                        throttleB == 0f && throttleA != 0f -> massB *= f11
+                    }
+                }
+                resolvePair(
+                    a.state, b.state, a.params, b.params, dt,
+                    massA, massB,
+                    a.isMovable, b.isMovable,
+                )
+            }
+        }
+
+        /**
+         * 选取参与软碰撞的配对（对齐 nearbyUnits 10 槽按距离排序登记，1101-1142）。
+         * 每个单位只与最近的至多 10 个同组、非互指目标、未被 onCollision 拦截的单位配对。
+         */
+        fun selectNearbyPairs(
+            units: List<SoftCollisionUnit>,
+            callback: SoftCollisionCallback? = null,
+        ): List<Pair<SoftCollisionUnit, SoftCollisionUnit>> {
+            val pairs = LinkedHashSet<Long>()
             for (i in units.indices) {
                 val a = units[i]
-                for (j in i + 1 until units.size) {
+                val candidates = ArrayList<Pair<Float, Int>>()
+                for (j in units.indices) {
+                    if (i == j) continue
                     val b = units[j]
+                    // 1085：分组 -1（运输搭载/死亡单位）不参与软碰撞；分组不同不互推
+                    if (a.collisionGroup == -1 || b.collisionGroup == -1) continue
                     if (a.collisionGroup != b.collisionGroup) continue
                     if (a.isTargetPair || b.isTargetPair) continue
-                    // 同队质量倍率：静止一方（moveThrottle==0）推重质量 ×1.7（1201-1205）。
-                    var massA = a.params.mass
-                    var massB = b.params.mass
-                    if (a.sameTeam && b.sameTeam) {
-                        if (a.state.throttle == 0f && b.state.throttle != 0f) massA *= 1.7f
-                        else if (b.state.throttle == 0f && a.state.throttle != 0f) massB *= 1.7f
-                    }
-                    resolvePair(a.state, b.state, a.params, b.params, dt, massA, massB)
+                    if (a.onCollision || b.onCollision) continue
+                    if (callback != null && (callback.onCollision(a, b) || callback.onCollision(b, a))) continue
+                    val dsq = distSq(a.state.x, a.state.y, b.state.x, b.state.y)
+                    // 495/502：仅登记自身半径 + 查询外延内的单位（两侧任一查询圆覆盖即纳入候选）
+                    val ra = a.params.radius + NEARBY_QUERY_PAD
+                    val rb = b.params.radius + NEARBY_QUERY_PAD
+                    if (dsq > ra * ra && dsq > rb * rb) continue
+                    candidates.add(dsq to j)
                 }
+                // 按距排序，取前 NEARBY_SLOTS（1117-1141 有序插入语义）
+                candidates.sortBy { it.first }
+                for ((_, j) in candidates.take(NEARBY_SLOTS)) {
+                    val lo = minOf(i, j)
+                    val hi = maxOf(i, j)
+                    pairs.add(lo.toLong() shl 32 or hi.toLong())
+                }
+            }
+            return pairs.map {
+                val lo = (it shr 32).toInt()
+                val hi = it.toInt()
+                units[lo] to units[hi]
             }
         }
 
@@ -669,7 +899,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
          *
          * 重叠量 = (radiusA + radiusB) - 距离；按 softCollisionOnAll 较大值作除数减速；
          * 推开距离 f9 经过 0.95 与 1/3/6/10 档位的衰减；按质量比 f10 = massA/(massA+massB)
-         * 把 b 沿连线推 f9*f10、把 a 反方向推 f9*(1-f10)。
+         * 把 b 沿连线推 f9*f10、把 a 反方向推 f9*(1-f10)。非可移动单位按无限质量处理。
          */
         fun resolveSoftCollision(
             a: MovementState,
@@ -678,7 +908,7 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             paramsB: MovementParams,
             dt: Float = 1f,
         ) {
-            resolvePair(a, b, paramsA, paramsB, dt, paramsA.mass, paramsB.mass)
+            resolvePair(a, b, paramsA, paramsB, dt, paramsA.mass, paramsB.mass, true, true)
         }
 
         /** 两两推开的内部实现（质量由调用方按源码倍率换算后传入）。 */
@@ -690,7 +920,10 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             dt: Float,
             massA: Float,
             massB: Float,
+            movableA: Boolean = true,
+            movableB: Boolean = true,
         ) {
+            if (!movableA && !movableB) return
             val dx = b.x - a.x
             val dy = b.y - a.y
             val dSq = distSq(a.x, a.y, b.x, b.y)
@@ -716,18 +949,26 @@ class MovementModel(val params: MovementParams, val world: MovementWorld? = null
             if (f9 > 6f) f9 = 6f + (f9 - 6f) * 0.7f
             if (f9 > 10f) f9 = 10f + (f9 - 10f) * 0.7f
 
-            // 1173-1212：质量分配（massA/massB 已含同队静止倍率）
-            val f10 = massA / (massA + massB)
+            // 1209-1212：质量分配（仅 MovableUnit 按质量比；非可移动单位按无限质量）
+            val f10 = when {
+                !movableB -> 0f
+                !movableA -> 1f
+                else -> massA / (massA + massB)
+            }
             val f12 = 1f - f10
 
             val angle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
             val cosA = cosDeg(angle)
             val sinA = sinDeg(angle)
 
-            b.x += cosA * f9 * f10
-            b.y += sinA * f9 * f10
-            a.x -= cosA * f9 * f12
-            a.y -= sinA * f9 * f12
+            if (movableB) {
+                b.x += cosA * f9 * f10
+                b.y += sinA * f9 * f10
+            }
+            if (movableA) {
+                a.x -= cosA * f9 * f12
+                a.y -= sinA * f9 * f12
+            }
         }
     }
 }

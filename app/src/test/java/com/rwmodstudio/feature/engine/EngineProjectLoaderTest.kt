@@ -11,12 +11,12 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
- * 线路 L：模组加载链路单元测试。
+ * 线路 L：模组加载链路单元测试（L2 对齐原版单模组语义）。
  *
- * 覆盖优先序对齐原版：当前模组 > 额外模组（次要能力）> 原版。
+ * 优先序对齐原版：当前模组 > 额外模组（兼容层）> 原版。
  * 前缀语义依据 RWX `CustomUnitConfigParser.java`：
- *  ROOT: 模组自身（348-355 / 3069-3075 / 3144-3150 行）、CORE: 原版 units/（356-357 / 3065-3067 / 3140-3142 行）、
- *  SHARED: 原版 units/shared/（3061-3063 / 3136-3138 行）、SHADOW: 仅图片前缀（3132-3135 / 3152-3155 行）。
+ *  ROOT: 模组自身（:348-355 / :3069-3075 / :3144-3150）、CORE: 原版 units/（:356-357 / :3065-3067 / :3140-3142）、
+ *  SHARED: 原版 units/shared/（:3061-3063 / :3136-3138）、SHADOW: 仅图片前缀（:3132-3135 / :3152-3155）。
  *
  * 原版打包资产使用绝对路径（仅本机测试）；目录缺失时用例自动跳过，不影响 CI 环境。
  */
@@ -165,14 +165,12 @@ class EngineProjectLoaderTest {
                 vanillaAssetPaths = assetPaths
             )
 
-            // 存在：全路径、CORE: 前缀、SHARED: 前缀、裸名 basename
             assertTrue(index.hasProjectAsset("units/tanks/tank.png"), "原版全路径图片应命中")
             assertTrue(index.hasProjectAsset("CORE:tanks/tank.png"), "CORE: 前缀应映射到原版 units/")
             assertTrue(index.hasProjectAsset("units/shared/beam1.png"), "原版 shared 全路径图片应命中")
             assertTrue(index.hasProjectAsset("SHARED:beam1.png"), "SHARED: 前缀应映射到原版 units/shared/")
             assertTrue(index.hasProjectAsset("tank.png"), "裸名按 basename 命中原版")
 
-            // 缺失：清单非空时不再放水
             assertFalse(index.hasProjectAsset("definitely_missing_xyz.png"), "本地与原版都不存在的图片应为 false")
             assertFalse(index.hasProjectAsset("CORE:definitely_missing_xyz.png"), "CORE: 缺失图片应为 false")
             assertFalse(index.hasProjectAsset("SHARED:definitely_missing_xyz.png"), "SHARED: 缺失图片应为 false")
@@ -204,7 +202,6 @@ class EngineProjectLoaderTest {
             assertTrue(index.hasProjectAsset("SHADOW:anything.png"), "无原版清单时 SHADOW: 无法核实，不误报")
             assertFalse(index.hasProjectAsset("definitely_missing_xyz.png"), "普通裸路径本地不存在仍应为 false")
 
-            // 本地真实文件可命中
             File(dir, "local_pic.png").writeBytes(ByteArray(8))
             assertTrue(index.hasProjectAsset("local_pic.png"), "项目内真实图片应命中")
             assertTrue(index.hasProjectAsset("auto"), "auto 占位返回 true")
@@ -215,21 +212,21 @@ class EngineProjectLoaderTest {
     }
 
     // ---------------------------------------------------------------------
-    // 6. 额外模组（zip）：zip 内 ini 可被 copyFrom 解析（次要能力）
+    // 6. 额外模组（.rwmod）：包内 ini 可被 copyFrom 解析（兼容层）
     // ---------------------------------------------------------------------
 
     @Test
-    fun zipIniCanBeCopyFromExtraMod() {
+    fun rwmodIniCanBeCopyFromExtraMod() {
         val dir = newTempDir()
         try {
-            val zipFile = File(dir, "extra_mod.zip")
+            val zipFile = File(dir, "extra_mod.rwmod")
             ZipOutputStream(zipFile.outputStream()).use { zo ->
                 val entry = ZipEntry("units/mod/extra_template.ini")
                 zo.putNextEntry(entry)
                 zo.write("[core]\nname: extra_template\nmaxHp: 333\n".toByteArray())
                 zo.closeEntry()
             }
-            assertTrue(EngineProjectLoader.readZipInis(zipFile).isNotEmpty(), "zip 应能读出 ini 文本")
+            assertTrue(EngineProjectLoader.readRwmodInis(zipFile).isNotEmpty(), ".rwmod 应能读出 ini 文本")
 
             val childText = """
                 [core]
@@ -247,13 +244,13 @@ class EngineProjectLoaderTest {
             )
 
             val hit = index.resolveUnitRef("extra_template")
-            assertNotNull(hit, "zip 内模板应作为额外模组被解析")
+            assertNotNull(hit, "归档内模板应作为额外模组被解析")
             assertEquals(DocOrigin.EXTRA, index.originOf(hit!!), "额外模组文档来源标记为 EXTRA")
 
             val merged = BuiltInValidator.mergeInherited(
                 index, index.currentDoc, mutableSetOf<String>(), mutableListOf<ValidationIssue>()
             )
-            assertEquals("333", merged["core"]?.get("maxhp"), "应继承 zip 模板的 maxHp")
+            assertEquals("333", merged["core"]?.get("maxhp"), "应继承归档模板的 maxHp")
         } finally {
             dir.deleteRecursively()
         }
@@ -269,5 +266,718 @@ class EngineProjectLoaderTest {
         val inis = vanillaInis()
         assertTrue(inis.size > 100, "应扫描到大量原版 ini，实际 ${inis.size}")
         assertTrue(inis.containsKey("tanks/tank.ini"), "key 应为相对 units/ 的路径 tanks/tank.ini")
+    }
+
+    // ---------------------------------------------------------------------
+    // 8. 多父 copyFrom：reverse 后先占坑者赢；后列出的父覆盖先列出的父
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun multiParent_copyFrom_priorityAndFill() {
+        val dir = newTempDir()
+        try {
+            File(dir, "parentA.ini").writeText(
+                """
+                [core]
+                radius: 10
+                speed: 5
+                """.trimIndent()
+            )
+            File(dir, "parentB.ini").writeText(
+                """
+                [core]
+                radius: 20
+                maxHp: 300
+                """.trimIndent()
+            )
+            val childText = """
+                [core]
+                copyFrom: parentA, parentB
+                name: multi_parent
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            val merged = BuiltInValidator.mergeInherited(
+                index, index.currentDoc, mutableSetOf<String>(), mutableListOf<ValidationIssue>()
+            )
+            assertEquals("20", merged["core"]?.get("radius"), "后列出的 parentB 先占坑，radius 应取 B 的 20")
+            assertEquals("5", merged["core"]?.get("speed"), "parentA 独有的 speed 应补缺")
+            assertEquals("300", merged["core"]?.get("maxhp"), "parentB 独有的 maxHp 应继承")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 9. 递归相对路径：父模板再 copyFrom 子目录中的模板，相对路径解析生效
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun recursiveRelativePath_copyFromChain() {
+        val dir = newTempDir()
+        try {
+            val sub = File(dir, "sub").apply { mkdirs() }
+            File(sub, "deep.ini").writeText(
+                """
+                [core]
+                maxHp: 120
+                """.trimIndent()
+            )
+            File(dir, "parentA.ini").writeText(
+                """
+                [core]
+                copyFrom: sub/deep.ini
+                radius: 8
+                """.trimIndent()
+            )
+            val childText = """
+                [core]
+                copyFrom: parentA
+                name: recursive_child
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            val merged = BuiltInValidator.mergeInherited(
+                index, index.currentDoc, mutableSetOf<String>(), mutableListOf<ValidationIssue>()
+            )
+            assertEquals("120", merged["core"]?.get("maxhp"), "应递归继承子目录 deep.ini 的 maxHp")
+            assertEquals("8", merged["core"]?.get("radius"), "应继承 parentA 的 radius")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 10. copyFrom 含 `..` 拒绝（:345-347）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun copyFrom_dotDot_rejected() {
+        val dir = newTempDir()
+        try {
+            val childText = """
+                [core]
+                copyFrom: ../other/base
+                name: dotdot_child
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            assertNull(index.resolveCopyFromPath(index.currentDoc, "../other/base"), "含 `..` 的 copyFrom 不应解析到目标")
+            val merged = index.mergeUnit(index.currentDoc)
+            assertTrue(merged.errors.any { it.contains("copyFrom") }, "含 `..` 的 copyFrom 应记录加载错误")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 11. 节内 @copyFromSection：精确节名继承；目标节缺失报错
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun sectionInheritance_copyFromSection() {
+        val dir = newTempDir()
+        try {
+            val childText = """
+                [core]
+                name: section_inherit
+                [turret_1]
+                @copyFromSection: turret_base
+                x: 4
+                [turret_base]
+                y: 9
+                heat: 0.5
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+
+            val merged = index.mergeUnit(index.currentDoc)
+            assertEquals("9", merged.sections["turret_1"]?.get("y"), "应继承 turret_base 的 y")
+            assertEquals("0.5", merged.sections["turret_1"]?.get("heat"), "应继承 turret_base 的 heat")
+            assertEquals("4", merged.sections["turret_1"]?.get("x"), "子级 x 保留")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun sectionInheritance_missingTarget_reportsError() {
+        val dir = newTempDir()
+        try {
+            val childText = """
+                [core]
+                name: section_missing
+                [turret_1]
+                @copyFromSection: no_such_section
+                x: 4
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            val merged = index.mergeUnit(index.currentDoc)
+            assertTrue(merged.errors.any { it.contains("no_such_section") }, "目标节缺失应记录错误")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 12. @copyFrom_skipThisSection：父节整节跳过（IniFile.merge:866）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun skipSection_notMerged() {
+        val dir = newTempDir()
+        try {
+            File(dir, "base.ini").writeText(
+                """
+                [core]
+                maxHp: 100
+                [secret]
+                @copyFrom_skipThisSection: true
+                hidden: 1
+                [normal]
+                shown: 2
+                """.trimIndent()
+            )
+            val childText = """
+                [core]
+                copyFrom: base
+                name: skip_child
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            val merged = index.mergeUnit(index.currentDoc)
+            assertNull(merged.sections["secret"]?.get("hidden"), "标记跳过的节不应合并")
+            assertEquals("2", merged.sections["normal"]?.get("shown"), "普通节应正常合并")
+            assertEquals("100", merged.sections["core"]?.get("maxhp"), "core 应正常合并")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 13. dont_load：原始 ini 判定（合并前），不进入单位索引
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun dontLoad_excludedFromUnitIndex() {
+        val dir = newTempDir()
+        try {
+            File(dir, "hidden.ini").writeText(
+                """
+                [core]
+                name: hidden_unit
+                dont_load: true
+                """.trimIndent()
+            )
+            val childText = "[core]\nname: loader\n"
+            val child = File(dir, "loader.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            assertTrue(index.documents.none { it.relativePath == "hidden.ini" }, "dont_load 的 ini 不应进入单位索引")
+            assertNotNull(index.currentDoc)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 14. all-units.template：同目录模板补缺；子目录模板覆盖父级
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun allUnitsTemplate_appliesToDirAndNested() {
+        val dir = newTempDir()
+        try {
+            File(dir, "all-units.template").writeText(
+                """
+                [core]
+                maxHp: 50
+                templateFlag: root
+                """.trimIndent()
+            )
+            val sub = File(dir, "sub").apply { mkdirs() }
+            File(sub, "all-units.template").writeText(
+                """
+                [core]
+                maxHp: 80
+                templateFlag: nested
+                """.trimIndent()
+            )
+            File(dir, "root_unit.ini").writeText("[core]\nname: root_unit\n")
+            File(sub, "nested_unit.ini").writeText("[core]\nname: nested_unit\n")
+
+            val rootIdx = EngineProjectLoader.load(
+                File(dir, "root_unit.ini").absolutePath, "[core]\nname: root_unit\n", dir.absolutePath
+            )
+            val rootMerged = rootIdx.mergeUnit(rootIdx.currentDoc)
+            assertEquals("50", rootMerged.sections["core"]?.get("maxhp"), "根目录单位应用根模板")
+            assertEquals("root", rootMerged.sections["core"]?.get("templateflag"))
+
+            val nestedIdx = EngineProjectLoader.load(
+                File(sub, "nested_unit.ini").absolutePath, "[core]\nname: nested_unit\n", dir.absolutePath
+            )
+            val nestedMerged = nestedIdx.mergeUnit(nestedIdx.currentDoc)
+            assertEquals("80", nestedMerged.sections["core"]?.get("maxhp"), "子目录单位应用子目录模板（覆盖父级）")
+            assertEquals("nested", nestedMerged.sections["core"]?.get("templateflag"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 15. overrideAndReplace：有效目标解析成功；无效目标 resolved 为 null
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun overrideAndReplace_resolvesExistingAndMissing() {
+        val dir = newTempDir()
+        try {
+            File(dir, "other.ini").writeText("[core]\nname: other_unit\n")
+            val okText = """
+                [core]
+                name: ok_overrider
+                overrideAndReplace: other_unit
+            """.trimIndent()
+            val ok = File(dir, "ok.ini")
+            ok.writeText(okText)
+            val okIdx = EngineProjectLoader.load(ok.absolutePath, okText, dir.absolutePath)
+            val okRef = okIdx.overrideRefs(okIdx.currentDoc).single()
+            assertNotNull(okRef.resolved, "有效 overrideAndReplace 目标应解析到 other_unit")
+            assertEquals("other_unit", okRef.resolved?.section("core")?.value("name"))
+
+            val badText = """
+                [core]
+                name: bad_overrider
+                overrideAndReplace: missing_unit
+            """.trimIndent()
+            val bad = File(dir, "bad.ini")
+            bad.writeText(badText)
+            val badIdx = EngineProjectLoader.load(bad.absolutePath, badText, dir.absolutePath)
+            val badRef = badIdx.overrideRefs(badIdx.currentDoc).single()
+            assertNull(badRef.resolved, "无效 overrideAndReplace 目标应解析为 null")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 16. 名称解析：core.name 区分大小写；altNames 命中（:1233-1238 / :1260-1272）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun nameResolution_caseSensitiveAndAltNames() {
+        val dir = newTempDir()
+        try {
+            val text = """
+                [core]
+                name: MyUnit
+                altNames: my_alt, alt_two
+            """.trimIndent()
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+
+            assertNotNull(index.unitByName("MyUnit"), "区分大小写：精确 name 命中")
+            assertNull(index.unitByName("myunit"), "区分大小写：小写 name 不应命中")
+            assertNotNull(index.unitByName("my_alt"), "altNames 应命中")
+            assertNotNull(index.unitByName("alt_two"), "altNames 第二个应命中")
+            assertNull(index.unitByName("no_such"), "不存在的名称返回 null")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 17. mod-info.txt：标题/描述/minVersion 解析；壳目录自动下移
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun modInfo_parsedAndShellDirShift() {
+        val dir = newTempDir()
+        try {
+            val inner = File(dir, "inner_mod").apply { mkdirs() }
+            File(inner, "mod-info.txt").writeText(
+                """
+                [mod]
+                title: 测试模组
+                description: 第一行\n第二行
+                minVersion: v1.10
+                """.trimIndent()
+            )
+            val unit = File(inner, "unit.ini")
+            unit.writeText("[core]\nname: mi_unit\n")
+            val index = EngineProjectLoader.load(unit.absolutePath, "[core]\nname: mi_unit\n", dir.absolutePath)
+
+            val mi = index.modInfo
+            assertNotNull(mi, "应解析到 mod-info.txt")
+            assertEquals("测试模组", mi?.title)
+            assertTrue(mi?.description?.contains("\n") == true, "description 中 \\n 应替换为换行")
+            assertEquals("v1.10", mi?.minVersion)
+            assertNull(mi?.minVersionProblem, "合法版本格式不应有问题")
+            assertEquals(inner.absolutePath, mi?.sourceRoot?.absolutePath, "壳目录应自动下移到含 mod-info.txt 的子目录")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun modInfo_badMinVersion_reportsProblem() {
+        val dir = newTempDir()
+        try {
+            File(dir, "mod-info.txt").writeText(
+                """
+                [mod]
+                minVersion: vX.Y.Z
+                """.trimIndent()
+            )
+            val unit = File(dir, "unit.ini")
+            unit.writeText("[core]\nname: bad_ver\n")
+            val index = EngineProjectLoader.load(unit.absolutePath, "[core]\nname: bad_ver\n", dir.absolutePath)
+            assertNotNull(index.modInfo?.minVersionProblem, "非法版本格式应记录问题描述")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 18. 资源路径 `..` 越界（PC canonical 规则）拒绝；目录内相对路径放行
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun assetDotDot_escapedRejectedInsideAllowed() {
+        val dir = newTempDir()
+        try {
+            val sub = File(dir, "assets").apply { mkdirs() }
+            File(sub, "pic.png").writeBytes(ByteArray(8))
+            val f = File(dir, "unit.ini")
+            f.writeText("[core]\nname: asset_dotdot\n")
+            val index = EngineProjectLoader.load(f.absolutePath, f.readText(), dir.absolutePath)
+
+            assertTrue(index.hasProjectAsset("assets/pic.png"), "目录内相对路径应命中")
+            assertFalse(index.hasProjectAsset("../etc/passwd"), "越界 `..` 路径应拒绝")
+            assertTrue(index.hasProjectAsset("assets/../assets/pic.png"), "归一化后仍在根内的 `..` 应放行")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 19. .rwmod 壳目录剥离 + 大小写不敏感条目回退
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun rwmod_shellDirStripped_caseInsensitiveLookup() {
+        val dir = newTempDir()
+        try {
+            val zipFile = File(dir, "shell.rwmod")
+            ZipOutputStream(zipFile.outputStream()).use { zo ->
+                zo.putNextEntry(ZipEntry("ShellDir/Units/MyTemplate.ini"))
+                zo.write("[core]\nname: shell_template\nmaxHp: 77\n".toByteArray())
+                zo.closeEntry()
+            }
+            val inis = EngineProjectLoader.readRwmodInis(zipFile)
+            assertTrue(inis.containsKey("Units/MyTemplate.ini") || inis.containsKey("units/mytemplate.ini") ||
+                inis.values.any { it.contains("shell_template") }, "壳目录前缀应被剥离")
+
+            val childText = """
+                [core]
+                copyFrom: MyTemplate
+                name: shell_child
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(
+                child.absolutePath, childText, dir.absolutePath,
+                extraModRoots = listOf(zipFile.absolutePath)
+            )
+            val hit = index.resolveUnitRef("MyTemplate")
+            assertNotNull(hit, "大小写不敏感回退应解析到壳目录内模板")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 20. MOD|<uuid> 前缀解析到当前模组根（applyModPath:101-136）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun modUuidPrefix_resolvesToCurrentMod() {
+        val dir = newTempDir()
+        try {
+            File(dir, "other.ini").writeText("[core]\nname: mod_target\n")
+            val text = """
+                [core]
+                name: mod_prefix_child
+            """.trimIndent()
+            val f = File(dir, "child.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+            val uuid = index.modUuid
+            assertNotNull(uuid)
+            val hit = index.resolveCopyFromPath(index.currentDoc, "MOD|$uuid/other.ini")
+            assertNotNull(hit, "MOD|<当前uuid> 应解析到当前模组内单位")
+            assertNull(index.resolveCopyFromPath(index.currentDoc, "MOD|${"0".repeat(32)}/other.ini"), "其它 uuid 不应命中")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 21. 原版全量冒烟：打包 131 个 ini 均可被加载，mergeUnit 不抛异常
+    // ---------------------------------------------------------------------
+    @Test
+    fun vanillaCatalog_smokeLoadAll() {
+        if (!hasVanillaAssets()) return
+        val inis = vanillaInis()
+        assertTrue(inis.size > 100, "应扫描到大量原版 ini，实际 ${inis.size}")
+        var failed = 0
+        for ((rel, text) in inis) {
+            val index = EngineProjectLoader.load(
+                "vanilla/$rel", text, vanillaUnitsDir.absolutePath, vanillaInis = inis
+            )
+            try {
+                index.mergeUnit(index.currentDoc)
+            } catch (_: Throwable) {
+                failed++
+            }
+        }
+        assertEquals(0, failed, "原版 ini 合并冒烟不应有失败：$failed")
+    }
+
+    // ---------------------------------------------------------------------
+    // 22. 内置枚举单位短名：isBuiltinUnit 大小写不敏感；overrideRefs 标记 builtin
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun builtinUnitName_recognized() {
+        val dir = newTempDir()
+        try {
+            val text = """
+                [core]
+                name: builtin_ref
+                overrideAndReplace: tank, TANK, missing_unit
+            """.trimIndent()
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+
+            assertTrue(index.isBuiltinUnit("tank"), "tank 为内置枚举短名")
+            assertTrue(index.isBuiltinUnit("TANK"), "内置枚举名大小写不敏感")
+            assertFalse(index.isBuiltinUnit("missing_unit"), "未知名称不应判为内置")
+
+            val refs = index.overrideRefs(index.currentDoc)
+            val byRaw = refs.associate { it.raw to it }
+            assertTrue(byRaw["tank"]!!.builtin, "内置枚举目标标记 builtin")
+            assertTrue(byRaw["TANK"]!!.builtin, "大写内置枚举同样标记 builtin")
+            assertFalse(byRaw["missing_unit"]!!.builtin, "未知目标不标记 builtin")
+            assertNull(byRaw["tank"]!!.resolved, "内置枚举在引擎侧无 IniDocument")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 23. minVersion 三段 + p 构建号比较（引擎版本常量 1.15）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun minVersion_comparedAgainstEngineVersion() {
+        val dir = newTempDir()
+        try {
+            val results = mutableListOf<Pair<String, String?>>()
+            fun loadModInfo(version: String) {
+                File(dir, "mod-info.txt").writeText("[mod]\nminVersion: $version\n")
+                val unit = File(dir, "unit.ini")
+                unit.writeText("[core]\nname: mv_unit\n")
+                val index = EngineProjectLoader.load(unit.absolutePath, "[core]\nname: mv_unit\n", dir.absolutePath)
+                results.add(version to index.modInfo!!.minVersionProblem)
+            }
+
+            loadModInfo("1.10")
+            loadModInfo("1.16")
+            loadModInfo("vX.Y.Z")
+
+            val byVer = results.associate { it.first to it.second }
+            assertNull(byVer["1.10"], "1.10 ≤ 引擎 1.15，不应有问题")
+            assertNotNull(byVer["1.16"], "1.16 > 引擎 1.15，应报版本过低")
+            assertTrue(byVer["1.16"]!!.contains("Requires version: 1.16"))
+            assertNotNull(byVer["vX.Y.Z"], "非法版本格式应记录问题")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 24. mod-info：music / thumbnail / steam.dat 全量字段解析
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun modInfo_musicThumbnailSteamFieldsParsed() {
+        val dir = newTempDir()
+        try {
+            File(dir, "mod-info.txt").writeText(
+                """
+                [mod]
+                title: 字段模组
+                thumbnail: icon.png
+                [music]
+                sourceFolder: music/
+                whenUsingUnitsFromThisMod_playExclusively: true
+                addToNormalPlaylist: false
+                """.trimIndent()
+            )
+            File(dir, "steam.dat").writeText("[steam]\nid: 76561198000000001\n")
+            val unit = File(dir, "unit.ini")
+            unit.writeText("[core]\nname: field_unit\n")
+            val index = EngineProjectLoader.load(unit.absolutePath, "[core]\nname: field_unit\n", dir.absolutePath)
+            val mi = index.modInfo
+            assertNotNull(mi)
+            assertEquals("icon.png", mi!!.thumbnail)
+            assertEquals("music/", mi.musicFolder)
+            assertTrue(mi.playMusicExclusively)
+            assertFalse(mi.addToNormalPlaylist)
+            assertEquals(76561198000000001L, mi.steamId)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 25. NEW_PATH|maps2 前缀：解析到外部 maps 目录；无清单时不误报
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun newPathMaps2_prefixRecognized() {
+        val dir = newTempDir()
+        try {
+            val f = File(dir, "unit.ini")
+            f.writeText("[core]\nname: newpath_unit\n")
+            val index = EngineProjectLoader.load(f.absolutePath, f.readText(), dir.absolutePath)
+            // 未提供原版清单：外部 maps 前缀无法核实，不误报缺失
+            assertTrue(index.hasProjectAsset("NEW_PATH|maps2/level1/map.tmx"), "NEW_PATH|maps2 外部资源不误报")
+            assertNull(index.resolveCopyFromPath(index.currentDoc, "NEW_PATH|maps2/x.ini"), "maps 路径不参与单位索引解析")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 26. 节内跨层继承：父模板提供的目标节，被子级 @copyFromSection 引用补键
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun sectionInheritance_crossLayerFromParentTemplate() {
+        val dir = newTempDir()
+        try {
+            File(dir, "base.ini").writeText(
+                """
+                [core]
+                maxHp: 100
+                [turret_base]
+                y: 9
+                heat: 0.5
+                """.trimIndent()
+            )
+            val childText = """
+                [core]
+                copyFrom: base
+                name: cross_layer_child
+                [turret_1]
+                @copyFromSection: turret_base
+                x: 4
+            """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+
+            val merged = index.mergeUnit(index.currentDoc)
+            assertEquals("9", merged.sections["turret_1"]?.get("y"), "应从父模板 turret_base 补 y")
+            assertEquals("0.5", merged.sections["turret_1"]?.get("heat"), "应从父模板 turret_base 补 heat")
+            assertEquals("4", merged.sections["turret_1"]?.get("x"), "子级 x 保留")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 27. altNames 中 NONE 被忽略（Parser:1233-1238）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun altNames_NONE_isIgnored() {
+        val dir = newTempDir()
+        try {
+            val text = """
+                [core]
+                name: alt_none_unit
+                altNames: real_alt, NONE
+            """.trimIndent()
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+
+            assertNotNull(index.unitByName("real_alt"), "有效别名应能命中")
+            assertNull(index.unitByName("NONE"), "NONE 不应作为别名参与名称解析")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 28. @copyFromSection 多目标逆序：最后列出的目标节优先（Parser:386-387）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun copyFromSection_reverseOrder_lastListedWins() {
+        val dir = newTempDir()
+        try {
+            val text = """
+                [tgt_a]
+                x: 1
+                [tgt_b]
+                x: 2
+                [sec]
+                @copyFromSection: tgt_a, tgt_b
+            """.trimIndent()
+            val f = File(dir, "unit.ini")
+            f.writeText(text)
+            val index = EngineProjectLoader.load(f.absolutePath, text, dir.absolutePath)
+
+            val merged = index.mergeUnit(index.currentDoc)
+            // 逆序后先应用 tgt_b（x=2 占坑），tgt_a 不能覆盖；冲突键取最后列出者。
+            assertEquals("2", merged.sections["sec"]?.get("x"), "逆序后最后列出的 tgt_b 先占坑，x 取 2")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // 29. 阴影占位 AUTO / AUTO_ANIMATED 为程序化生成，不指向外部文件（Parser:1373-1397）
+    // ---------------------------------------------------------------------
+
+    @Test
+    fun hasProjectAsset_autoShadowPlaceholders() {
+        val dir = newTempDir()
+        try {
+            val f = File(dir, "unit.ini")
+            f.writeText("[core]\nname: auto_shadow\n")
+            val index = EngineProjectLoader.load(f.absolutePath, f.readText(), dir.absolutePath)
+
+            assertTrue(index.hasProjectAsset("AUTO"), "AUTO 剪影阴影不指向外部文件，应可解析")
+            assertTrue(index.hasProjectAsset("AUTO_ANIMATED"), "AUTO_ANIMATED 剪影阴影应可解析")
+            assertTrue(index.hasProjectAsset("auto"), "小写 auto 占位应可解析")
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

@@ -547,6 +547,312 @@ class EngineValidatorTest {
     }
 
     // ======================================================================
+    // G2：逻辑函数参数个数 / 参数名 / 类型混用校验
+    // ======================================================================
+
+    @Test
+    fun validFunctionArgs_areAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if self.hp(lessThan=50) and max(self.hp, 10) > 0
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.none { it.ruleId == "logic-arg-count" || it.ruleId == "logic-arg-name" || it.ruleId == "logic-type-mix" },
+                "合法参数不应报错：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tooFewArgs_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if max(7) > 0
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "logic-arg-count" },
+                "max 参数过少应报 logic-arg-count：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun tooManyArgs_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if max(7, 10, 1) > 0
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "logic-arg-count" },
+                "max 参数过多应报 logic-arg-count：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun unknownParamName_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if self.hp(noSuchParam=1)
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "logic-arg-name" },
+                "未知参数名应报 logic-arg-name：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nestedFunction_unknownInnerStillWarnsButValidOuterPasses() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if max(self.mysteriousGetter(), 10) > 0
+                """.trimIndent()
+            )
+            // 外层 max 两个参数合法；内层未知函数仅 WARNING
+            assertTrue(report.errors.none { it.ruleId == "logic-arg-count" }, "外层参数不应报错：${report.errors.map { it.message }}")
+            assertTrue(report.warnings.any { it.ruleId == "logic-function-unknown" }, "内层未知函数应 WARNING：${report.warnings.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun numberBoolMix_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if max(self.isMoving, 10) > 0
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "logic-type-mix" },
+                "布尔属性混入数值参数应报 logic-type-mix：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ======================================================================
+    // G2：@memory 先声明检查
+    // ======================================================================
+
+    @Test
+    fun undeclaredMemoryInExpression_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: if memory('missingCount') > 0
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "memory-undeclared" },
+                "表达式引用未声明内存应报 memory-undeclared：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun undeclaredMemoryWriteTarget_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                [action_x]
+                autoTrigger: true
+                setUnitMemory: missingVar = 1
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "memory-undeclared" },
+                "写入未声明内存应报 memory-undeclared：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun declaredMemoryWrite_isAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                @memory count: number
+                [action_x]
+                autoTrigger: true
+                setUnitMemory: count = self.hp
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.none { it.ruleId == "memory-undeclared" },
+                "已声明内存写入不应报错：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun defineUnitMemory_declaresMemoryAndReadsAreAccepted() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                defineUnitMemory: number count, boolean flag
+                [action_x]
+                autoTrigger: if memory(count) > 0 and flag
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.none { it.ruleId == "memory-undeclared" },
+                "defineUnitMemory 声明的内存读取不应报错：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun duplicateMemoryDeclaration_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                @memory count: number
+                @memory count: number
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "memory-duplicate" },
+                "重复声明内存应报 ERROR memory-duplicate：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun memoryWithComma_reportsError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "m.ini",
+                """
+                [core]
+                name: m
+                @memory count: number, boolean
+                """.trimIndent()
+            )
+            assertTrue(
+                report.errors.any { it.ruleId == "memory-format" },
+                "@memory 含逗号应报 ERROR memory-format：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun memoryInheritedFromCopyFrom_isVisibleToChild() {
+        val dir = newTempDir()
+        try {
+            File(dir, "base.ini").writeText(
+                """
+                [core]
+                name: base
+                @memory inheritedCount: number
+                """.trimIndent()
+            )
+            val childText = """
+                [core]
+                copyFrom: base
+                name: child
+                [action_x]
+                autoTrigger: true
+                setUnitMemory: inheritedCount = 1
+                """.trimIndent()
+            val child = File(dir, "child.ini")
+            child.writeText(childText)
+            val index = EngineProjectLoader.load(child.absolutePath, childText, dir.absolutePath)
+            val report = BuiltInValidator.validate(index)
+            assertTrue(
+                report.errors.none { it.ruleId == "memory-undeclared" },
+                "继承自父模板的内存声明对子级可见：${report.errors.map { it.message }}"
+            )
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    // ======================================================================
     // 原版目录扫描
     // ======================================================================
 
@@ -590,5 +896,502 @@ class EngineValidatorTest {
         assertTrue(parsed > 100, "应扫描到大量原版 ini，实际 $parsed")
         assertEquals(0, errorCount, "原版目录出现验证错误：${problems.filter { it.startsWith("E|") }.take(10)}")
         assertTrue(problems.none { it.startsWith("W|") }, "原版目录出现未列明的警告：${problems.filter { it.startsWith("W|") }.take(10)}")
+    }
+
+    // ======================================================================
+    // 第二波：对齐原版解析期 throw 规则的新增回归测试
+
+    @Test
+    fun duplicateSectionSuffixes_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "dup.ini",
+                """
+                [core]
+                name: dup
+                [projectile_1]
+                directDamage: 10
+                [projectile_1]
+                directDamage: 20
+                [turret_a]
+                x: 0
+                [turret_a]
+                y: 0
+                [action_run]
+                [action_run]
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "duplicate-projectile" }, "重复投射物节名应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "duplicate-turret" }, "重复炮塔节名应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "duplicate-action" }, "重复动作节名应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reservedUnitName_reportError() {
+        val dir = newTempDir()
+        try {
+            val reserved = validateText(
+                dir, "r1.ini",
+                """
+                [core]
+                name: self
+                """.trimIndent()
+            )
+            assertTrue(reserved.errors.any { it.ruleId == "unit-name-reserved" }, "保留名 self 应报错：${reserved.errors.map { it.message }}")
+            val prefix = validateText(
+                dir, "r2.ini",
+                """
+                [core]
+                name: self.foo
+                """.trimIndent()
+            )
+            assertTrue(prefix.errors.any { it.ruleId == "unit-name-prefix" }, "self. 前缀应报错：${prefix.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun missingMainImage_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "noimage.ini",
+                """
+                [core]
+                name: no_image
+                maxHp: 100
+                radius: 10
+                [graphics]
+                total_frames: 3
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "image-required" }, "主单位贴图缺失应报 image-required：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun techLevelOutOfRange_reportError() {
+        val dir = newTempDir()
+        try {
+            val high = validateText(
+                dir, "t1.ini",
+                """
+                [core]
+                name: tl_high
+                techLevel: 5
+                """.trimIndent()
+            )
+            assertTrue(high.errors.any { it.ruleId == "numeric-range" && it.message.contains("科技等级") }, "techLevel>3 应报错：${high.errors.map { it.message }}")
+            val low = validateText(
+                dir, "t2.ini",
+                """
+                [core]
+                name: tl_low
+                techLevel: 0
+                """.trimIndent()
+            )
+            assertTrue(low.errors.any { it.ruleId == "numeric-range" && it.message.contains("科技等级") }, "techLevel<1 应报错：${low.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun aiUpgradePriorityBounds_reportError() {
+        val dir = newTempDir()
+        try {
+            val bad = validateText(
+                dir, "p1.ini",
+                """
+                [core]
+                name: pri_bad
+                [ai]
+                ai_upgradePriority: 2
+                """.trimIndent()
+            )
+            assertTrue(bad.errors.any { it.ruleId == "numeric-range" && it.message.contains("AI 升级优先级") }, "ai_upgradePriority>1 应报错：${bad.errors.map { it.message }}")
+            val ok = validateText(
+                dir, "p2.ini",
+                """
+                [core]
+                name: pri_ok
+                [ai]
+                ai_upgradePriority: -1
+                """.trimIndent()
+            )
+            assertTrue(ok.errors.none { it.ruleId == "numeric-range" && it.message.contains("AI 升级优先级") }, "-1 应为默认合法值：${ok.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun projectileWithoutDamage_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "pd.ini",
+                """
+                [core]
+                name: pd
+                [projectile_1]
+                speed: 5
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "projectile-no-damage" }, "投射物无伤害应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun beamWithoutBeamImage_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "bm.ini",
+                """
+                [core]
+                name: bm
+                [projectile_1]
+                directDamage: 10
+                beamImageStart: foo.png
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "beam-image-missing" }, "beamImageStart/End 缺 beamImage 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun instantReuseFlagsRequireInstantReuseLast_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ir.ini",
+                """
+                [core]
+                name: ir
+                [projectile_1]
+                directDamage: 10
+                instantReuseLast_acrossTurrets: true
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "instant-reuse-missing" }, "跨炮塔复用标志缺 instantReuseLast 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun effectNeverCreated_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ef.ini",
+                """
+                [core]
+                name: ef
+                [effect_x]
+                createWhenOverLiquid: false
+                createWhenOverLand: false
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "effect-create-never" }, "水陆都不生成应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun effectShadowWithoutShadowImage_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "sh.ini",
+                """
+                [core]
+                name: sh
+                [effect_x]
+                shadow: true
+                image: a.png
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "effect-shadow-missing" }, "shadow:true 缺 imageShadow 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun effectEnumInvalid_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "en.ini",
+                """
+                [core]
+                name: en
+                [effect_x]
+                blendMode: weird
+                priority: bogus
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "enum-invalid" && it.message.contains("blendMode") }, "blendMode 非法枚举应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "enum-invalid" && it.message.contains("priority") }, "priority 非法枚举应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun eventParamValidation_reportErrors() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ev.ini",
+                """
+                [core]
+                name: ev
+                [hiddenAction_x]
+                autoTriggerOnEvent: tookDamage(withTag=foo), newMessage(withProjectileTag='x'), tookDamage(bogus=1), tookDamage(withTag='a', withTag='b')
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "event-param-quoted" }, "事件参数值未加引号应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "event-param-unknown" }, "未知事件参数应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "event-param-unsupported" }, "事件不支持该参数应报错：${report.errors.map { it.message }}")
+            assertTrue(report.errors.any { it.ruleId == "event-param-duplicate" }, "重复事件参数应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun turretCopyFromMissing_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "tc.ini",
+                """
+                [core]
+                name: tc
+                [turret_1]
+                copyFrom: ghost
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "turret-copyfrom-missing" }, "炮塔 copyFrom 目标缺失应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun actionIdInvalid_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ai.ini",
+                """
+                [core]
+                name: aid
+                [action_a]
+                id: bad id
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "action-id-invalid" }, "动作 id 含空格应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun illegalResourceCodename_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "rs.ini",
+                """
+                [core]
+                name: rs
+                [resource_a b]
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "resource-name-invalid" }, "资源代号含空格应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nestedTurretAttachment_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "na.ini",
+                """
+                [core]
+                name: na
+                [graphics]
+                image: x.png
+                [turret_1]
+                attachedTo: 2
+                [turret_2]
+                attachedTo: 3
+                [turret_3]
+                x: 0
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "turret-attach-depth" }, "炮塔挂接到已挂接炮塔应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun guiBuildUnitConflict_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "gb.ini",
+                """
+                [core]
+                name: gb
+                [action_a]
+                guiBuildUnit: tank
+                convertTo: other
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "conflict-gui-build" }, "guiBuildUnit 与 convertTo 同动作应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun limitingRangeBelowMaxAttackRange_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "lr.ini",
+                """
+                [core]
+                name: lr
+                [attack]
+                maxAttackRange: 200
+                [turret_1]
+                limitingRange: 100
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "limiting-range" }, "limitingRange 小于 maxAttackRange 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun reclaimTagsRequireRepair_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "rc.ini",
+                """
+                [core]
+                name: rc
+                canReclaimUnitsOnlyWithTags: tag_x
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "requires-repair" }, "回收标签缺维修能力应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun meleeDistanceWithoutMelee_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "me.ini",
+                """
+                [core]
+                name: me
+                [attack]
+                meleeEngangementDistance: 5
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "melee-distance-mismatch" }, "近战距离缺 isMelee 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun effectStripIndexMissing_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "si.ini",
+                """
+                [core]
+                name: si
+                [effect_x]
+                stripIndex: ghost
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "effect-strip-missing" }, "stripIndex 指向缺失效果节应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun recursionLimitOutOfRange_reportError() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "rl.ini",
+                """
+                [core]
+                name: rl
+                autoTriggerOnEventRecursionLimit: 60
+                """.trimIndent()
+            )
+            assertTrue(report.errors.any { it.ruleId == "numeric-range" && it.message.contains("事件递归上限") }, "递归上限>50 应报错：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun minimalValidUnit_hasNoErrors() {
+        val dir = newTempDir()
+        try {
+            val report = validateText(
+                dir, "ok.ini",
+                """
+                [core]
+                name: minimal_ok
+                maxHp: 100
+                radius: 10
+                [graphics]
+                image: a.png
+                total_frames: 3
+                [movement]
+                movementType: LAND
+                moveSpeed: 1
+                """.trimIndent()
+            )
+            assertTrue(report.errors.isEmpty(), "最小合法单位不应有错误：${report.errors.map { it.message }}")
+        } finally {
+            dir.deleteRecursively()
+        }
     }
 }

@@ -84,6 +84,10 @@ interface LogicHost {
     fun getMemoryString(name: String): String?
     fun setMemory(name: String, value: String)
 
+    /** 数组内存按下标读取（VariableScope.ReadUnitMemoryLogicBoolean 1128-1133 行）；index 为 null 取标量。 */
+    fun getMemoryNumber(name: String, index: Int?): Double? = getMemoryNumber(name)
+    fun getMemoryString(name: String, index: Int?): String? = getMemoryString(name)
+
     /** 便捷读取（字符串形式）；契约 D 章节 getMemory(name)。 */
     fun getMemory(name: String): String? = getMemoryString(name)
 
@@ -117,6 +121,86 @@ interface LogicHost {
 
     /** 对应 `hasTakenDamage`（HasTakenDamage，1845 行；源码为 TimeBoolean，本机以布尔标记暴露）。默认 false。 */
     fun hasTakenDamage(): Boolean = false
+
+    /** 对应 `self.ammo`（AmmoBoolean，LogicBooleanGameFunctions 1190 行）。null=宿主未提供，求值器返回 Unsupported，不假 0。 */
+    fun getAmmo(): Double? = null
+
+    /** 对应 `self.ammoIncludingQueued`（AmmoIncludingQueuedBoolean，1770 行）。null=未提供。 */
+    fun getAmmoIncludingQueued(): Double? = null
+
+    /** 对应 `self.maxMoveSpeed`（MaxMoveSpeedBoolean，1137 行 = getMoveSpeed）。null=未提供。 */
+    fun getMoveSpeed(): Double? = null
+
+    /** 对应 `self.maxShield`（MaxShieldBoolean，LogicBooleanGameFunctions 51 行）。null=未提供。 */
+    fun getMaxShield(): Double? = null
+
+    /** 对应 `self.energyIncludingQueued`（EnergyIncludingQueuedBoolean，LogicBooleanGameFunctions 42 行）。null=未提供。 */
+    fun getEnergyIncludingQueued(): Double? = null
+
+    /** 对应 `self.height` / `self.z`（HeightValueBoolean，posZ；LogicBooleanGameFunctions 24、843-853 行）。null=未提供。 */
+    fun getHeight(): Double? = null
+
+    /** 对应 `self.queueSize(withActionTag=...)`（QueueSize，LogicBooleanGameFunctions 1781-1803 行）。null=未提供。 */
+    fun getQueueSize(): Double? = null
+
+    /** 对应 `self.numberOfAttachedUnits(withTag=, slot=)`（NumberOfAttachedUnitsBoolean，1980 行）。null=未提供。 */
+    fun getNumberOfAttachedUnits(): Double? = null
+
+    /** 对应 `self.numberOfConnections`（NumberOfConnectionsBoolean，1291 行）。null=未提供。 */
+    fun getNumberOfConnections(): Double? = null
+
+    /** 对应 `self.numberOfQueuedWaypoints`（NumberOfQueuedWaypoints，336 行）。null=未提供。 */
+    fun getNumberOfQueuedWaypoints(): Double? = null
+
+    /** 对应 `self.builtAmount`（BuiltAmountBoolean，1147 行）。null=未提供。 */
+    fun getBuiltAmount(): Double? = null
+
+    /** 对应 `self.kills`（KillsBoolean，1439 行）。null=未提供。 */
+    fun getKills(): Double? = null
+
+    /** 对应 `self.transportingCount`（TransportingCountBoolean，505 行）。null=未提供。 */
+    fun getTransportingCount(): Double? = null
+
+    /** 对应 `self.priceCredits`（PriceCreditsBoolean，897 行）。null=未提供。 */
+    fun getPriceCredits(): Double? = null
+
+    /** 对应 `self.resource(type)`（ResourceCountBoolean，1201-1219 行，type 为资源名）。null=未提供。 */
+    fun getResourceAmount(name: String): Double? = null
+
+    /**
+     * 对应 `self.tags` / `self.hasTags(includes=...)`（TagsBoolean，682-708 行）与
+     * `self.globalTeamTags`（TeamTagBoolean，710 行）。tag 为要匹配的标签名；null=无标签参数。
+     * 返回 null=宿主未提供标签状态，求值器返回 Unsupported（不假 false）。
+     */
+    fun hasTag(tag: String?): Boolean? = null
+
+    /** 对应 `self.hasFlag(id)`（HasFlagDynamicBoolean/HasFlagBoolean，567-644 行，id 0-31）。null=未提供。 */
+    fun hasFlag(id: Int): Boolean? = null
+
+    /** 对应 `self.isOverOpenLand`（锁定的 OverPassableTile，type='LAND'，LogicBooleanGameFunctions 37 行）。null=未提供。 */
+    fun hasOverOpenLand(): Boolean? = null
+
+    /** 对应 `thisActionIndex` / `index`（ThisActionRepeatedCount = CustomUnit.actionRepeatCount，2063-2068 行）。null=未提供。 */
+    fun getThisActionIndex(): Int? = null
+
+    /** 滑移移动速度向量（SpeedValueBoolean 246 行：velocityX/velocityY 模长）；null=未提供。 */
+    fun getVelocityX(): Double? = null
+    fun getVelocityY(): Double? = null
+
+    /**
+     * 单位引用坐标解析（distanceBetween / directionBetween 用，FunctionDistanceBetween 407-417 行）。
+     * 返回 (x, y)；null=宿主无法解析该引用（单单位+标靶模型下无其它单位注册表），求值器返回 Unsupported。
+     */
+    fun resolveUnitPosition(ref: String): Pair<Double, Double>? = null
+
+    /** 对应源码 `orderableUnit.unitCounter`（FunctionRnd 539 行），参与确定性随机种子；默认 0。 */
+    fun getUnitCounter(): Int = 0
+
+    /** 对应源码 `gameEngine.globalSeed`（Utility.getDeterministicRandomIntInRange 158 行）；默认 0。 */
+    fun getGlobalSeed(): Int = 0
+
+    /** 对应 `self.id`（UnitIdBoolean 995 行 = objectId）。null=宿主未提供，求值器返回 Unsupported。 */
+    fun getUnitId(): Int? = null
 
     /** 动作冷却回调（对应 addActionCooldownTime / addActionCooldownFor / addActionCooldownApplyToActions）。返回是否由宿主处理。 */
     fun addActionCooldown(frames: Int, applyTo: String?): Boolean
@@ -435,6 +519,11 @@ data class TriggerSpec(
     val actions: List<ActionSpec>,
     val requireConditional: String? = null,
     val alsoTriggerActionRepeat: String? = null,
+    /**
+     * 事件递归上限（源码 `autoTriggerOnEventRecursionLimit`，CustomUnitConfigParser 2962-2987 行）。
+     * null=未配置：源码默认 1；newMessage 默认 4。取值范围 0..50。本机 Runner 暂不建模事件再触发链。
+     */
+    val eventRecursionLimit: Int? = null,
 )
 
 /** 触发日志。 */
@@ -578,6 +667,7 @@ class LogicEvaluator(private val host: LogicHost) {
         // 无括号属性读取：self.completed / self.isMoving / self.overWater 等（源码注册名见 LogicCatalog；
         // 与带括号写法 self.completed() 等价，均走同一宿主读取）。
         val bare = normalizeChainKey(s)
+        evalHostBoolean(Call(bare, emptyMap(), s))?.let { return it }
         readBooleanProperty(bare)?.let { return boolResult(it) }
         // 字面量 true/false 已在入口处理；数值 / 字符串在布尔上下文按源码约定：数值型无过滤条件视为 true
         when (val n = evalNumberExpr(s, ctx)) {
@@ -713,6 +803,8 @@ class LogicEvaluator(private val host: LogicHost) {
         if (call.name in setOf("timealive", "lastconverted", "customtimer", "hastakendamage")) {
             return evalTimeBoolean(call)
         }
+        // --- 高度 / 标签 / 旗标 / 地形类布尔（宿主状态缺失时返回 Unsupported，不假 false） ---
+        evalHostBoolean(call)?.let { return it }
         // --- 布尔读取类（注册名见 LogicCatalog） ---
         readBooleanProperty(call.name)?.let { return boolResult(it) }
         // 数值型属性（AbstractNumberBoolean 语义：支持 greaterThan/lessThan/equalTo/full/empty）
@@ -762,17 +854,69 @@ class LogicEvaluator(private val host: LogicHost) {
         return boolResult(ok)
     }
 
-    /** 布尔属性读取（归一化小写键 → 宿主取值）；非布尔属性返回 null。 */
+    /**
+     * 布尔属性读取（归一化小写键 → 宿主取值）；非布尔属性返回 null。
+     * 注册名严格对齐源码注册表（LogicBooleanGameFunctions 22-91 行）：源码未注册 self.isAlive/self.isDead，
+     * 本机不注册别名；液面仅 self.overwater/self.isOverwater（33 行）与 self.isOverLiquid（34 行）。
+     */
     private fun readBooleanProperty(name: String): Boolean? = when (name) {
-        "isalive", "alive" -> host.isAlive()
-        "isdead", "dead" -> !host.isAlive()
         "completed" -> host.isCompleted()
         "ismoving" -> host.isMoving()
         "isattacking" -> host.isAttacking()
-        // 源码别名：self.overwater/self.isOverwater（注册 33 行）；self.isOverLiquid（34 行）；
-        // 本机模拟器无独立液面判断，overliquid 与 overwater 共用 isOverWater 取值。
-        "overwater", "isoverwater", "overliquid", "isoverliquid" -> host.isOverWater()
+        "overwater", "isoverwater" -> host.isOverWater()
+        "isoverliquid" -> host.isOverWater()
         else -> null
+    }
+
+    /** 取位置参数（解析器存为 `__pos0`/`__pos1`）；named 参数优先。 */
+    private fun argOf(call: Call, named: String, pos: Int): String? =
+        call.args[named] ?: call.args["__pos$pos"]
+
+    /**
+     * 高度 / 标签 / 旗标 / 地形类布尔求值（源码注册表见 LogicBooleanGameFunctions）。
+     * 宿主未提供对应状态时返回 Unsupported（不假 false）；不识别的函数返回 null 由上层继续匹配。
+     */
+    private fun evalHostBoolean(call: Call): LogicResult? {
+        when (call.name) {
+            // HeightBoolean 223-231 行：underwater posZ<-2.0；ground -2.0<posZ<5.0；flying posZ>5.0
+            "flying", "isflying", "underwater", "isunderwater", "ground", "isatgroundheight", "gound" -> {
+                val h = host.getHeight()
+                    ?: return LogicResult.Unsupported(
+                        "宿主未提供单位高度(posZ)：${call.rawName} 依赖 self.height 状态"
+                    )
+                val ok = when (call.name) {
+                    "flying", "isflying" -> h > 5.0
+                    "underwater", "isunderwater" -> h < -2.0
+                    else -> h > -2.0 && h < 5.0
+                }
+                return boolResult(ok)
+            }
+            // TagsBoolean 682-708 / TeamTagBoolean 710：includes= 为标签名
+            "tags", "hastags", "globalteamtags", "hasglobalteamtags" -> {
+                val tag = argOf(call, "includes", 0)
+                val has = host.hasTag(tag)
+                    ?: return LogicResult.Unsupported(
+                        "宿主未提供标签状态：${call.rawName} 依赖单位/队伍标签"
+                    )
+                return boolResult(has)
+            }
+            // HasFlagDynamicBoolean 567-597 / HasFlagBoolean 606-644：id 0-31
+            "hasflag" -> {
+                val idRaw = argOf(call, "id", 0)
+                val id = idRaw?.trim()?.toIntOrNull()
+                    ?: return LogicResult.Unsupported("self.hasFlag 需要 0-31 的旗标 id 参数")
+                val has = host.hasFlag(id)
+                    ?: return LogicResult.Unsupported("宿主未提供旗标状态：self.hasFlag($id)")
+                return boolResult(has)
+            }
+            // OverPassableTileBoolean 锁定 type='LAND'（37 行）
+            "isoveropenland" -> {
+                val ok = host.hasOverOpenLand()
+                    ?: return LogicResult.Unsupported("宿主未提供地形可达性：self.isOverOpenLand")
+                return boolResult(ok)
+            }
+            else -> return null
+        }
     }
 
     private fun boolResult(value: Boolean): LogicResult =
@@ -805,57 +949,211 @@ class LogicEvaluator(private val host: LogicHost) {
             "y" -> return NumberResult.Ok(host.getY())
             "dir", "rotation" -> return NumberResult.Ok(host.getRotationDeg())
             "teamid" -> return NumberResult.Ok(host.getTeamId().toDouble())
-            "memory", "readunitmemory" -> {
-                val name = call.args["name"] ?: call.args["__pos0"]
-                if (name == null) return NumberResult.Unsupported("memory() 缺少记忆名称参数")
-                host.getMemoryNumber(name)?.let { return NumberResult.Ok(it) }
-                host.getMemoryString(name)?.let {
-                    return NumberResult.Unsupported("memory($name) 为字符串类型，不能作为数值: $it")
-                }
-                val def = call.args["default"]?.toDoubleOrNull()
-                return NumberResult.Ok(def ?: 0.0)
+            "id" -> host.getUnitId()?.let { return NumberResult.Ok(it.toDouble()) }
+                ?: return NumberResult.Unsupported("self.id 宿主未提供单位 objectId（UnitIdBoolean 995 行）")
+
+            // --- 内存读取（VariableScope.ReadUnitMemoryLogicBoolean 1086-1136 行） ---
+            "memory", "readunitmemory" -> return evalReadUnitMemory(call, ctx)
+
+            // --- 单位 / 宿主取值（LogicBooleanGameFunctions 各 Boolean 类） ---
+            "ammo" -> host.getAmmo()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.ammo 宿主未提供弹药值（AmmoBoolean 1190 行；单单位模型无弹药状态）")
+            "ammoincludingqueued" -> host.getAmmoIncludingQueued()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.ammoIncludingQueued 宿主未提供（AmmoIncludingQueuedBoolean 1770 行）")
+            "maxmovespeed" -> host.getMoveSpeed()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.maxMoveSpeed 宿主未提供移动速度（MaxMoveSpeedBoolean 1137 行）")
+            "speed" -> {
+                val vx = host.getVelocityX()
+                val vy = host.getVelocityY()
+                if (vx != null && vy != null) return NumberResult.Ok(kotlin.math.hypot(vx, vy))
+                return NumberResult.Unsupported("self.speed 宿主未提供速度向量（SpeedValueBoolean 246 行；滑移速度需 velocityX/velocityY）")
             }
-            // --- LogicNumberFunction 位置参数数值函数（LogicNumberFunction.java） ---
-            "max" -> return twoPositional(call) { a, b -> if (a > b) a else b }
-            "min" -> return twoPositional(call) { a, b -> if (a < b) a else b }
-            "rnd" -> {
-                val min = call.args["min"] ?: call.args["__pos0"]
-                val max = call.args["max"] ?: call.args["__pos1"]
-                if (min == null || max == null) {
-                    return NumberResult.Unsupported("rnd(min, max) 需要两个位置参数（LogicNumberFunction.FunctionRnd，509-543 行）")
-                }
-                val a = min.toDoubleOrNull() ?: return NumberResult.Unsupported("rnd 最小值不是数值: $min")
-                val b = max.toDoubleOrNull() ?: return NumberResult.Unsupported("rnd 最大值不是数值: $max")
-                return NumberResult.Ok((a + b) / 2.0) // 本机模拟器不实现随机种子，返回区间中点；真实随机由宿主后续接入
+
+            // --- 补充单位 / 宿主取值（LogicBooleanGameFunctions 各 AbstractNumberBoolean） ---
+            "maxshield" -> host.getMaxShield()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.maxShield 宿主未提供护盾上限（MaxShieldBoolean 51 行）")
+            "energyincludingqueued" -> host.getEnergyIncludingQueued()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.energyIncludingQueued 宿主未提供（EnergyIncludingQueuedBoolean 42 行）")
+            "height", "z" -> host.getHeight()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.height/self.z 宿主未提供单位 posZ（HeightValueBoolean 843-853 行）")
+            "queuesize" -> host.getQueueSize()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.queueSize 宿主未提供排队动作数（QueueSize 1781 行）")
+            "numberofattachedunits" -> host.getNumberOfAttachedUnits()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.numberOfAttachedUnits 宿主未提供挂载单位数（NumberOfAttachedUnitsBoolean 1980 行）")
+            "numberofconnections" -> host.getNumberOfConnections()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.numberOfConnections 宿主未提供连接数（NumberOfConnectionsBoolean 1291 行）")
+            "numberofqueuedwaypoints" -> host.getNumberOfQueuedWaypoints()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.numberOfQueuedWaypoints 宿主未提供排队路径点数（336 行）")
+            "builtamount" -> host.getBuiltAmount()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.builtAmount 宿主未提供建造进度（BuiltAmountBoolean 1147 行）")
+            "kills" -> host.getKills()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.kills 宿主未提供击杀数（KillsBoolean 1439 行）")
+            "transportingcount" -> host.getTransportingCount()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.transportingCount 宿主未提供搭载数（TransportingCountBoolean 505 行）")
+            "pricecredits" -> host.getPriceCredits()?.let { return NumberResult.Ok(it) }
+                ?: return NumberResult.Unsupported("self.priceCredits 宿主未提供造价（PriceCreditsBoolean 897 行）")
+            "resource" -> {
+                val resName = argOf(call, "type", 0)?.let { stripQuotes(it) }
+                    ?: return NumberResult.Unsupported("self.resource(type) 需要资源名参数（ResourceCountBoolean 1213-1219 行）")
+                host.getResourceAmount(resName)?.let { return NumberResult.Ok(it) }
+                return NumberResult.Unsupported("self.resource('$resName') 宿主未提供该资源存量（ResourceCountBoolean 1235-1240 行）")
             }
+            "thisactionindex", "index" -> host.getThisActionIndex()?.let { return NumberResult.Ok(it.toDouble()) }
+                ?: return NumberResult.Unsupported("thisActionIndex/index 宿主未提供动作重复序号（ThisActionRepeatedCount 2063-2068 行）")
+            "eventdata" -> return evalEventData(call, ctx)
+
+            // --- LogicNumberFunction 纯算术 / 几何函数（LogicNumberFunction.java 75-617 行） ---
+            "int" -> return evalPos(call, 0, ctx).let { r ->
+                if (r is NumberResult.Ok) NumberResult.Ok(r.value.toInt().toDouble()) else r
+            }
+            "sqrt", "squareroot" -> return evalPos(call, 0, ctx).let { r ->
+                if (r is NumberResult.Ok) NumberResult.Ok(kotlin.math.sqrt(kotlin.math.max(0.0, r.value))) else r
+            }
+            "cos" -> return evalPos(call, 0, ctx).let { r ->
+                if (r is NumberResult.Ok) NumberResult.Ok(kotlin.math.cos(r.value)) else r
+            }
+            "sin" -> return evalPos(call, 0, ctx).let { r ->
+                if (r is NumberResult.Ok) NumberResult.Ok(kotlin.math.sin(r.value)) else r
+            }
+            "max" -> return twoPositional(call, ctx) { a, b -> if (a > b) a else b }
+            "min" -> return twoPositional(call, ctx) { a, b -> if (a < b) a else b }
+            "rnd" -> return evalRnd(call, ctx)
+            "length" -> return evalLength(call, ctx)
+            "distance" -> return evalFourNumber(call, ctx) { x1, y1, x2, y2 ->
+                kotlin.math.hypot(x1 - x2, y1 - y2)
+            }
+            "direction" -> return evalFourNumber(call, ctx) { x1, y1, x2, y2 ->
+                Math.toDegrees(kotlin.math.atan2(y2 - y1, x2 - x1))
+            }
+            "distancesquared" -> return evalFourNumber(call, ctx) { x1, y1, x2, y2 ->
+                (x1 - x2) * (x1 - x2) + (y1 - y2) * (y1 - y2)
+            }
+            "distancebetween" -> return evalBetweenUnit(call, ctx, squared = false)
+            "distancebetweensquared" -> return evalBetweenUnit(call, ctx, squared = true)
+            "directionbetween" -> return evalBetweenDirection(call, ctx)
             else -> Unit
         }
-        // 源码存在但本机模拟器不具备单位 / 地图上下文的数值函数，显式 Unsupported 而非假结果
-        val unsupportedInHost = setOf(
-            "int", "sqrt", "cos", "sin", "distance", "direction",
-            "distancesquared", "distancebetween", "distancebetweensquared",
-            "directionbetween", "length", "speed", "maxspeed", "ammo",
-        )
-        if (call.name in unsupportedInHost) {
-            return NumberResult.Unsupported(
-                "self.${call.name} 未在本机模拟器实现（源码 LogicNumberFunction / LogicBooleanGameFunctions 存在，" +
-                    "但需要单位 / 地图上下文，当前无宿主取值）"
-            )
-        }
         return NumberResult.Unsupported(
-            "self.${call.rawName.removePrefix("self.")} 未实现：源码 LogicBooleanGameFunctions 中该函数不在本机模拟范围（或参数不支持）"
+            "self.${call.rawName.removePrefix("self.")} 未实现：源码 LogicBooleanGameFunctions/LogicNumberFunction 中该函数不在本机模拟范围（或参数不支持）"
         )
     }
 
-    private fun twoPositional(call: Call, op: (Double, Double) -> Double): NumberResult {
-        val a = call.args["a"] ?: call.args["__pos0"]
-        val b = call.args["b"] ?: call.args["__pos1"]
-        if (a == null || b == null) {
+    /** 取第 idx 个位置参数并递归求值为数值。 */
+    private fun evalPos(call: Call, idx: Int, ctx: LogicContext): NumberResult {
+        val raw = call.args["__pos$idx"] ?: return NumberResult.Unsupported("${call.name} 缺少第 ${idx + 1} 个位置参数")
+        return evalNumberExpr(raw, ctx)
+    }
+
+    private fun twoPositional(call: Call, ctx: LogicContext, op: (Double, Double) -> Double): NumberResult {
+        val aRaw = call.args["a"] ?: call.args["__pos0"]
+        val bRaw = call.args["b"] ?: call.args["__pos1"]
+        if (aRaw == null || bRaw == null) {
             return NumberResult.Unsupported("${call.name}(a, b) 需要两个位置参数")
         }
-        val av = a.toDoubleOrNull() ?: return NumberResult.Unsupported("${call.name} 第一参数不是数值: $a")
-        val bv = b.toDoubleOrNull() ?: return NumberResult.Unsupported("${call.name} 第二参数不是数值: $b")
-        return NumberResult.Ok(op(av, bv))
+        val av = evalNumberExpr(aRaw, ctx)
+        if (av is NumberResult.Unsupported) return av
+        val bv = evalNumberExpr(bRaw, ctx)
+        if (bv is NumberResult.Unsupported) return bv
+        return NumberResult.Ok(op((av as NumberResult.Ok).value, (bv as NumberResult.Ok).value))
+    }
+
+    private fun evalFourNumber(call: Call, ctx: LogicContext, op: (Double, Double, Double, Double) -> Double): NumberResult {
+        val x1 = evalPos(call, 0, ctx); if (x1 is NumberResult.Unsupported) return x1
+        val y1 = evalPos(call, 1, ctx); if (y1 is NumberResult.Unsupported) return y1
+        val x2 = evalPos(call, 2, ctx); if (x2 is NumberResult.Unsupported) return x2
+        val y2 = evalPos(call, 3, ctx); if (y2 is NumberResult.Unsupported) return y2
+        return NumberResult.Ok(op(
+            (x1 as NumberResult.Ok).value, (y1 as NumberResult.Ok).value,
+            (x2 as NumberResult.Ok).value, (y2 as NumberResult.Ok).value
+        ))
+    }
+
+    /** 单位引用解析：self → 自身坐标；其余引用交宿主（FunctionDistanceBetween 407-417 行）。 */
+    private fun resolveUnit(ref: String): Pair<Double, Double>? {
+        val r = ref.trim()
+        if (r.equals("self", ignoreCase = true)) return host.getX() to host.getY()
+        return host.resolveUnitPosition(r)
+    }
+
+    private fun evalBetweenUnit(call: Call, ctx: LogicContext, squared: Boolean): NumberResult {
+        val u1Raw = call.args["__pos0"] ?: return NumberResult.Unsupported("${call.name} 缺少第 1 个单位参数")
+        val u2Raw = call.args["__pos1"] ?: return NumberResult.Unsupported("${call.name} 缺少第 2 个单位参数")
+        val p1 = resolveUnit(stripQuotes(u1Raw)) ?: return NumberResult.Unsupported("${call.name} 无法解析单位引用「$u1Raw」（宿主无单位注册表）")
+        val p2 = resolveUnit(stripQuotes(u2Raw)) ?: return NumberResult.Unsupported("${call.name} 无法解析单位引用「$u2Raw」（宿主无单位注册表）")
+        val dx = p1.first - p2.first
+        val dy = p1.second - p2.second
+        return if (squared) NumberResult.Ok(dx * dx + dy * dy)
+        else NumberResult.Ok(kotlin.math.hypot(dx, dy))
+    }
+
+    private fun evalBetweenDirection(call: Call, ctx: LogicContext): NumberResult {
+        val u1Raw = call.args["__pos0"] ?: return NumberResult.Unsupported("${call.name} 缺少第 1 个单位参数")
+        val u2Raw = call.args["__pos1"] ?: return NumberResult.Unsupported("${call.name} 缺少第 2 个单位参数")
+        val p1 = resolveUnit(stripQuotes(u1Raw)) ?: return NumberResult.Unsupported("${call.name} 无法解析单位引用「$u1Raw」（宿主无单位注册表）")
+        val p2 = resolveUnit(stripQuotes(u2Raw)) ?: return NumberResult.Unsupported("${call.name} 无法解析单位引用「$u2Raw」（宿主无单位注册表）")
+        return NumberResult.Ok(Math.toDegrees(kotlin.math.atan2(p2.second - p1.second, p2.first - p1.first)))
+    }
+
+    /** 字符串长度（FunctionLength 600-616 行）：仅字符串字面量可取值；表达式字符串交由宿主后续接入。 */
+    private fun evalLength(call: Call, ctx: LogicContext): NumberResult {
+        val raw = call.args["__pos0"] ?: return NumberResult.Unsupported("length() 缺少字符串参数")
+        // parseCall 已在存储位置参数时剥离外层引号；此处直接按字符串内容长度求值。
+        return NumberResult.Ok(stripQuotes(raw).length.toDouble())
+    }
+
+    /**
+     * 确定性随机（FunctionRnd 534-541 行 → Utility.getRandomFloat 144-146 → getDeterministicRandomIntInRange 149-165 行）。
+     * 种子由 globalSeed + unitCounter + 当前 tick 派生；缺少配置级 S 计数器时以宿主 unitCounter 为准（见残留说明）。
+     */
+    private fun evalRnd(call: Call, ctx: LogicContext): NumberResult {
+        val aRaw = call.args["min"] ?: call.args["__pos0"]
+        val bRaw = call.args["max"] ?: call.args["__pos1"]
+        if (aRaw == null || bRaw == null) {
+            return NumberResult.Unsupported("rnd(min, max) 需要两个位置参数（FunctionRnd 511-515 行）")
+        }
+        val a = evalNumberExpr(aRaw, ctx); if (a is NumberResult.Unsupported) return a
+        val b = evalNumberExpr(bRaw, ctx); if (b is NumberResult.Unsupported) return b
+        val lo = ((a as NumberResult.Ok).value * 1000).toInt()
+        val hi = ((b as NumberResult.Ok).value * 1000).toInt()
+        if (lo >= hi) return NumberResult.Ok((a as NumberResult.Ok).value)
+        val i5 = hi - lo
+        val i4 = host.getUnitCounter()
+        val tick = ctx.tick
+        var h = (host.getGlobalSeed() + i4 * 133333333 * i5 + i4 * 13131313 +
+            i4 * (tick * 13131313) + tick * 1313131313 + tick % 10) % i5
+        if (h < 0) h = -h
+        return NumberResult.Ok((h + lo) / 1000.0)
+    }
+
+    /** 内存读取（number/string/boolean + 可选 index 下标 + default）。 */
+    private fun evalReadUnitMemory(call: Call, ctx: LogicContext): NumberResult {
+        val nameRaw = call.args["name"] ?: call.args["__pos0"]
+        if (nameRaw == null) return NumberResult.Unsupported("memory() 缺少记忆名称参数")
+        val name = stripQuotes(nameRaw)
+        val indexArg = call.args["index"]?.let { evalNumberExpr(it, ctx) }
+        val index = (indexArg as? NumberResult.Ok)?.value?.toInt()
+        val type = call.args["type"]?.lowercase()
+        host.getMemoryNumber(name, index)?.let { return NumberResult.Ok(it) }
+        host.getMemoryString(name, index)?.let {
+            if (type == "string") return NumberResult.Unsupported("memory($name) 在数值上下文读取字符串: $it")
+            return NumberResult.Unsupported("memory($name) 为字符串类型，不能作为数值: $it")
+        }
+        val def = call.args["default"]?.toDoubleOrNull()
+        return NumberResult.Ok(def ?: 0.0)
+    }
+
+    /**
+     * 事件内存读取（ReadEventMemoryLogicBoolean 1066-1082 行）：从当前事件参数表取值；
+     * 缺省走 `default` 参数（数值字面量），仍缺省按 0.0；值非数值时返回 Unsupported（不假 0）。
+     */
+    private fun evalEventData(call: Call, ctx: LogicContext): NumberResult {
+        val nameRaw = call.args["name"] ?: call.args["__pos0"]
+        if (nameRaw == null) return NumberResult.Unsupported("eventData(name) 缺少事件参数名")
+        val name = stripQuotes(nameRaw)
+        val raw = ctx.eventArgs[name]
+        if (raw == null) return NumberResult.Ok(call.args["default"]?.toDoubleOrNull() ?: 0.0)
+        raw.toDoubleOrNull()?.let { return NumberResult.Ok(it) }
+        return NumberResult.Unsupported("eventData('$name') 事件值「$raw」不是数值（ReadEventMemoryLogicBoolean 1066-1082 行）")
     }
 }
 
@@ -881,19 +1179,51 @@ object TriggerParser {
         "name", "icon",
     )
 
-    /** 源码确认的动作键（logic/actions/ 目录 + 真实 ini 出现项），其余动作键仍生成 ActionSpec 并在执行时标 Unsupported。 */
+    /**
+     * 源码确认的动作键（归一化：小写、去下划线）。
+     * 来源：`logic/actions/` 各 LogicAction 类 + CustomUnitConfigParser 内联动作（convertTo/addEnergy/...）。
+     * 其余动作键仍生成 ActionSpec 并在执行时标 Unsupported；本名单只用于归类/目录，不改变执行路径。
+     */
     internal val KNOWN_ACTION_KEYS = setOf(
-        "setunitmemory", "alsotriggeraction", "alsotriggeractionrepeat", "addactioncooldowntime",
-        "addactioncooldownfor", "addactioncooldownapplytoactions", "setunitstats", "deleteself",
-        "removeself", "switchtoteam", "switchtoneutralteam", "switchtoagressiveteam", "teleportto",
-        "teleporttoactiontarget", "setbodyrotation", "setheight", "clearallactioncooldowns",
-        "addallactioncooldowntime", "addallactioncooldownsfor", "refundallqueueditems",
-        "removeallqueueditemswithoutrefund", "setbuilt", "spawnunit", "produceunits", "spawnunits",
-        "addwaypoint", "fireturretxatground", "setanimation", "playsound", "addglobalresource",
-        "setglobalresource", "converto", "setunittarget", "showmessagetoplayer",
-        "showmessagetoallplayers", "showquickwarlogtoplayer", "debugmessage",
-        "addresources", "addenergy", "setenergy", "addshield", "setshield", "sendmessageto",
-        "sendmessagewithdata", "sendmessagewithtags",
+        // UnitStatsAction（UnitStatsAction.java）
+        "resetunitstats", "setunitstats", "deleteself", "switchtoneutralteam", "switchtoagressiveteam",
+        "switchtoteam", "setbodyrotation", "setheight", "teleportto", "teleporttoactiontarget",
+        "clearallactioncooldowns", "addallactioncooldowntime", "addallactioncooldownsfor",
+        "addactioncooldowntime", "addactioncooldownfor", "addactioncooldownapplytoactions",
+        "setbuilt", "offsetselfabsolute", "removeallqueueditemswithoutrefund", "refundallqueueditems",
+        // MemoryAction（MemoryAction.java）
+        "setunitmemory", "swapcustomtarget1and2", "setcustomtarget1", "setcustomtarget2", "shrinkarrays",
+        // MessageAction（MessageAction.java）
+        "showmessagetoplayer", "showmessagetoallplayers", "showmessagetoallenemyplayers",
+        "showquickwarlogtoplayer", "showquickwarlogtoallplayers", "debugmessage",
+        // TagAction（TagAction.java）
+        "resettodefaulttags", "temporarilyaddtags", "temporarilyremovetags", "addglobalteamtags",
+        "removeglobalteamtags",
+        // TransportAction（TransportAction.java）
+        "addunitsintotransport", "deletenumunitsfromtransport", "startunloadingtransport",
+        "forceunloadtransportnow", "transporttargetnow",
+        // WaypointAction（WaypointAction.java）
+        "addwaypoint", "clearallwaypoints", "clearactivewaypoint",
+        // AnimationAction（AnimationAction.java）
+        "finishplayinglastanimation", "stoplastanimation", "playanimation", "playanimationifnotplaying",
+        // SpawnUnitAction / AttachmentAction
+        "produceunits", "spawnunits", "disconnectfromparent",
+        // ResourceAction（ResourceAction.java）
+        "resourceamount", "resourceamountsetvalue", "resourceamountaddotherresource",
+        "resourceamountmultiplyby", "addresourceswithlogic", "setresourceswithlogic",
+        // ConvertResourceAction（ConvertResourceAction.java）
+        "convertresourcefrom", "convertresourceto", "convertresourceminamount", "convertresourcemaxamount",
+        "convertresourcemultiplyamountby",
+        // TakeResourcesAction / SendMessageAction
+        "takeresources", "sendmessageto", "sendmessagewithdata", "sendmessagewithtags",
+        // CustomUnitConfigParser 内联动作（2586-2900 行）
+        "convertto", "whenbuildingtemporarilyconverto", "addenergy", "addresources",
+        "addressourcescaledbyaihandicaps", "fireturretxatground", "alsotriggerorqueueactionwithtarget",
+        "alsotriggerorqueueactionconditional", "alsotriggeraction", "alsoqueueaction", "spawneffects",
+        "spawneffectsatactiontarget", "spawneffectsonqueue", "playsoundatunit", "playsoundglobally",
+        "playsoundtoplayer", "playsoundtoplayeronqueue", "resetcustomtimer",
+        // 兼容旧版/模拟器别名（源码无此键；Simulator 已映射，保留归类）：
+        "removeself", "playsound",
     )
 
     /**
@@ -924,6 +1254,11 @@ object TriggerParser {
             // autoTriggerDelay：源码无对应键，保留扩展，默认 0。
             val delayTicks = props["autotriggerdelay"]?.toIntOrNull() ?: 0
 
+            // autoTriggerOnEventRecursionLimit（2962 行）：可配置 0..50；未配置由源码按事件类型默认（1 / newMessage 4）。
+            val eventRecursionLimit = props["autotriggeroneventrecursionlimit"]?.toIntOrNull()?.let {
+                it.coerceIn(0, 50)
+            }
+
             val actions = ArrayList<ActionSpec>()
             for ((key, value) in props) {
                 if (key in CONTROL_KEYS) continue
@@ -940,6 +1275,7 @@ object TriggerParser {
                     actions = actions,
                     requireConditional = requireConditional?.trim(),
                     alsoTriggerActionRepeat = props["alsotriggeractionrepeat"]?.trim(),
+                    eventRecursionLimit = eventRecursionLimit,
                 )
             )
         }
@@ -1001,13 +1337,11 @@ object LogicCatalog {
         "lastconverted" to ArgSpec(listOf("laterThanSeconds", "withinSeconds"), "LogicBooleanGameFunctions 1819"),
         "customtimer" to ArgSpec(listOf("laterThanSeconds", "withinSeconds"), "LogicBooleanGameFunctions 1832"),
         "hastakendamage" to ArgSpec(listOf("laterThanSeconds", "withinSeconds"), "LogicBooleanGameFunctions 1845"),
-        "isalive" to ArgSpec(emptyList(), "便利别名（ref 源码未注册 self.isAlive；读取宿主 isAlive）"),
-        "isdead" to ArgSpec(emptyList(), "便利别名（ref 源码未注册 self.isDead；读取宿主 !isAlive）"),
         "completed" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 64: self.completed"),
         "ismoving" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 26: self.isMoving"),
         "isattacking" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 81: self.isAttacking"),
         "overwater" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 33: self.overwater / self.isOverwater"),
-        "overliquid" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 34: self.isOverLiquid（本机 overliquid 为便利别名，共用 isOverWater 取值）"),
+        "isoverliquid" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 34: self.isOverLiquid"),
         "hp" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo", "full", "empty"), "LogicBooleanGameFunctions 915; AbstractNumberBoolean 611-695"),
         "maxhp" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo", "full", "empty"), "LogicBooleanGameFunctions 933"),
         "energy" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo", "full", "empty"), "LogicBooleanGameFunctions 861"),
@@ -1017,6 +1351,14 @@ object LogicCatalog {
         "y" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo"), "LogicBooleanGameFunctions 1093"),
         "dir" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo"), "LogicBooleanGameFunctions 1111"),
         "teamid" to ArgSpec(listOf("greaterThan", "lessThan", "equalTo"), "LogicBooleanGameFunctions 1057"),
+        "flying" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 25; HeightBoolean 229 posZ>5.0"),
+        "underwater" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 23; HeightBoolean 223 posZ<-2.0"),
+        "ground" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 24; HeightBoolean 226 -2.0<posZ<5.0"),
+        "tags" to ArgSpec(listOf("includes"), "LogicBooleanGameFunctions 38; TagsBoolean 682"),
+        "hastags" to ArgSpec(listOf("includes"), "TagsBoolean 682 别名"),
+        "globalteamtags" to ArgSpec(listOf("includes"), "LogicBooleanGameFunctions 39; TeamTagBoolean 710"),
+        "hasflag" to ArgSpec(listOf("id"), "LogicBooleanGameFunctions 40; HasFlagBoolean 606 id 0-31"),
+        "isoveropenland" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 37; OverPassableTile LAND"),
     )
 
     /**
@@ -1038,10 +1380,42 @@ object LogicCatalog {
         "lastconverted" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1819（秒）"),
         "customtimer" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1832（秒）"),
         "hastakendamage" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1845"),
-        "memory" to ArgSpec(listOf("name", "default"), "VariableScope.ReadUnitMemoryLogicBoolean 1086"),
+        "memory" to ArgSpec(listOf("name", "type", "index", "default"), "VariableScope.ReadUnitMemoryLogicBoolean 1086-1136"),
         "max" to ArgSpec(listOf("a", "b"), "LogicNumberFunction.FunctionMax 546"),
         "min" to ArgSpec(listOf("a", "b"), "LogicNumberFunction.FunctionMin 572"),
         "rnd" to ArgSpec(listOf("min", "max"), "LogicNumberFunction.FunctionRnd 509"),
+        "int" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionInt 75"),
+        "sqrt" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionSquareRoot 125"),
+        "cos" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionCos 175"),
+        "sin" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionSin 225"),
+        "length" to ArgSpec(listOf("string"), "LogicNumberFunction.FunctionLength 597"),
+        "distance" to ArgSpec(listOf("x1", "y1", "x2", "y2"), "LogicNumberFunction.FunctionDistance 337"),
+        "direction" to ArgSpec(listOf("x1", "y1", "x2", "y2"), "LogicNumberFunction.FunctionDirection 363"),
+        "distancesquared" to ArgSpec(listOf("x1", "y1", "x2", "y2"), "LogicNumberFunction.FunctionDistanceSquared 275"),
+        "distancebetween" to ArgSpec(listOf("unit1", "unit2"), "LogicNumberFunction.FunctionDistanceBetween 391"),
+        "directionbetween" to ArgSpec(listOf("unit1", "unit2"), "LogicNumberFunction.FunctionDirectionBetween 422"),
+        "distancebetweensquared" to ArgSpec(listOf("unit1", "unit2"), "LogicNumberFunction.FunctionDistanceBetweenSquared 306"),
+        "ammo" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 66/1183"),
+        "ammoincludingqueued" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 68/1763"),
+        "maxmovespeed" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 62/1129"),
+        "speed" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 29/237"),
+        "maxshield" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 51; MaxShieldBoolean"),
+        "energyincludingqueued" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 42; EnergyIncludingQueuedBoolean"),
+        "height" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 24/843; HeightValueBoolean posZ"),
+        "queuesize" to ArgSpec(listOf("withActionTag"), "LogicBooleanGameFunctions 1781; QueueSize"),
+        "numberofattachedunits" to ArgSpec(listOf("withTag", "slot"), "LogicBooleanGameFunctions 1980"),
+        "numberofconnections" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1291"),
+        "numberofqueuedwaypoints" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 336"),
+        "builtamount" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1147"),
+        "kills" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 1439"),
+        "transportingcount" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 505"),
+        "pricecredits" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 897"),
+        "resource" to ArgSpec(listOf("type"), "LogicBooleanGameFunctions 1201; ResourceCountBoolean"),
+        "thisactionindex" to ArgSpec(emptyList(), "ThisActionRepeatedCount 2063; actionRepeatCount"),
+        "index" to ArgSpec(emptyList(), "thisActionIndex 别名"),
+        "eventdata" to ArgSpec(listOf("name", "default"), "ReadEventMemoryLogicBoolean 1066-1082"),
+        "id" to ArgSpec(emptyList(), "LogicBooleanGameFunctions 995; UnitIdBoolean"),
+        "squareroot" to ArgSpec(listOf("value"), "LogicNumberFunction.FunctionSquareRoot 125（源码注册名）"),
     )
 
     /** 源码确认的动作键（归一化小写）。未列入的动作键执行时走 hostAction / Unsupported。 */

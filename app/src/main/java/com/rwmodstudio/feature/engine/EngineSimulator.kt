@@ -202,6 +202,13 @@ object EngineMapAssets {
         cache[key] = bmp
         return bmp
     }
+
+    // ---------- 内置纯地形（新增，与原版/项目 TMX 地图并存） ----------
+    /** 可切换的四种内置地形（顺序即界面展示顺序）。 */
+    fun listBuiltInMaps(): List<BuiltInTerrain> = BuiltInTerrain.entries.toList()
+
+    /** 按地形构造内置地图；label 使用 [BuiltInTerrain.label] 中文名。 */
+    fun buildMap(terrain: BuiltInTerrain): EngineMap = BuiltInMaps.create(terrain)
 }
 
 // ===========================================================================
@@ -278,7 +285,14 @@ data class SimImageRefs(
     val imageOffsetY: Float,
     val imageOffsetH: Float,
     val shadowOffsetX: Float,
-    val shadowOffsetY: Float
+    val shadowOffsetY: Float,
+    // —— 帧条 / 阴影独立帧（供渲染层切帧；源码 OrderableUnit.drawShadow 4496-4505） ——
+    val shadowHasFrames: Boolean = false,
+    val shadowIsAutoAnimated: Boolean = false,
+    val totalFrames: Int = 1,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0
 )
 
 data class SimTurretRender(
@@ -310,7 +324,10 @@ data class SimTurretRender(
     val limitingAngle: Float? = null,
     val canAttackMaxAngle: Float = 5f,
     val limitingRange: Float = 99999f,
-    val limitingMinRange: Float = -1f
+    val limitingMinRange: Float = -1f,
+    /** idleSpin 累计漂移角（deg；CustomUnit.java:4197-4203），随 tick 累加。 */
+    val idleSpinAngle: Float = 0f,
+    val teamColorsOnTurret: Boolean = false
 )
 
 data class SimUnitRender(
@@ -341,7 +358,15 @@ data class SimUnitRender(
     val imageRefs: SimImageRefs? = null,
     val drawLayer: String = "ground",
     val drawOrder: Int = 2,
-    val isDead: Boolean = false
+    val isDead: Boolean = false,
+    val runtimeTags: List<String> = emptyList(),
+    val attachments: List<SimAttachmentRender> = emptyList(),
+    val unresolved: Boolean = false,
+    val teamColoringMode: String = "pureGreen",
+    val teamColorsOnTurret: Boolean = false,
+    val teamColorsUseHue: Boolean = false,
+    /** 当前动画 scale 关键帧插值（scaleStart→scaleEnd，AnimationConfig.java:131-132）。 */
+    val animScale: Float = 1f
 )
 
 data class SimProjectileRender(
@@ -364,7 +389,25 @@ data class SimProjectileRender(
     val color: Int? = null,
     val teamColorRatio: Float = 0f,
     val tags: List<String> = emptyList(),
-    val instant: Boolean = false
+    val instant: Boolean = false,
+    // —— 光束 / 拖尾 / 光效（CPT:90-171, Projectile.java:1693-1733,1831-1833） ——
+    val drawOffsetX: Float = 0f,
+    val drawOffsetY: Float = 0f,
+    val beamImage: String? = null,
+    val beamImageStart: String? = null,
+    val beamImageEnd: String? = null,
+    val beamImageOffsetRate: Float = 0f,
+    val beamImageStartRotated: Boolean = false,
+    val beamImageEndRotated: Boolean = false,
+    val trailEffect: String? = null,
+    val trailEffectRate: Float = 3f,
+    val lightColor: Int? = null,
+    val lightSize: Float = 0f,
+    val glowScale: Float = 0f,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0,
+    val textureType: Int = 0
 )
 
 /** 统一特效渲染：kind = flame / light / dust。 */
@@ -378,7 +421,60 @@ data class SimEffectRender(
     val totalTicks: Int,
     val ref: String?,
     val color: Int?,
-    val size: Float
+    val size: Float,
+    // —— 特效模板字段（EffectTemplate.java:32-103） ——
+    val image: String? = null,
+    val frameIndex: Int = 0,
+    val frameIndexRandom: Int = 0,
+    val totalFrames: Int = 1,
+    val frameWidth: Int = -1,
+    val frameHeight: Int = -1,
+    val frameColumns: Int = 0,
+    val scale: Float = 1f,
+    val scaleFrom: Float = 1f,
+    val scaleTo: Float = 1f,
+    val alpha: Float = 1f,
+    val randomSeed: Int = 0,
+    val drawLayer: String = "ground",
+    val xOffsetRelative: Float = 0f,
+    val yOffsetRelative: Float = 0f,
+    val hOffset: Float = 0f,
+    val xOffsetAbsolute: Float = 0f,
+    val yOffsetAbsolute: Float = 0f,
+    val animateFrameStart: Int = 0,
+    val animateFrameEnd: Int = 0,
+    val animateFrameSpeed: Float = 0.5f,
+    val animateFramePingPong: Boolean = false,
+    val animateFrameLooping: Boolean = false,
+    val fadeInTime: Float = 0f,
+    val fadeOut: Boolean = true,
+    val attachedToUnit: Boolean = true,
+    val shadow: Boolean = false,
+    val spawnChance: Float = 1f
+)
+
+/** 挂件渲染条目（AttachmentAction.java:23-40；AttachmentSlotDefinition.java:10-66）。 */
+data class SimAttachmentRender(
+    val type: String,
+    val refId: String?,
+    val label: String,
+    val alive: Boolean,
+    val worldX: Float = 0f,
+    val worldY: Float = 0f,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val anchorName: String? = null,
+    val idleDir: Float = 0f,
+    val rotateWithParent: Boolean = true,
+    val imageRef: String? = null,
+    val inheritImage: Boolean = true
+)
+
+/** 生产队列条目渲染（queueItemAdded/Finished/Cancelled 事件对应实体）。 */
+data class SimQueueRender(
+    val typeName: String,
+    val remainingTicks: Int,
+    val totalTicks: Int
 )
 
 /** 兼容旧快照：炮口火焰（= effects 中 kind=flame 的条目）。 */
@@ -403,7 +499,12 @@ data class SimWreckRender(
     // —— 新增 ——
     val imageRef: String? = null,
     val drawLayer: String = "wreaks",
-    val drawOrder: Int = 0
+    val drawOrder: Int = 0,
+    val lifeTicks: Int = 1800,
+    val remainingTicks: Int = 1800,
+    val alpha: Float = 1f,
+    val shadowImage: String? = null,
+    val shadowFrame: Int = 0
 )
 
 data class SimTriggerInfo(
@@ -435,7 +536,11 @@ data class SimSnapshot(
     val dusts: List<SimEffectRender> = emptyList(),
     val effects: List<SimEffectRender> = emptyList(),
     val resources: Map<String, String> = emptyMap(),
-    val primaryTeam: Int = 0
+    val primaryTeam: Int = 0,
+    val spawnedUnits: List<SimUnitRender> = emptyList(),
+    val queueItems: List<SimQueueRender> = emptyList(),
+    val transport: List<String> = emptyList(),
+    val convertedType: String? = null
 )
 
 // ===========================================================================
@@ -454,6 +559,9 @@ class EngineSimulator(
         const val TICKS_PER_SECOND = 60
         const val ARRIVE_RADIUS = 4f
         private const val MAX_LOGS = 260
+        private const val WRECK_LIFE_TICKS = 1800
+        private const val MAX_WRECKS = 70
+        private const val DEFAULT_QUEUE_TICKS = 1
         private const val MAX_FLAME_TICKS = 8
         private const val MAX_LIGHT_TICKS = 40
         private const val MAX_DUST_TICKS = 12
@@ -502,6 +610,7 @@ class EngineSimulator(
     private val turretStates: MutableList<TurretState> = MutableList(weaponParams.turrets.size) { TurretState(angleDeg = 0f) }
     private val turretShotCounts = IntArray(weaponParams.turrets.size)
     private val recoilTicks = FloatArray(weaponParams.turrets.size) { -1f }
+    private val turretIdleSpin = FloatArray(weaponParams.turrets.size)
 
     private val primaryMove = MovementState(x = 0f, y = 0f, headingDeg = 0f)
     private var primaryTeam = TEAM_PLAYER
@@ -535,6 +644,12 @@ class EngineSimulator(
     private var primaryAnimTime = 0f
     private var primaryPingPongDir = 1f
     private var cachedDisplayFrame = 0
+    /** created 动画已播放 tick 数（出生动画只播一遍，CustomUnit.java:1968-1971）。 */
+    private var primaryCreatedAnimTicks = 0
+    /** 当前动画 scale 关键帧插值结果（写入快照 animScale）。 */
+    private var primaryAnimScale = 1f
+    /** 投射物拖尾生成计数器：投射物 id -> 距下次生成拖尾效果剩余 tick。 */
+    private val trailCounters = mutableMapOf<Int, Float>()
 
     private var tick = 0L
     private var nextProjectileId = 1
@@ -546,6 +661,36 @@ class EngineSimulator(
     private val resources = linkedMapOf<String, String>()
     private val cooldownFrames = linkedMapOf<String, Int>()
     private var dustCounter = 0
+
+    // 次级单位 / 挂件 / 运输槽 / 生产队列 / 运行时标签（动作链路实体；不改变主场景“一单位 + 一靶标”）
+    private val spawnedUnits = mutableListOf<SimSpawnedUnit>()
+    private val attachments = mutableListOf<SimAttachment>()
+    private val transportSlots = mutableListOf<String>()
+    private val queueItems = mutableListOf<SimQueueItem>()
+    private val runtimeTags = mutableListOf<String>()
+    private var convertedType: String? = null
+    private var nextSpawnId = 1
+
+    /** 单位类型解析钩子（UI/总控接线）：按单位类型名返回 spec；未注入时次级单位以当前 spec 占位。 */
+    var unitSpecResolver: ((String) -> EngineUnitSpec?)? = null
+
+    private class SimSpawnedUnit(
+        val id: Int, val typeName: String, var team: Int,
+        var x: Float, var y: Float, var headingDeg: Float,
+        var hp: Float, val maxHp: Float, var alive: Boolean, val tags: List<String>,
+        val unresolved: Boolean = false
+    )
+    private class SimAttachment(
+        val type: String, val refId: String?, var alive: Boolean,
+        val offsetX: Float = 0f, val offsetY: Float = 0f,
+        val anchorName: String? = null, val idleDir: Float = 0f,
+        val rotateWithParent: Boolean = true, val imageRef: String? = null
+    )
+    private class SimQueueItem(
+        val typeName: String, val totalTicks: Int, var remainingTicks: Int,
+        val teamMode: String?, val offsetX: Float, val offsetY: Float, val offsetZ: Float,
+        val angle: Float? = null
+    )
 
     // 巡逻 / 移动
     private var autoPatrol = true
@@ -575,7 +720,7 @@ class EngineSimulator(
 
     private class SimEffect(
         val id: Int,
-        val kind: String, // flame / light / dust
+        val kind: String, // flame / light / dust / trail
         val x: Float,
         val y: Float,
         val rotationDeg: Float,
@@ -583,7 +728,15 @@ class EngineSimulator(
         val totalTicks: Int,
         val ref: String?,
         val color: Int?,
-        val size: Float
+        val size: Float,
+        val image: String? = null,
+        val frameIndex: Int = 0,
+        val scaleFrom: Float = 1f,
+        val scaleTo: Float = 1f,
+        val alpha: Float = 1f,
+        val seed: Int = 0,
+        val drawLayer: String = "ground",
+        val cfg: EngineEffectCfg? = null
     )
 
     private class SimWreck(
@@ -690,13 +843,35 @@ class EngineSimulator(
                 hullDamageMultiplier = p.hullDamageMultiplier,
                 armourIgnore = p.armourIgnore,
                 tags = p.tags,
+                excludesAir = p.excludesAir,
+                canHitSubmerged = p.canHitSubmerged,
+                matchesTargetAltitude = p.matchesTargetAltitude,
+                damageEnemiesOnly = p.damageEnemiesOnly,
+                trackHitUnits = p.trackHitUnits,
+                collidesWithTerrain = p.collidesWithTerrain,
+                killParentOnHit = p.killParentOnHit,
+                minHeight = p.minHeight,
+                maxHeight = p.maxHeight,
+                damageType = p.damageType,
                 shadowImage = p.shadowImage,
                 shadowFrame = p.shadowFrame,
                 color = p.color,
                 teamColorRatio = p.teamColorRatio,
                 lightSize = p.lightSize,
                 lightColor = p.lightColor,
-                trailEffect = p.trailEffect
+                trailEffect = p.trailEffect,
+                beamImage = p.beamImage,
+                beamImageStart = p.beamImageStart,
+                beamImageEnd = p.beamImageEnd,
+                beamImageStartRotated = p.beamImageStartRotated,
+                beamImageEndRotated = p.beamImageEndRotated,
+                beamImageOffsetRate = p.beamImageOffsetRate,
+                trailEffectRate = p.trailEffectRate,
+                glowScale = p.glowScale,
+                textureType = p.textureType,
+                frameWidth = p.frameWidth,
+                frameHeight = p.frameHeight,
+                frameColumns = p.frameColumns
             )
         }
         val turrets = spec.turrets.map { t ->
@@ -721,7 +896,11 @@ class EngineSimulator(
                 shootDelayTicks = if (t.shootDelayOverride > 0f) t.shootDelayOverride else -1f,
                 canAttackMaxAngle = t.canAttackMaxAngle,
                 limitingRange = t.limitingRange,
-                limitingMinRange = t.limitingMinRange
+                limitingMinRange = t.limitingMinRange,
+                interceptTags = t.interceptTags,
+                interceptUnderDistance = t.interceptUnderDistance,
+                interceptOverHeight = t.interceptOverHeight,
+                interceptTargetingGroundUnderDistance = t.interceptTargetingGroundUnderDistance
             )
         }
         val hasWeapon = turrets.any { it.canShoot && spec.projectiles.isNotEmpty() && projMap.containsKey(it.projectileIndex) }
@@ -765,6 +944,12 @@ class EngineSimulator(
         cooldownFrames.clear()
         unsupportedOnce.clear()
         dustCounter = 0
+        spawnedUnits.clear()
+        attachments.clear()
+        transportSlots.clear()
+        queueItems.clear()
+        runtimeTags.clear()
+        convertedType = null
         primaryMemory.clear()
         dummyMemory.clear()
         primaryRunner.logs.clear()
@@ -788,6 +973,12 @@ class EngineSimulator(
         primaryAction = "idle"
         primaryAnimTime = 0f
         primaryPingPongDir = 1f
+        primaryCreatedAnimTicks = 0
+        primaryAnimScale = 1f
+        // 初始动作按出生动画状态机确定（created 存在时先播 created）
+        computeAnimationFrame(true, false, false)
+        primaryAnimTime = 0f
+        trailCounters.clear()
         cachedDisplayFrame = spec.graphics.defaultFrame.coerceIn(0, (spec.graphics.totalFrames - 1).coerceAtLeast(0))
         dummyState.hp = spec.maxHp
         dummyState.dead = false
@@ -947,10 +1138,13 @@ class EngineSimulator(
         stepMovement()
         val moving = primaryAlive && currentPath.isNotEmpty() && primaryMove.isMoving
         val attacking = currentTarget() != null
+        primaryCreatedAnimTicks++
         cachedDisplayFrame = computeAnimationFrame(primaryAlive, moving, attacking)
         stepWeapons()
         stepProjectiles()
         stepEffects()
+        stepQueue()
+        stepWrecks()
         return snapshot()
     }
 
@@ -994,6 +1188,12 @@ class EngineSimulator(
         }
         if (manualGoal != null) {
             log("到达目标 (${"%.0f".format(primaryMove.x)}, ${"%.0f".format(primaryMove.y)})，用时 ${"%.2f".format(tick / 60.0)}s")
+            dispatchEvent(
+                primaryRunner,
+                LogicEvent(eventName = "touchtargetsuccess", unitId = "unit_0", unitName = spec.title,
+                    args = mapOf("x" to primaryMove.x.toString(), "y" to primaryMove.y.toString())),
+                tick.toInt()
+            )
             manualGoal = null
             currentPath = emptyList()
             pathIndex = 0
@@ -1062,6 +1262,10 @@ class EngineSimulator(
             val targetY = if (target != null && t.canShoot) target.y else null
             stepTurret(st, t, primaryMove.x, primaryMove.y, primaryMove.headingDeg, targetX, targetY, 1f)
             advanceRecoil(i)
+            val idleSpin = spec.turrets.getOrNull(i)?.idleSpin ?: 0f
+            if (target == null && idleSpin != 0f) {
+                turretIdleSpin[i] = normalizeAngle(turretIdleSpin[i] + idleSpin / 60f)
+            }
 
             if (target == null || !weaponSystem.canFire(st, t)) continue
             if (!weaponParams.projectiles.containsKey(t.projectileIndex)) continue
@@ -1095,6 +1299,7 @@ class EngineSimulator(
                 ProjectileStepper.stepProjectile(p, 1f, candidates)
             } catch (t: Throwable) {
                 if (unsupportedOnce.add("proj-ex:${t.javaClass.simpleName}")) log("投射物异常：${t.javaClass.simpleName}: ${t.message}")
+                trailCounters.remove(p.id)
                 it.remove()
                 continue
             }
@@ -1110,7 +1315,11 @@ class EngineSimulator(
                 }
                 log("命中：${hit.id} 受到 ${"%.0f".format(res.directDamage)} 伤害（HP ${"%.0f".format(if (hit.id == "unit_1") dummyState.hp else primaryState.hp)}）")
             }
-            if (p.dead) it.remove()
+            spawnTrailIfNeeded(p)
+            if (p.dead) {
+                trailCounters.remove(p.id)
+                it.remove()
+            }
         }
         drainPrimaryLogs()
         drainDummyLogs()
@@ -1123,7 +1332,7 @@ class EngineSimulator(
         val p = projectile?.params
         val applied = state.applyDamage(
             amount = dmg,
-            damageType = null,
+            damageType = p?.damageType,
             armourIgnore = p?.armourIgnore ?: 0f,
             buildingMult = p?.damageToBuildings ?: 1f,
             airMult = p?.damageToAir ?: 1f,
@@ -1193,7 +1402,126 @@ class EngineSimulator(
             e.ageTicks++
             if (e.ageTicks >= e.totalTicks) it.remove()
         }
-        for (w in wrecks) w.ageTicks++
+    }
+
+    /** 生产队列推进：条目到期后生成次级单位并投递 queueItemFinished（UnitSpawner / 工厂队列链路）。 */
+    private fun stepQueue() {
+        if (queueItems.isEmpty()) return
+        val due = mutableListOf<SimQueueItem>()
+        val it = queueItems.iterator()
+        while (it.hasNext()) {
+            val q = it.next()
+            q.remainingTicks--
+            if (q.remainingTicks <= 0) {
+                it.remove()
+                due.add(q)
+            }
+        }
+        for (q in due) {
+            spawnFromQueue(q)
+            dispatchEvent(
+                primaryRunner,
+                LogicEvent(eventName = "queuedunitfinished", unitId = "unit_0", unitName = spec.title, tags = listOf(q.typeName)),
+                tick.toInt()
+            )
+        }
+    }
+
+    /** 残骸寿命与回收：超 30s 清理；残骸超 70 具时先回收最老的（GameLogic 残骸回收口径，摘要 §2.7）。 */
+    private fun stepWrecks() {
+        val it = wrecks.iterator()
+        while (it.hasNext()) {
+            val w = it.next()
+            w.ageTicks++
+            if (w.ageTicks >= WRECK_LIFE_TICKS) it.remove()
+        }
+        if (wrecks.size > MAX_WRECKS) {
+            val old = wrecks.sortedBy { it.ageTicks }.take(wrecks.size - MAX_WRECKS)
+            wrecks.removeAll(old)
+        }
+    }
+
+    private fun spawnFromQueue(q: SimQueueItem) {
+        val team = when (q.teamMode) { "neutral" -> -1; "aggressive" -> TEAM_ENEMY; else -> primaryTeam }
+        val c = cos(Math.toRadians((primaryMove.headingDeg + (q.angle ?: 0f)).toDouble())).toFloat()
+        val s = sin(Math.toRadians((primaryMove.headingDeg + (q.angle ?: 0f)).toDouble())).toFloat()
+        val x = primaryMove.x + c * q.offsetY - s * q.offsetX
+        val y = primaryMove.y + s * q.offsetY + c * q.offsetX
+        val resolved = unitSpecResolver?.invoke(q.typeName)
+        val unresolved = resolved == null
+        val placeholderHp = resolved?.maxHp ?: 100f
+        val unit = SimSpawnedUnit(
+            nextSpawnId++, q.typeName, team, x, y, primaryMove.headingDeg + (q.angle ?: 0f),
+            placeholderHp, placeholderHp, alive = true,
+            tags = (resolved?.tags ?: spec.tags) + q.typeName, unresolved = unresolved
+        )
+        spawnedUnits.add(unit)
+        // 次级单位不共享主单位的触发脚本，不向 primaryRunner 投递 created（否则 created→spawnUnit 会递归入队）。
+        if (unresolved) {
+            log("次级单位类型「${q.typeName}」未解析到 spec（无 resolver 或类型缺失），按占位实体标记 unresolved；不冒充当前单位")
+        } else {
+            log("生成次级单位：${q.typeName}（队 $team）")
+        }
+    }
+
+    /** 解析特效名：优先 `[effect_*]` 自定义模板，其次内置特效（CustomUnitConfig.java:1214-1240）。 */
+    private fun resolveEffectCfg(ref: String?): EngineEffectCfg? {
+        val name = ref?.trim() ?: return null
+        if (name.isEmpty() || name.equals("none", true)) return null
+        spec.customEffects[name.lowercase(Locale.ROOT)]?.let { return it }
+        val builtin = when (name.lowercase(Locale.ROOT)) {
+            "small", "medium", "large", "smoke", "shockwave", "largeexplosion",
+            "smallexplosion", "resourcepoolsmoke", "none" -> name
+            else -> null
+        }
+        return builtin?.let { EngineEffectCfg(name = name, builtin = it) }
+    }
+
+    /** 入队生成条目（触发 queueItemAdded；到期由 stepQueue 生成实体并触发 queueItemFinished）。 */
+    private fun enqueueSpawns(raw: String) {
+        val entries = parseSpawnListLocal(raw)
+        for (e in entries) {
+            repeat(e.count) {
+                queueItems.add(SimQueueItem(e.unitType, DEFAULT_QUEUE_TICKS, DEFAULT_QUEUE_TICKS, e.teamMode, e.offsetX, e.offsetY, e.offsetZ, e.angle))
+            }
+            dispatchEvent(
+                primaryRunner,
+                LogicEvent(eventName = "queueitemadded", unitId = "unit_0", unitName = spec.title, tags = listOf(e.unitType)),
+                tick.toInt()
+            )
+        }
+    }
+
+    /** 生成列表解析（UnitSpawner.java:31-120 条目语法：type*count(key=val,...)）。 */
+    private fun parseSpawnListLocal(raw: String): List<EngineSpawnEntry> {
+        val out = mutableListOf<EngineSpawnEntry>()
+        for (entry in raw.split(',').map { it.trim() }.filter { it.isNotEmpty() }) {
+            val paren = entry.indexOf('(')
+            val head = if (paren > 0) entry.substring(0, paren) else entry
+            val params = if (paren > 0) entry.substring(paren + 1, entry.lastIndexOf(')').coerceAtLeast(paren)) else ""
+            val star = head.indexOf('*')
+            val type = (if (star > 0) head.substring(0, star) else head).trim().trim('"', '\'')
+            if (type.isEmpty()) continue
+            val count = if (star > 0) head.substring(star + 1).trim().toIntOrNull() ?: 1 else 1
+            val kv = params.split(',').mapNotNull { kv ->
+                val e = kv.indexOf('=')
+                if (e < 0) null else kv.substring(0, e).trim() to kv.substring(e + 1).trim()
+            }.toMap()
+            val neutral = kv["neutralteam"].equals("true", true)
+            out.add(
+                EngineSpawnEntry(
+                    unitType = type,
+                    count = count,
+                    offsetX = kv["offsetx"]?.toFloatOrNull() ?: 0f,
+                    offsetY = kv["offsety"]?.toFloatOrNull() ?: 0f,
+                    offsetZ = kv["offsetz"]?.toFloatOrNull() ?: 0f,
+                    angle = kv["angle"]?.toFloatOrNull(),
+                    teamMode = kv["team"]?.lowercase(Locale.ROOT) ?: if (neutral) "neutral" else null,
+                    inheritSpeed = kv["inheritspeed"].equals("true", true)
+                )
+            )
+        }
+        return out
     }
 
     // ------------------------------------------------------------------
@@ -1207,8 +1535,19 @@ class EngineSimulator(
         val s = sin(Math.toRadians(angleDeg.toDouble())).toFloat()
         val mx = baseX + c * barrel - s * t.barrelX
         val my = baseY + s * barrel + c * t.barrelX
+        val flameCfg = resolveEffectCfg(t.shootFlame)
         if (!t.shootFlame.isNullOrBlank()) {
-            effects.add(SimEffect(nextEffectId++, "flame", mx, my, angleDeg, 0, MAX_FLAME_TICKS, t.shootFlame, null, 1f))
+            effects.add(
+                SimEffect(
+                    nextEffectId++, "flame", mx, my, angleDeg, 0,
+                    flameCfg?.lifeTicks?.toInt()?.coerceAtLeast(1) ?: MAX_FLAME_TICKS,
+                    t.shootFlame, flameCfg?.color, flameCfg?.scaleTo ?: 1f,
+                    image = flameCfg?.image, frameIndex = flameCfg?.frameIndex ?: 0,
+                    scaleFrom = flameCfg?.scaleFrom ?: 1f, scaleTo = flameCfg?.scaleTo ?: 1f,
+                    alpha = flameCfg?.alpha ?: 1f, seed = nextEffectId,
+                    drawLayer = flameCfg?.drawLayer ?: "ground", cfg = flameCfg
+                )
+            )
         }
         if (!t.shootLight.isNullOrBlank()) {
             val color = parseHexColor(t.shootLight)
@@ -1221,18 +1560,63 @@ class EngineSimulator(
         val g = spec.graphics
         if (!g.dustEffect) return
         if (map?.groundKindAt(primaryMove.x, primaryMove.y) == GroundKind.WATER) return
-        val moving = primaryMove.isMoving || primaryMove.isRotating
+        val reversing = primaryMove.isRotating
+        val moving = primaryMove.isMoving || reversing
         if (!moving) return
         val rate = g.movementEffectRate.coerceAtLeast(DEFAULT_DUST_RATE)
         dustCounter++
         if (dustCounter < rate.toInt()) return
         dustCounter = 0
-        val rear = normalizeAngle(primaryMove.headingDeg + 180f)
+        // 方向：车体朝向 +180°；倒车且 dustEffectReverse 开启时再翻 180°（CustomUnit.java:2008-2017）。
+        val rear = if (reversing && g.dustEffectReverse) {
+            normalizeAngle(primaryMove.headingDeg)
+        } else {
+            normalizeAngle(primaryMove.headingDeg + 180f)
+        }
         val c = cos(Math.toRadians(rear.toDouble())).toFloat()
         val s = sin(Math.toRadians(rear.toDouble())).toFloat()
         val dx = primaryMove.x + c * spec.radius * 0.5f
         val dy = primaryMove.y + s * spec.radius * 0.5f
-        effects.add(SimEffect(nextEffectId++, "dust", dx, dy, rear, 0, MAX_DUST_TICKS, g.movementEffect ?: "dust", null, 1f))
+        // 倒车时优先使用 movementEffectReverse 引用（Parser:1618-1624）。
+        val dustRef = if (reversing && !g.movementEffectReverse.isNullOrBlank()) g.movementEffectReverse else g.movementEffect
+        val dustCfg = resolveEffectCfg(dustRef ?: "dust")
+        effects.add(
+            SimEffect(
+                nextEffectId++, "dust", dx, dy, rear, 0,
+                dustCfg?.lifeTicks?.toInt()?.coerceAtLeast(1) ?: MAX_DUST_TICKS,
+                dustRef ?: "dust", dustCfg?.color, dustCfg?.scaleTo ?: 1f,
+                image = dustCfg?.image, frameIndex = dustCfg?.frameIndex ?: 0,
+                scaleFrom = dustCfg?.scaleFrom ?: 1f, scaleTo = dustCfg?.scaleTo ?: 1f,
+                alpha = dustCfg?.alpha ?: 1f, seed = nextEffectId,
+                drawLayer = dustCfg?.drawLayer ?: "ground", cfg = dustCfg
+            )
+        )
+    }
+
+    /** 投射物拖尾：按 trailEffectRate 周期在投射物位置生成效果（CPT:143-158；Projectile 拖尾链路）。 */
+    private fun spawnTrailIfNeeded(p: WeaponProjectile) {
+        val ref = p.params.trailEffect?.takeIf {
+            it.isNotBlank() && !it.equals("true", true) && !it.equals("none", true)
+        } ?: return
+        val rate = p.params.trailEffectRate.coerceAtLeast(1f)
+        val counter = (trailCounters[p.id] ?: 0f) + 1f
+        if (counter < rate) {
+            trailCounters[p.id] = counter
+            return
+        }
+        trailCounters[p.id] = 0f
+        val cfg = resolveEffectCfg(ref)
+        effects.add(
+            SimEffect(
+                nextEffectId++, "trail", p.x, p.y, p.rotationDeg, 0,
+                cfg?.lifeTicks?.toInt()?.coerceAtLeast(1) ?: MAX_DUST_TICKS,
+                ref, cfg?.color, cfg?.scaleTo ?: 1f,
+                image = cfg?.image, frameIndex = cfg?.frameIndex ?: 0,
+                scaleFrom = cfg?.scaleFrom ?: 1f, scaleTo = cfg?.scaleTo ?: 1f,
+                alpha = cfg?.alpha ?: 1f, seed = nextEffectId,
+                drawLayer = cfg?.drawLayer ?: "ground", cfg = cfg
+            )
+        )
     }
 
     /** 两段式后坐力曲线：OrderableUnit.java:4857-4878。符号由 recoilOffset 配置携带，渲染层不取反。 */
@@ -1281,9 +1665,14 @@ class EngineSimulator(
 
     private fun computeAnimationFrame(alive: Boolean, moving: Boolean, attacking: Boolean): Int {
         val g = spec.graphics
+        val createdCfg = g.animations["created"]?.takeIf { it.hasFrameAnimation }
+        val attackCfg = g.animations["attack"]?.takeIf { it.hasFrameAnimation }
+        // 状态切换（CustomUnit.java:1968-1971）：attack 强制循环 > moving > idle；
+        // created 出生动画只播一遍（maxTime 后回退 moving/idle）。
         val action = when {
             !alive -> "created"
-            attacking && g.animations["attack"]?.hasFrameAnimation == true -> "attack"
+            attacking && attackCfg != null -> "attack"
+            createdCfg != null && primaryCreatedAnimTicks < createdCfg.maxTime -> "created"
             moving && g.hasMoveAnimation -> "moving"
             g.hasIdleAnimation -> "idle"
             else -> "created"
@@ -1292,6 +1681,7 @@ class EngineSimulator(
         if (cfg == null || !cfg.hasFrameAnimation) {
             primaryAction = action
             primaryAnimTime = 0f
+            primaryAnimScale = 1f
             return g.defaultFrame.coerceIn(0, g.totalFrames - 1)
         }
         if (action != primaryAction) {
@@ -1316,6 +1706,9 @@ class EngineSimulator(
             if (t >= total) t %= total
             if (t < 0f) t += total
         }
+        // scale 关键帧：scaleStart → scaleEnd 按生命周期线性插值（AnimationConfig.java:131-132）
+        val k = if (total > 0f) (primaryAnimTime / total).coerceIn(0f, 1f) else 1f
+        primaryAnimScale = cfg.scaleStart + (cfg.scaleEnd - cfg.scaleStart) * k
         val raw = cfg.start + (t / cfg.speed)
         val frameIdx = floor(raw.toDouble()).toInt()
         return frameIdx.coerceIn(minOf(cfg.start, cfg.end), maxOf(cfg.start, cfg.end)).coerceIn(0, g.totalFrames - 1)
@@ -1449,7 +1842,107 @@ class EngineSimulator(
                 setTarget(xy.first, xy.second)
                 return true
             }
-            // 单单位场景未落地：spawnUnit/produceUnits/spawnUnits/convertTo/setAnimation/addWaypoint/Attachment 等
+            // ---- 生成次级单位（UnitSpawner.java:31-120；队列事件 queueItemAdded/Finished） ----
+            "spawnunit", "produceunits", "spawnunits" -> {
+                enqueueSpawns(rawValue)
+                return true
+            }
+            // ---- 变形转换（ConvertTo 动作；类型记录到 convertedType，spec 解析由 unitSpecResolver 接线） ----
+            "convertto" -> {
+                convertedType = rawValue.trim().trim('"', '\'').ifEmpty { null }
+                log("单位变形转换 → ${convertedType ?: "（空类型）"}")
+                return true
+            }
+            // ---- 切换动画（AnimationAction.java:18-35） ----
+            "setanimation", "playanimation" -> {
+                primaryAction = rawValue.trim().lowercase(Locale.ROOT)
+                primaryAnimTime = 0f
+                log("切换动画：$primaryAction")
+                return true
+            }
+            // ---- 追加路径点（WaypointAction.java:21-38） ----
+            "addwaypoint" -> {
+                val xy = parsePair(rawValue) ?: return false
+                if (currentPath.isEmpty()) {
+                    setTarget(xy.first, xy.second)
+                } else {
+                    currentPath = currentPath + EnginePoint(xy.first, xy.second)
+                    targetPoint = EnginePoint(xy.first, xy.second)
+                    dispatchEvent(
+                        primaryRunner,
+                        LogicEvent(eventName = "newwaypointgivenbyplayer", unitId = "unit_0", unitName = spec.title,
+                            args = mapOf("x" to xy.first.toString(), "y" to xy.second.toString())),
+                        tick.toInt()
+                    )
+                }
+                return true
+            }
+            // ---- 标签增删（TagAction.java:33-51） ----
+            "temporarilyaddtags" -> {
+                runtimeTags.addAll(rawValue.splitTagListLocal())
+                return true
+            }
+            "temporarilyremovetags" -> {
+                runtimeTags.removeAll(rawValue.splitTagListLocal().toSet())
+                return true
+            }
+            "resettodefaulttags" -> {
+                runtimeTags.clear()
+                return true
+            }
+            // ---- 运输（TransportAction.java:40-66） ----
+            "addunitsintotransport" -> {
+                enqueueSpawns(rawValue)
+                for (e in parseSpawnListLocal(rawValue)) {
+                    transportSlots.add(e.unitType)
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "enteredtransport", unitId = "unit_0", unitName = spec.title, tags = listOf(e.unitType)), tick.toInt())
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "transportingnewunit", unitId = "unit_0", unitName = spec.title, tags = listOf(e.unitType)), tick.toInt())
+                }
+                return true
+            }
+            "deletenumunitsfromtransport" -> {
+                val n = rawValue.trim().toIntOrNull() ?: 0
+                repeat(n) {
+                    val removed = if (transportSlots.isNotEmpty()) transportSlots.removeAt(transportSlots.size - 1) else null
+                    if (removed != null) {
+                        dispatchEvent(primaryRunner, LogicEvent(eventName = "lefttransport", unitId = "unit_0", unitName = spec.title, tags = listOf(removed)), tick.toInt())
+                        dispatchEvent(primaryRunner, LogicEvent(eventName = "transportunloadedorremovedunit", unitId = "unit_0", unitName = spec.title, tags = listOf(removed)), tick.toInt())
+                    }
+                }
+                return true
+            }
+            "startunloadingtransport", "forceunloadtransportnow" -> {
+                val carried = transportSlots.toList()
+                transportSlots.clear()
+                for (c in carried) {
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "lefttransport", unitId = "unit_0", unitName = spec.title, tags = listOf(c)), tick.toInt())
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "transportunloadedorremovedunit", unitId = "unit_0", unitName = spec.title, tags = listOf(c)), tick.toInt())
+                }
+                return true
+            }
+            // ---- 挂件（AttachmentAction.java:23-40；移除时投递 attachmentRemoved） ----
+            "attachunit" -> {
+                val label = rawValue.trim().trim('"', '\'')
+                attachments.add(SimAttachment(label, "att_${attachments.size + 1}", alive = true))
+                return true
+            }
+            "detachunit" -> {
+                val label = rawValue.trim().trim('"', '\'')
+                val removed = attachments.firstOrNull { it.type == label && it.alive }
+                if (removed != null) {
+                    removed.alive = false
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "attachmentremoved", unitId = "unit_0", unitName = spec.title, tags = listOf(label)), tick.toInt())
+                }
+                return true
+            }
+            // ---- 生产队列取消（UnitStatsAction.java:151-155,220-225） ----
+            "removeallqueueditemswithoutrefund", "refundallqueueditems" -> {
+                for (q in queueItems) {
+                    dispatchEvent(primaryRunner, LogicEvent(eventName = "queueitemcancelled", unitId = "unit_0", unitName = spec.title, tags = listOf(q.typeName)), tick.toInt())
+                }
+                queueItems.clear()
+                return true
+            }
             else -> return false
         }
     }
@@ -1606,8 +2099,11 @@ class EngineSimulator(
         spawn = teamSpawns.firstOrNull { isSpawnUsable(m, it) }
         // 2) 没有可用出生点：从地图中心向外螺旋找可通行格
         if (spawn == null) spawn = findPassablePoint(m, m.widthTiles * m.tileWidth / 2f, m.heightTiles * m.tileHeight / 2f)
-        // 3) 整张图都不可通行（例如纯水域地图 + 陆地单位）：退回原点
+        // 3) 整张图都不可通行（例如纯水域地图 + 陆地单位）：不伪造可通行出生点，记录明确日志并保持名义位置。
         val sp = spawn ?: EnginePoint(m.tileWidth * 1.5f, m.tileHeight * 1.5f)
+        if (spawn == null) {
+            log("警告：当前地形「$mapLabel」下 movementType=${spec.movement.movementType} 无可通行出生点，保持名义位置（不伪造路径/落点）")
+        }
         primaryMove.reset(sp.x, sp.y, 0f)
 
         // 敌方靶标：在主单位同类型可通行格上、朝右距离 min(maxAttackRange*0.6, 110) 附近
@@ -1618,6 +2114,7 @@ class EngineSimulator(
             dummyX = enemy.x
             dummyY = enemy.y
         } else {
+            log("警告：当前地形「$mapLabel」下 movementType=${spec.movement.movementType} 找不到邻近可通行靶标点，靶标保持名义位置")
             dummyX = sp.x + 40f
             dummyY = sp.y
         }
@@ -1765,11 +2262,28 @@ class EngineSimulator(
             actionName = primaryAction,
             armour = primaryState.armour,
             maxShield = primaryState.maxShield,
-            tags = spec.tags,
+            tags = spec.tags + runtimeTags,
             imageRefs = buildImageRefs(),
             drawLayer = spec.graphics.drawLayer ?: "ground",
             drawOrder = 2,
-            isDead = !primaryAlive
+            isDead = !primaryAlive,
+            runtimeTags = runtimeTags.toList(),
+            attachments = attachments.map { a ->
+                val c = cos(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat()
+                val s = sin(Math.toRadians(primaryMove.headingDeg.toDouble())).toFloat()
+                val wx = if (a.rotateWithParent) primaryMove.x + c * a.offsetX - s * a.offsetY else primaryMove.x + a.offsetX
+                val wy = if (a.rotateWithParent) primaryMove.y + s * a.offsetX + c * a.offsetY else primaryMove.y + a.offsetY
+                SimAttachmentRender(
+                    a.type, a.refId, a.type, a.alive,
+                    worldX = wx, worldY = wy, offsetX = a.offsetX, offsetY = a.offsetY,
+                    anchorName = a.anchorName, idleDir = a.idleDir,
+                    rotateWithParent = a.rotateWithParent, imageRef = a.imageRef
+                )
+            },
+            teamColoringMode = spec.graphics.teamColoringMode,
+            teamColorsOnTurret = spec.graphics.teamColorsOnTurret,
+            teamColorsUseHue = spec.graphics.teamColorsUseHue,
+            animScale = primaryAnimScale
         )
         val enemyRender = SimUnitRender(
             id = 1, team = TEAM_ENEMY, isPrimary = false,
@@ -1793,6 +2307,11 @@ class EngineSimulator(
 
         val projRender = projectiles.map { p ->
             val frameIndex = if (p.params.image != null) 0 else p.params.frame
+            // 影子帧规则（Projectile.java:1813-1816）：独立影子贴图用帧 0；否则影子复用主图 frameIndex。
+            val shadowFrame = when {
+                p.params.shadowImage != null -> 0
+                else -> frameIndex
+            }
             SimProjectileRender(
                 id = p.id, x = p.x, y = p.y, rotationDeg = p.rotationDeg,
                 image = p.params.image, frame = p.params.frame, drawSize = p.params.drawSize,
@@ -1803,32 +2322,64 @@ class EngineSimulator(
                 z = p.posZ,
                 drawLayer = "projectiles",
                 shadowImage = p.params.shadowImage,
-                shadowFrame = p.params.shadowFrame,
+                shadowFrame = shadowFrame,
                 color = p.params.color,
                 teamColorRatio = p.params.teamColorRatio,
                 tags = p.params.tags.splitTagListLocal(),
-                instant = p.params.instant
+                instant = p.params.instant,
+                drawOffsetX = p.params.offsetX,
+                drawOffsetY = p.params.offsetY,
+                beamImage = p.params.beamImage,
+                beamImageStart = p.params.beamImageStart,
+                beamImageEnd = p.params.beamImageEnd,
+                beamImageOffsetRate = p.params.beamImageOffsetRate,
+                beamImageStartRotated = p.params.beamImageStartRotated,
+                beamImageEndRotated = p.params.beamImageEndRotated,
+                trailEffect = p.params.trailEffect,
+                trailEffectRate = p.params.trailEffectRate,
+                lightColor = p.params.lightColor,
+                lightSize = p.params.lightSize,
+                glowScale = p.params.glowScale,
+                frameWidth = p.params.frameWidth,
+                frameHeight = p.params.frameHeight,
+                frameColumns = p.params.frameColumns,
+                textureType = p.params.textureType
             )
         }
         val flameRender = effects.filter { it.kind == "flame" }.map {
             SimFlameRender(it.id, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref)
         }
-        val effectRender = effects.map {
-            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
-        }
-        val lightRender = effects.filter { it.kind == "light" }.map {
-            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
-        }
-        val dustRender = effects.filter { it.kind == "dust" }.map {
-            SimEffectRender(it.id, it.kind, it.x, it.y, it.rotationDeg, it.ageTicks, it.totalTicks, it.ref, it.color, it.size)
+        val effectRender = effects.map { effectRenderOf(it) }
+        val lightRender = effects.filter { it.kind == "light" }.map { effectRenderOf(it) }
+        val dustRender = effects.filter { it.kind == "dust" }.map { effectRenderOf(it) }
+        val spawnedRender = spawnedUnits.map { u ->
+            SimUnitRender(
+                id = u.id, team = u.team, isPrimary = false,
+                x = u.x, y = u.y, headingDeg = u.headingDeg, throttle = 0f,
+                hp = u.hp, maxHp = u.maxHp, shield = 0f, alive = u.alive,
+                displayFrame = spec.graphics.defaultFrame, isMoving = false, isAttacking = false,
+                turrets = emptyList(), radius = spec.radius, displayRadius = spec.displayRadius,
+                mass = movementParams.mass, movementType = spec.movement.movementType,
+                tags = u.tags, runtimeTags = emptyList(), unresolved = u.unresolved
+            )
         }
         val wreckRender = wrecks.map {
+            val remaining = (WRECK_LIFE_TICKS - it.ageTicks).coerceAtLeast(0)
+            // 透明度：源码未给残骸渐隐曲线；按可验证规则：前 70% 寿命保持 1.0，末 30% 线性衰减到 0。
+            val fadeStart = (WRECK_LIFE_TICKS * 0.7f).toInt()
+            val alpha = if (it.ageTicks <= fadeStart) 1f
+            else ((WRECK_LIFE_TICKS - it.ageTicks).toFloat() / (WRECK_LIFE_TICKS - fadeStart)).coerceIn(0f, 1f)
             SimWreckRender(
                 it.id, it.team, it.x, it.y, it.headingDeg, it.ageTicks,
-                spec.graphics.defaultFrame,
+                0,
                 imageRef = spec.graphics.imageWreak,
                 drawLayer = "wreaks",
-                drawOrder = 0
+                drawOrder = 0,
+                lifeTicks = WRECK_LIFE_TICKS,
+                remainingTicks = remaining,
+                alpha = alpha,
+                shadowImage = spec.graphics.imageShadow,
+                shadowFrame = 0
             )
         }
         val triggerInfos = triggerSpecs.map { ts ->
@@ -1865,7 +2416,11 @@ class EngineSimulator(
             dusts = dustRender,
             effects = effectRender,
             resources = resources.toMap(),
-            primaryTeam = primaryTeam
+            primaryTeam = primaryTeam,
+            spawnedUnits = spawnedRender,
+            queueItems = queueItems.map { SimQueueRender(it.typeName, it.remainingTicks, it.totalTicks) },
+            transport = transportSlots.toList(),
+            convertedType = convertedType
         )
     }
 
@@ -1883,7 +2438,35 @@ class EngineSimulator(
             imageOffsetY = g.imageOffsetY,
             imageOffsetH = g.imageOffsetH,
             shadowOffsetX = g.shadowOffsetX,
-            shadowOffsetY = g.shadowOffsetY
+            shadowOffsetY = g.shadowOffsetY,
+            shadowHasFrames = g.shadowHasFrames,
+            shadowIsAutoAnimated = g.shadowIsAutoAnimated,
+            totalFrames = g.totalFrames,
+            frameWidth = g.frameWidth,
+            frameHeight = g.frameHeight,
+            frameColumns = g.frameColumns
+        )
+    }
+
+    private fun effectRenderOf(e: SimEffect): SimEffectRender {
+        val t = if (e.totalTicks > 0) (e.ageTicks.toFloat() / e.totalTicks).coerceIn(0f, 1f) else 1f
+        val scale = e.scaleFrom + (e.scaleTo - e.scaleFrom) * t
+        val c = e.cfg
+        return SimEffectRender(
+            e.id, e.kind, e.x, e.y, e.rotationDeg, e.ageTicks, e.totalTicks, e.ref, e.color, e.size,
+            image = e.image, frameIndex = e.frameIndex,
+            frameIndexRandom = c?.frameIndexRandom ?: 0,
+            totalFrames = c?.totalFrames ?: 1,
+            frameWidth = c?.frameWidth ?: -1, frameHeight = c?.frameHeight ?: -1, frameColumns = c?.frameColumns ?: 0,
+            scale = scale, scaleFrom = e.scaleFrom, scaleTo = e.scaleTo, alpha = e.alpha,
+            randomSeed = e.seed, drawLayer = e.drawLayer,
+            xOffsetRelative = c?.xOffsetRelative ?: 0f, yOffsetRelative = c?.yOffsetRelative ?: 0f,
+            hOffset = c?.hOffset ?: 0f, xOffsetAbsolute = c?.xOffsetAbsolute ?: 0f, yOffsetAbsolute = c?.yOffsetAbsolute ?: 0f,
+            animateFrameStart = c?.animateFrameStart ?: 0, animateFrameEnd = c?.animateFrameEnd ?: 0,
+            animateFrameSpeed = c?.animateFrameSpeed ?: 0.5f, animateFramePingPong = c?.animateFramePingPong ?: false,
+            animateFrameLooping = c?.animateFrameLooping ?: false, fadeInTime = c?.fadeInTime ?: 0f,
+            fadeOut = c?.fadeOut ?: true, attachedToUnit = c?.attachedToUnit ?: true,
+            shadow = c?.shadow ?: false, spawnChance = c?.spawnChance ?: 1f
         )
     }
 
@@ -1892,19 +2475,31 @@ class EngineSimulator(
         for (i in turretStates.indices) {
             val t = weaponParams.turrets[i]
             val st = turretStates[i]
-            val (bx, by) = turretWorldPos(ux, uy, headingDeg, t.x, t.y)
+            val cfg = spec.turrets.getOrNull(i)
+            val parentIdx = resolveTurretParent(cfg?.attachedTo)
+            val (bx, by) = if (parentIdx >= 0) {
+                val pt = weaponParams.turrets[parentIdx]
+                val pst = turretStates[parentIdx]
+                val (pbx, pby) = turretWorldPos(ux, uy, headingDeg, pt.x, pt.y)
+                val pa = pst.angleDeg
+                val pc = cos(Math.toRadians(pa.toDouble())).toFloat()
+                val ps = sin(Math.toRadians(pa.toDouble())).toFloat()
+                (pbx + pc * t.y - ps * t.x) to (pby + ps * t.y + pc * t.x)
+            } else {
+                turretWorldPos(ux, uy, headingDeg, t.x, t.y)
+            }
+            val linkedAngle = if (parentIdx >= 0) turretStates[parentIdx].angleDeg else st.angleDeg
             val barrel = if (t.barrelY != 0f) t.barrelY else weaponParams.turretSize
-            val c = cos(Math.toRadians(st.angleDeg.toDouble())).toFloat()
-            val s = sin(Math.toRadians(st.angleDeg.toDouble())).toFloat()
+            val c = cos(Math.toRadians(linkedAngle.toDouble())).toFloat()
+            val s = sin(Math.toRadians(linkedAngle.toDouble())).toFloat()
             val recoilValue = recoilValue(i)
             val recoilX = c * recoilValue
             val recoilY = s * recoilValue
             val ex = bx + c * (barrel + recoilValue) - s * t.barrelX
             val ey = by + s * (barrel + recoilValue) + c * t.barrelX
-            val cfg = spec.turrets.getOrNull(i)
             out.add(
                 SimTurretRender(
-                    index = i, angleDeg = st.angleDeg, worldX = bx, worldY = by,
+                    index = i, angleDeg = linkedAngle, worldX = bx, worldY = by,
                     barrelWorldX = ex, barrelWorldY = ey,
                     recoil = recoilValue, cooldownTicks = st.cooldownTicks,
                     canShoot = t.canShoot,
@@ -1917,7 +2512,7 @@ class EngineSimulator(
                     recoilStage = recoilStage(i),
                     attachedTo = cfg?.attachedTo,
                     slave = cfg?.slave ?: false,
-                    linkedTurretRef = cfg?.linkedTurretRef,
+                    linkedTurretRef = cfg?.linkDelayWithTurret ?: cfg?.linkedTurretRef,
                     invisible = cfg?.invisible ?: false,
                     warmupTicks = cfg?.warmupTicks ?: 0f,
                     chargeEffectImage = cfg?.chargeEffectImage,
@@ -1926,7 +2521,9 @@ class EngineSimulator(
                     limitingAngle = t.limitingAngle,
                     canAttackMaxAngle = t.canAttackMaxAngle,
                     limitingRange = t.limitingRange,
-                    limitingMinRange = t.limitingMinRange
+                    limitingMinRange = t.limitingMinRange,
+                    idleSpinAngle = turretIdleSpin[i],
+                    teamColorsOnTurret = spec.graphics.teamColorsOnTurret
                 )
             )
         }
@@ -1947,7 +2544,7 @@ class EngineSimulator(
                     image = t.image ?: spec.graphics.imageTurret, shotCount = 0,
                     attachedTo = t.attachedTo,
                     slave = t.slave,
-                    linkedTurretRef = t.linkedTurretRef,
+                    linkedTurretRef = t.linkDelayWithTurret ?: t.linkedTurretRef,
                     invisible = t.invisible,
                     warmupTicks = t.warmupTicks,
                     chargeEffectImage = t.chargeEffectImage,
@@ -2031,6 +2628,13 @@ class EngineSimulator(
         if (v > 180f) v -= 360f
         if (v < -180f) v += 360f
         return v
+    }
+
+    /** 解析 attachedTo 引用为父炮塔索引（TurretConfig.java:369-419）；-1 = 无父炮塔。 */
+    private fun resolveTurretParent(ref: String?): Int {
+        if (ref.isNullOrBlank()) return -1
+        val n = ref.removePrefix("turret_").toIntOrNull() ?: ref.toIntOrNull() ?: return -1
+        return spec.turrets.indexOfFirst { it.index == n }
     }
 
     private fun headingTo(x1: Float, y1: Float, x2: Float, y2: Float): Float {

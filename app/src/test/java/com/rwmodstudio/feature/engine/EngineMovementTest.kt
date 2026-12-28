@@ -205,7 +205,8 @@ class EngineMovementTest {
 
     @Test
     fun softCollision_overlappingUnitsArePushedApart() {
-        val params = tankParams().copy(radius = 11f, mass = 3000f)
+        // 查询半径 = radius + 7（OrderableUnit.java:495）；radius=7 时 2r=14 <= r+7，可完整分离
+        val params = tankParams().copy(radius = 7f, mass = 3000f)
         val a = MovementState(0f, 0f, 0f)
         val b = MovementState(2f, 0f, 0f) // 间距 2 < 半径和 22，严重重叠
 
@@ -214,7 +215,7 @@ class EngineMovementTest {
         repeat(60) { MovementModel.resolveSoftCollision(a, b, params, params) }
 
         val dist = sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y))
-        assertTrue(dist >= 21.9f, "推开后距离应 ≥ 半径和 22（误差内），实际=$dist")
+        assertTrue(dist >= 13.9f, "推开后距离应 ≥ 半径和 14（误差内），实际=$dist")
         // 等质量：双方各推一半
         assertTrue(a.x < 0f, "a 应被向左推，实际 x=${a.x}")
         assertTrue(b.x > 2f, "b 应被向右推，实际 x=${b.x}")
@@ -268,7 +269,8 @@ class EngineMovementTest {
 
     @Test
     fun softCollision_multiUnitsArePushedApart() {
-        val params = tankParams().copy(radius = 11f, mass = 3000f)
+        // 查询半径 = radius + 7（OrderableUnit.java:495）；radius=7 时 2r=14 <= r+7，可完整分离
+        val params = tankParams().copy(radius = 7f, mass = 3000f)
         val a = MovementState(0f, 0f, 0f)
         val b = MovementState(2f, 0f, 0f)
         val c = MovementState(0f, 3f, 0f)
@@ -280,9 +282,9 @@ class EngineMovementTest {
         repeat(60) { MovementModel.resolveSoftCollisions(units) }
 
         fun dist(p: MovementState, q: MovementState) = sqrt((p.x - q.x) * (p.x - q.x) + (p.y - q.y) * (p.y - q.y))
-        assertTrue(dist(a, b) >= 21.9f, "a-b 应分离，实际=${dist(a, b)}")
-        assertTrue(dist(a, c) >= 21.9f, "a-c 应分离，实际=${dist(a, c)}")
-        assertTrue(dist(b, c) >= 21.9f, "b-c 应分离，实际=${dist(b, c)}")
+        assertTrue(dist(a, b) >= 13.9f, "a-b 应分离，实际=${dist(a, b)}")
+        assertTrue(dist(a, c) >= 13.9f, "a-c 应分离，实际=${dist(a, c)}")
+        assertTrue(dist(b, c) >= 13.9f, "b-c 应分离，实际=${dist(b, c)}")
     }
 
     @Test
@@ -333,6 +335,81 @@ class EngineMovementTest {
     }
 
     // ------------------------------------------------------------------
+    // 卡住恢复计时（OrderableUnit.applyPositionChange 1031-1039）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun blocked_recoveryTimeAccumulatesAgainstWall() {
+        val model = MovementModel(tankParams(), WallWorld(blockedX = 50f))
+        val state = MovementState(0f, 0f, 0f)
+        repeat(60) { model.step(state, MoveTarget.Point(200f, 0f)) }
+        assertTrue(state.blockedRecoveryTime > 0f, "贴墙期间 blockedRecoveryTime 应累计，实际=${state.blockedRecoveryTime}")
+        assertEquals(0, state.blockedRecoveryMisses, "贴墙期间 misses 应清零")
+    }
+
+    @Test
+    fun blocked_recoveryTimerClearsAfterThreeFreeTicks() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        val state = MovementState(0f, 0f, 0f)
+        state.blockedRecoveryTime = 5f
+        state.blockedRecoveryMisses = 0
+        // 三个未被阻挡的 tick 后计时清零（1034-1038：misses>=3 重置）。
+        repeat(3) { model.step(state, MoveTarget.Point(1000f, 0f)) }
+        assertEquals(0f, state.blockedRecoveryTime, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // 软碰撞：门控 / 非可移动 / 运输载重倍率
+    // ------------------------------------------------------------------
+
+    @Test
+    fun softCollision_onCollisionUnitDoesNotPush() {
+        // 查询半径 = radius + 7（OrderableUnit.java:495）；radius=7 时 2r=14 <= r+7，可完整分离
+        val params = tankParams().copy(radius = 7f, mass = 3000f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val units = listOf(
+            SoftCollisionUnit(a, params, onCollision = true),
+            SoftCollisionUnit(b, params),
+        )
+        repeat(20) { MovementModel.resolveSoftCollisions(units) }
+        assertEquals(0f, a.x, 0.001f, "onCollision 门控命中时不应推开，a 不变")
+        assertEquals(2f, b.x, 0.001f, "onCollision 门控命中时不应推开，b 不变")
+    }
+
+    @Test
+    fun softCollision_nonMovableUnitStaysFixed() {
+        val light = tankParams().copy(radius = 10f, mass = 1000f)
+        val heavy = tankParams().copy(radius = 10f, mass = 5000f)
+        val a = MovementState(0f, 0f, 0f)   // 可移动
+        val b = MovementState(3f, 0f, 0f)    // 非可移动（建筑/树类）
+        val units = listOf(
+            SoftCollisionUnit(a, light, isMovable = true),
+            SoftCollisionUnit(b, heavy, isMovable = false),
+        )
+        repeat(20) { MovementModel.resolveSoftCollisions(units) }
+        assertEquals(3f, b.x, 0.001f, "非可移动单位应保持固定，b=${b.x}")
+        assertTrue(a.x < 0f, "可移动一方应被推开，a=${a.x}")
+    }
+
+    @Test
+    fun softCollision_transportedCarrierHeavyMovesLess() {
+        // a 是被搭载单位（transported），b 是承载运输者；同队时 b 质量 ×1.7（1188-1191）。
+        val cargo = tankParams().copy(radius = 10f, mass = 1000f)
+        val carrier = tankParams().copy(radius = 10f, mass = 3000f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(3f, 0f, 0f)
+        val units = listOf(
+            SoftCollisionUnit(a, cargo, sameTeam = true, isTransported = true),
+            SoftCollisionUnit(b, carrier, sameTeam = true, isTransported = false),
+        )
+        repeat(20) { MovementModel.resolveSoftCollisions(units) }
+        val carrierMove = abs(b.x - 3f)
+        val cargoMove = abs(a.x)
+        assertTrue(carrierMove < cargoMove, "承载方质量被放大，应移动更少，carrier=$carrierMove cargo=$cargoMove")
+    }
+
+    // ------------------------------------------------------------------
     // 角度约定钉死
     // ------------------------------------------------------------------
 
@@ -375,5 +452,159 @@ class EngineMovementTest {
         assertEquals(0f, state.turnVelocityDeg, 0.0001f)
         assertEquals(0f, state.velocityX, 0.0001f)
         assertFalse(state.isMoving)
+    }
+
+    // ------------------------------------------------------------------
+    // nearbyUnits 10 槽选取 / onCollision 回调
+    // ------------------------------------------------------------------
+
+    @Test
+    fun nearby_centerPairsWithAtMostTenNearest() {
+        val params = tankParams()
+        val center = MovementState(0f, 0f, 0f)
+        val units = mutableListOf(SoftCollisionUnit(center, params))
+        for (i in 1..11) {
+            units.add(SoftCollisionUnit(MovementState(i.toFloat(), 0f, 0f), params))
+        }
+        val pairs = MovementModel.selectNearbyPairs(units)
+        val centerPairs = pairs.filter { it.first.state.x == 0f || it.second.state.x == 0f }
+        assertEquals(10, centerPairs.size, "中心单位只与最近 10 个单位配对（nearbyUnits 槽位 10）")
+    }
+
+    @Test
+    fun callback_blocksPairFromPush() {
+        val light = tankParams().copy(radius = 10f, mass = 1000f)
+        val heavy = tankParams().copy(radius = 10f, mass = 3000f)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(3f, 0f, 0f)
+        val units = listOf(SoftCollisionUnit(a, light), SoftCollisionUnit(b, heavy))
+        val blocked = object : SoftCollisionCallback {
+            override fun onCollision(a: SoftCollisionUnit, b: SoftCollisionUnit): Boolean = true
+        }
+        repeat(20) { MovementModel.resolveSoftCollisions(units, callback = blocked) }
+        assertEquals(0f, a.x, 0.001f)
+        assertEquals(3f, b.x, 0.001f)
+    }
+
+    // ------------------------------------------------------------------
+    // bomber 撤退航线（navigateToPosition 2594-2611）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun bomber_retreatsWhenRechargingAndLowEnergy() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        // 近距且副武器装填中、能量不足 → 进入装填并沿导航角反向脱离。
+        model.secondaryBarRechargingProvider = { true }
+        model.energyRatioProvider = { 0.2f }
+        val state = MovementState(0f, 0f, 0f)
+        // 目标在 +X（导航角 0°）；装填撤退应朝 -X。
+        repeat(60) { model.stepAttackMovement(state, targetX = 5f, targetY = 0f, engagementRange = 100f, behavior = "bomber") }
+        assertTrue(state.isSecondaryRecharging)
+        assertTrue(state.x < 0f, "能量不足时 bomber 应反向脱离航线，x=$state.x")
+    }
+
+    // ------------------------------------------------------------------
+    // pathRetryTimer 阈值钩子（3019-3038）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun pathRetry_firesHookAfterThreshold() {
+        val hook = object : PathRetryHook {
+            var advanceCalls = 0
+            var clearCalls = 0
+            override fun onAdvanceWaypoint() { advanceCalls++ }
+            override fun onClearPath() { clearCalls++ }
+        }
+        val model = MovementModel(tankParams(), OpenWorld())
+        model.pathRetryHook = hook
+        val state = MovementState(0f, 0f, 0f)
+        // 远目标持续给油门，累计 pathRetryTimer 越过 200/40 阈值 → 触发推进路径点。
+        repeat(250) { model.step(state, MoveTarget.Point(10000f, 0f)) }
+        assertTrue(hook.advanceCalls > 0, "pathRetryTimer>200/40 应触发 advanceWaypoint")
+        assertTrue(state.pathRetryTimer > 0f)
+    }
+
+    // ------------------------------------------------------------------
+    // 软碰撞分组 -1（运输搭载/死亡单位，OrderableUnit.java:1085）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun softCollision_groupMinusOneDoesNotPush() {
+        val params = tankParams().copy(radius = 11f, mass = 3000f, collisionGroup = -1)
+        val a = MovementState(0f, 0f, 0f)
+        val b = MovementState(2f, 0f, 0f)
+        val units = listOf(SoftCollisionUnit(a, params), SoftCollisionUnit(b, params))
+        repeat(20) { MovementModel.resolveSoftCollisions(units) }
+        assertEquals(0f, a.x, 0.001f, "分组 -1 不参与软碰撞，a 不变")
+        assertEquals(2f, b.x, 0.001f, "分组 -1 不参与软碰撞，b 不变")
+    }
+
+    // ------------------------------------------------------------------
+    // 邻近空间查询半径（OrderableUnit.updateAllUnitCollisions 495/502）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun nearby_distantUnitBeyondQueryRadiusNotPaired() {
+        val params = tankParams().copy(radius = 11f)
+        val center = MovementState(0f, 0f, 0f)
+        val far = MovementState(100f, 0f, 0f) // 距 100，远超 radius+7=18 的查询圆
+        val units = listOf(SoftCollisionUnit(center, params), SoftCollisionUnit(far, params))
+        val pairs = MovementModel.selectNearbyPairs(units)
+        assertTrue(pairs.isEmpty(), "超出 radius+7 查询圆的单位不应配对，实际=${pairs.size}")
+    }
+
+    // ------------------------------------------------------------------
+    // 到达半径接线（applyMovementToward 3012：4*4）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun arrival_customRadius_unitStopsWithinRadius() {
+        val model = MovementModel(tankParams(), OpenWorld())
+        val state = MovementState(0f, 0f, 0f)
+        // 目标 30px，到达半径 20px：进入半径后不给油门。
+        repeat(120) { model.step(state, MoveTarget.Point(30f, 0f, arriveRadius = 20f)) }
+        assertTrue(state.x < 22f, "到达半径 20 内应停在半径附近，实际 x=${state.x}")
+        assertEquals(0f, state.throttle, 0.001f, "进入到达半径后油门应归零，throttle=${state.throttle}")
+    }
+
+    // ------------------------------------------------------------------
+    // 流场门控（pathPositionProvider != null，OrderableUnit 3025/3031）
+    // ------------------------------------------------------------------
+
+    @Test
+    fun pathRetry_flowFieldActive_suppressesClearPath() {
+        val hook = object : PathRetryHook {
+            var advanceCalls = 0
+            var clearCalls = 0
+            override fun onAdvanceWaypoint() { advanceCalls++ }
+            override fun onClearPath() { clearCalls++ }
+        }
+        val model = MovementModel(tankParams(), OpenWorld())
+        model.pathRetryHook = hook
+        model.flowFieldActiveProvider = { true }
+        val state = MovementState(0f, 0f, 0f)
+        // 跑过 600 阈值；流场激活时 3025 的 clearPathData 决策被跳过。
+        repeat(650) { model.step(state, MoveTarget.Point(10000f, 0f)) }
+        assertEquals(0, hook.clearCalls, "流场激活时 >600 清路径决策被跳过（3025），clearCalls=${hook.clearCalls}")
+    }
+
+    // ------------------------------------------------------------------
+    // z3 建筑忽略阻挡分支（OrderableUnit.applyPositionChange 1020-1029）
+    // ------------------------------------------------------------------
+
+    /** 出生格被建筑占地覆盖、目标格忽略建筑后可通行的世界。 */
+    private class BuildingStartWorld : MovementWorld {
+        override fun isPassableAt(x: Float, y: Float, movementType: String, radius: Float): Boolean = x > 0f
+        override fun blockLevelAt(x: Float, y: Float): Int = if (x <= 0f) -1 else 0
+        override fun isBlockedIgnoringBuildings(x: Float, y: Float, movementType: String): Boolean = false
+    }
+
+    @Test
+    fun blocked_z3_ignoreBuildingsDoesNotCountAsStuck() {
+        val model = MovementModel(tankParams(), BuildingStartWorld())
+        val state = MovementState(0f, 0f, 0f)
+        repeat(40) { model.step(state, MoveTarget.Point(100f, 0f)) }
+        assertTrue(state.x > 0f, "应能离开被建筑覆盖的出生格，实际 x=${state.x}")
+        assertEquals(0f, state.blockedRecoveryTime, 0.001f, "z3 分支不计入卡住恢复计时，实际=${state.blockedRecoveryTime}")
     }
 }

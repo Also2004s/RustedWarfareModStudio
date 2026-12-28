@@ -40,6 +40,22 @@ class EngineLogicTest {
         var lastConvertedTicksField: Int = 0,
         var customTimerTicksField: Int = 0,
         var takenDamage: Boolean = false,
+        var heightField: Double? = null,
+        var maxShieldField: Double? = null,
+        var energyIncludingQueuedField: Double? = null,
+        var queueSizeField: Double? = null,
+        var attachedUnitsField: Double? = null,
+        var connectionsField: Double? = null,
+        var queuedWaypointsField: Double? = null,
+        var builtAmountField: Double? = null,
+        var killsField: Double? = null,
+        var transportingCountField: Double? = null,
+        var priceCreditsField: Double? = null,
+        var resources: Map<String, Double> = emptyMap(),
+        var thisActionIdx: Int? = null,
+        var tagsField: String? = null,
+        var flagField: Boolean? = null,
+        var overOpenLandField: Boolean? = null,
     ) : LogicHost {
         val memory: HashMap<String, String> = HashMap()
         val unsupported: ArrayList<String> = ArrayList()
@@ -73,6 +89,24 @@ class EngineLogicTest {
         override fun getLastConvertedTicks(): Int = lastConvertedTicksField
         override fun getCustomTimerTicks(): Int = customTimerTicksField
         override fun hasTakenDamage(): Boolean = takenDamage
+
+        override fun getMaxShield(): Double? = maxShieldField
+        override fun getEnergyIncludingQueued(): Double? = energyIncludingQueuedField
+        override fun getHeight(): Double? = heightField
+        override fun getQueueSize(): Double? = queueSizeField
+        override fun getNumberOfAttachedUnits(): Double? = attachedUnitsField
+        override fun getNumberOfConnections(): Double? = connectionsField
+        override fun getNumberOfQueuedWaypoints(): Double? = queuedWaypointsField
+        override fun getBuiltAmount(): Double? = builtAmountField
+        override fun getKills(): Double? = killsField
+        override fun getTransportingCount(): Double? = transportingCountField
+        override fun getPriceCredits(): Double? = priceCreditsField
+        override fun getResourceAmount(name: String): Double? = resources[name]
+        override fun getThisActionIndex(): Int? = thisActionIdx
+        override fun hasTag(tag: String?): Boolean? =
+            tagsField?.split(",")?.map { it.trim() }?.contains(tag ?: "")
+        override fun hasFlag(id: Int): Boolean? = flagField
+        override fun hasOverOpenLand(): Boolean? = overOpenLandField
 
         override fun addActionCooldown(frames: Int, applyTo: String?): Boolean {
             cooldowns.add(frames to applyTo)
@@ -240,14 +274,61 @@ class EngineLogicTest {
     }
 
     @Test
-    fun `distance number function unsupported with reason`() {
+    fun `arithmetic and geometry number functions evaluate`() {
         val host = FakeHost()
         val ev = evaluator(host)
 
-        val result = ev.evaluateNumber("self.distance(self.x, self.y)", ctx())
+        assertEquals(7.0, (ev.evaluateNumber("int(7.9)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("sqrt(9)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(5.0, (ev.evaluateNumber("max(3, 5)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("min(3, 5)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("length('abc')", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(5.0, (ev.evaluateNumber("distance(0, 0, 3, 4)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(25.0, (ev.evaluateNumber("distancesquared(0, 0, 3, 4)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+    }
 
+    @Test
+    fun `rnd returns a value inside configured range`() {
+        val host = FakeHost()
+        val ev = evaluator(host)
+
+        val r = ev.evaluateNumber("rnd(10, 20)", ctx(tick = 3))
+        assertTrue(r is NumberResult.Ok)
+        val v = (r as NumberResult.Ok).value
+        assertTrue(v >= 10.0 && v <= 20.0)
+    }
+
+    @Test
+    fun `cos sin evaluate in radians`() {
+        val host = FakeHost()
+        val ev = evaluator(host)
+
+        assertEquals(1.0, (ev.evaluateNumber("cos(0)", ctx()) as NumberResult.Ok).value, 1.0E-6)
+        assertEquals(0.0, (ev.evaluateNumber("sin(0)", ctx()) as NumberResult.Ok).value, 1.0E-6)
+    }
+
+    @Test
+    fun `distanceBetween unsupported when host cannot resolve other unit`() {
+        val host = FakeHost()
+        val ev = evaluator(host)
+
+        val result = ev.evaluateNumber("distanceBetween(self, 'target')", ctx())
         assertTrue(result is NumberResult.Unsupported)
-        assertTrue((result as NumberResult.Unsupported).reason.contains("distance"))
+        assertTrue((result as NumberResult.Unsupported).reason.contains("target"))
+    }
+
+    @Test
+    fun `ammo and speed need host state and stay unsupported with reason`() {
+        val host = FakeHost()
+        val ev = evaluator(host)
+
+        val ammo = ev.evaluateNumber("self.ammo", ctx())
+        assertTrue(ammo is NumberResult.Unsupported)
+        assertTrue((ammo as NumberResult.Unsupported).reason.isNotEmpty())
+
+        val speed = ev.evaluateNumber("self.speed", ctx())
+        assertTrue(speed is NumberResult.Unsupported)
+        assertTrue((speed as NumberResult.Unsupported).reason.isNotEmpty())
     }
 
     // -------------------------------------------------------------------------
@@ -773,6 +854,7 @@ class EngineLogicTest {
         assertEquals(7.0, (ev.evaluateNumber("min(7, 10)", ctx()) as NumberResult.Ok).value, 1.0E-9)
         assertEquals(7.0, (ev.evaluateNumber("memory(saved)", ctx()) as NumberResult.Ok).value, 1.0E-9)
         assertEquals(3.0, (ev.evaluateNumber("memory(missing, default=3)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(2.0, (ev.evaluateNumber("memory(missing, index=0, default=2)", ctx()) as NumberResult.Ok).value, 1.0E-9)
     }
 
     // -------------------------------------------------------------------------
@@ -820,5 +902,174 @@ class EngineLogicTest {
 
         assertTrue(host.hostHandled.any { it.first == "spawnunit" })
         assertTrue(runner.logs.any { it.unsupported && it.message.contains("spawnunit") })
+    }
+
+    // -------------------------------------------------------------------------
+    // 13. 补齐：高度 / 标签 / 旗标 / 地形布尔（源码 HeightBoolean/TagsBoolean/HasFlagBoolean）
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `flying underwater ground derive from host height`() {
+        val ev = evaluator(FakeHost(heightField = 10.0))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.flying", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.underwater", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.ground", ctx()))
+
+        val evLow = evaluator(FakeHost(heightField = -5.0))
+        assertEquals(LogicResult.True, evLow.evaluateBoolean("self.underwater", ctx()))
+        assertEquals(LogicResult.False, evLow.evaluateBoolean("self.flying", ctx()))
+
+        val evMid = evaluator(FakeHost(heightField = 0.0))
+        assertEquals(LogicResult.True, evMid.evaluateBoolean("self.ground", ctx()))
+    }
+
+    @Test
+    fun `height boolean unsupported when host does not provide posZ`() {
+        val ev = evaluator(FakeHost())
+        val r = ev.evaluateBoolean("self.flying", ctx())
+        assertTrue(r is LogicResult.Unsupported)
+        assertTrue((r as LogicResult.Unsupported).reason.contains("posZ"))
+    }
+
+    @Test
+    fun `tags matches includes against host tag list`() {
+        val ev = evaluator(FakeHost(tagsField = "infantry, heavy"))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.tags(includes='infantry')", ctx()))
+        assertEquals(LogicResult.False, ev.evaluateBoolean("self.tags(includes='air')", ctx()))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasTags(includes='heavy')", ctx()))
+    }
+
+    @Test
+    fun `tags unsupported when host does not provide tags`() {
+        val ev = evaluator(FakeHost())
+        val r = ev.evaluateBoolean("self.tags(includes='x')", ctx())
+        assertTrue(r is LogicResult.Unsupported)
+        assertTrue((r as LogicResult.Unsupported).reason.contains("标签"))
+    }
+
+    @Test
+    fun `hasFlag reads host flag state and rejects missing id`() {
+        val ev = evaluator(FakeHost(flagField = true))
+        assertEquals(LogicResult.True, ev.evaluateBoolean("self.hasFlag(3)", ctx()))
+
+        val evUnset = evaluator(FakeHost(flagField = false))
+        assertEquals(LogicResult.False, evUnset.evaluateBoolean("self.hasFlag(3)", ctx()))
+
+        val evNoHost = evaluator(FakeHost())
+        val r = evNoHost.evaluateBoolean("self.hasFlag(3)", ctx())
+        assertTrue(r is LogicResult.Unsupported)
+
+        val rNoId = evNoHost.evaluateBoolean("self.hasFlag()", ctx())
+        assertTrue(rNoId is LogicResult.Unsupported)
+        assertTrue((rNoId as LogicResult.Unsupported).reason.contains("id"))
+    }
+
+    @Test
+    fun `isOverOpenLand reads host terrain state`() {
+        assertEquals(LogicResult.True, evaluator(FakeHost(overOpenLandField = true))
+            .evaluateBoolean("self.isOverOpenLand", ctx()))
+        val r = evaluator(FakeHost()).evaluateBoolean("self.isOverOpenLand", ctx())
+        assertTrue(r is LogicResult.Unsupported)
+    }
+
+    // -------------------------------------------------------------------------
+    // 14. 补齐：单位数值读取（队列 / 挂载 / 连接 / 建造 / 击杀 / 资源 / 序号）
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `number getters read host state`() {
+        val host = FakeHost(
+            maxShieldField = 40.0,
+            energyIncludingQueuedField = 22.0,
+            heightField = 3.0,
+            queueSizeField = 4.0,
+            attachedUnitsField = 2.0,
+            connectionsField = 1.0,
+            queuedWaypointsField = 3.0,
+            builtAmountField = 0.5,
+            killsField = 7.0,
+            transportingCountField = 5.0,
+            priceCreditsField = 120.0,
+            resources = mapOf("metal" to 88.0),
+            thisActionIdx = 2,
+        )
+        val ev = evaluator(host)
+        val num = { expr: String -> (ev.evaluateNumber(expr, ctx()) as NumberResult.Ok).value }
+        assertEquals(40.0, num("self.maxShield"))
+        assertEquals(22.0, num("self.energyIncludingQueued"))
+        assertEquals(3.0, num("self.height"))
+        assertEquals(4.0, num("self.queueSize"))
+        assertEquals(2.0, num("self.numberOfAttachedUnits"))
+        assertEquals(1.0, num("self.numberOfConnections"))
+        assertEquals(3.0, num("self.numberOfQueuedWaypoints"))
+        assertEquals(0.5, num("self.builtAmount"))
+        assertEquals(7.0, num("self.kills"))
+        assertEquals(5.0, num("self.transportingCount"))
+        assertEquals(120.0, num("self.priceCredits"))
+        assertEquals(88.0, num("self.resource(type='metal')"))
+        assertEquals(2.0, num("thisActionIndex"))
+    }
+
+    @Test
+    fun `resource unsupported when host lacks resource`() {
+        val ev = evaluator(FakeHost(resources = emptyMap()))
+        val r = ev.evaluateNumber("self.resource(type='metal')", ctx())
+        assertTrue(r is NumberResult.Unsupported)
+        assertTrue((r as NumberResult.Unsupported).reason.contains("metal"))
+    }
+
+    @Test
+    fun `number getter unsupported when host does not provide state`() {
+        val ev = evaluator(FakeHost())
+        val r = ev.evaluateNumber("self.queueSize", ctx())
+        assertTrue(r is NumberResult.Unsupported)
+    }
+
+    // -------------------------------------------------------------------------
+    // 15. 补齐：eventData 事件参数与 squareRoot 源码注册名
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `eventData reads event args with default`() {
+        val ev = evaluator(FakeHost())
+        val withArgs = LogicContext(tick = 0, eventArgs = mapOf("count" to "5", "text" to "abc"))
+        assertEquals(5.0, (ev.evaluateNumber("eventData(name='count')", withArgs) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("eventData('missing', default=3)", withArgs) as NumberResult.Ok).value, 1.0E-9)
+
+        val bad = ev.evaluateNumber("eventData('text')", withArgs)
+        assertTrue(bad is NumberResult.Unsupported)
+        assertTrue((bad as NumberResult.Unsupported).reason.contains("不是数值"))
+    }
+
+    @Test
+    fun `squareRoot registered name and sqrt alias both work`() {
+        val ev = evaluator(FakeHost())
+        assertEquals(3.0, (ev.evaluateNumber("squareRoot(9)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+        assertEquals(3.0, (ev.evaluateNumber("sqrt(9)", ctx()) as NumberResult.Ok).value, 1.0E-9)
+    }
+
+    // -------------------------------------------------------------------------
+    // 16. 目录：新增源码有据的函数/动作键；非源码键不再列入
+    // -------------------------------------------------------------------------
+
+    @Test
+    fun `catalog includes newly routed functions and source action keys`() {
+        assertTrue(LogicCatalog.booleanFunctions.containsKey("flying"))
+        assertTrue(LogicCatalog.booleanFunctions.containsKey("tags"))
+        assertTrue(LogicCatalog.booleanFunctions.containsKey("hasflag"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("queuesize"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("resource"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("eventdata"))
+        assertTrue(LogicCatalog.numberFunctions.containsKey("squareroot"))
+
+        val keys = LogicCatalog.actionKeys
+        assertTrue(keys.contains("deleteself"))
+        assertTrue(keys.contains("produceunits"))
+        assertTrue(keys.contains("fireturretxatground"))
+        assertTrue(keys.contains("sendmessageto"))
+        // 下列键在源码中并非单位动作键（spawnUnit 属投射物模板；setAnimation/资源增减为非源码命名），不应列入目录
+        assertFalse(keys.contains("setanimation"))
+        assertFalse(keys.contains("addglobalresource"))
+        assertFalse(keys.contains("setunittarget"))
     }
 }
