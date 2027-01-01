@@ -1340,34 +1340,56 @@ public class GameLogic extends GameEngine {
                         }
                     }
                 } else if (this.replayEngine.isActive()) {
-                    float var30 = float1;
-                    if (this.replayEngine.v != 1) {
-                        var30 = float1 * this.replayEngine.v;
-                    }
-
-                    if (this.gameSpeed != 1.0F) {
-                        var30 *= this.gameSpeed;
-                    }
-
-                    if (!this.shouldSkipUpdate(false)) {
-                        this.accumulator += var30;
-
-                        while (this.accumulator > this.networkEngine.getCurrentStepRate()) {
-                            this.accumulator = this.accumulator - this.networkEngine.getCurrentStepRate();
-                            if (this.networkEngine.shouldGameBePausedForPathfinding()) {
-                                break;
-                            }
-
-                            this.update(this.networkEngine.getCurrentStepRate());
-                        }
-                    }
-
-                    if (this.accumulator > 100.0F) {
-                        this.accumulator = 100.0F;
-                    }
-
-                    if (this.accumulator < 0.0F) {
+                    if (this.replayEngine.isSeeking()) {
                         this.accumulator = 0.0F;
+                        if (!this.shouldSkipUpdate(false)) {
+                            long seekStartNanos = System.nanoTime();
+                            int seekTicks = 0;
+                            while (this.replayEngine.canContinueSeek()) {
+                                if (this.networkEngine.shouldGameBePausedForPathfinding()) {
+                                    break;
+                                }
+                                this.update(this.networkEngine.getCurrentStepRate());
+                                seekTicks++;
+                                if (seekTicks >= 64) {
+                                    break;
+                                }
+                                if (System.nanoTime() - seekStartNanos >= 10_000_000L) {
+                                    break;
+                                }
+                            }
+                            this.replayEngine.finishSeekIfReached();
+                        }
+                    } else {
+                        float var30 = float1;
+                        if (this.replayEngine.v != 1) {
+                            var30 = float1 * this.replayEngine.v;
+                        }
+
+                        if (this.gameSpeed != 1.0F) {
+                            var30 *= this.gameSpeed;
+                        }
+
+                        if (!this.shouldSkipUpdate(false)) {
+                            this.accumulator += var30;
+
+                            while (this.accumulator > this.networkEngine.getCurrentStepRate()) {
+                                this.accumulator = this.accumulator - this.networkEngine.getCurrentStepRate();
+                                if (this.networkEngine.shouldGameBePausedForPathfinding()) {
+                                    break;
+                                }
+
+                                this.update(this.networkEngine.getCurrentStepRate());
+                            }
+                        }
+
+                        if (this.accumulator > 100.0F) {
+                            this.accumulator = 100.0F;
+                        }
+
+                        if (this.accumulator < 0.0F) {
+                            this.accumulator = 0.0F;
+                        }
                     }
                 } else if (!this.shouldSkipUpdate(false)) {
                     this.update(float1);

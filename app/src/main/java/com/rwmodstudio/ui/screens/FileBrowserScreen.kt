@@ -19,6 +19,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
+import com.rwmodstudio.ui.icons.ThinLineIcons
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -1670,7 +1671,7 @@ private data class FileTypeInfo(
     companion object {
         fun forType(type: FileType) = when (type) {
             FileType.FOLDER -> FileTypeInfo(Icons.Outlined.Folder, RustedAccent)
-            FileType.INI -> FileTypeInfo(Icons.Outlined.Settings, RustedPrimary)
+            FileType.INI -> FileTypeInfo(ThinLineIcons.DocumentCode, RustedPrimary)
             FileType.TEMPLATE -> FileTypeInfo(Icons.Outlined.Code, RustedSecondary)
             FileType.IMAGE -> FileTypeInfo(Icons.Outlined.Image, Color(0xFFE91E63))
             FileType.AUDIO -> FileTypeInfo(Icons.Outlined.MusicNote, Color(0xFF00BCD4))

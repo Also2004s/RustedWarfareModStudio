@@ -107,7 +107,7 @@ fun RwxBattleRoomSetupPanel(
                 title = "人机数量",
                 options = listOf(RwxBattleRoomOptions.SPECTATOR_AI_PLAYERS),
                 selected = RwxBattleRoomOptions.SPECTATOR_AI_PLAYERS,
-                label = { "$it 人机" },
+                label = { "$it" },
                 accentColor = accentColor,
                 textColor = textColor,
                 onSelect = {}
@@ -117,7 +117,7 @@ fun RwxBattleRoomSetupPanel(
                 title = "人机数量",
                 options = (RwxBattleRoomOptions.MIN_AI_PLAYERS..RwxBattleRoomOptions.MAX_AI_PLAYERS).toList(),
                 selected = options.aiPlayerCount,
-                label = { "$it 人机" },
+                label = { "$it" },
                 accentColor = accentColor,
                 textColor = textColor,
                 onSelect = { onOptionsChange(options.copy(aiPlayerCount = it)) }

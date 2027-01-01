@@ -83,6 +83,9 @@ public class RwxSessionController {
     private var replayPath: String? = null
     private var replayDebugForced: Boolean = false
     private var replayPerfActive: Boolean = false
+    private var pendingReplaySeekTick: Int = -1
+    private var pendingReplaySeekRestoreSpeed: Float = 1f
+    private var lastReplayTick: Int = 0
 
     // 宿主层 HUD 隐藏：单单位演示默认隐藏，全屏游戏（演示/回放）也隐藏；仅通过原版 ModFrontend.isNativeHudVisible 控制。
     // 宿主层局部控件可见性：仅单单位演示隐藏原版设置（暂停菜单）按钮、缩放按钮与
@@ -118,6 +121,7 @@ public class RwxSessionController {
         val playing: Boolean,
         val ended: Boolean,
         val error: String?,
+        val seeking: Boolean = false,
     )
 
     public data class ReplayDebugField(
@@ -521,6 +525,9 @@ public class RwxSessionController {
     public fun requestReplayPlayback(path: String) {
         val s = session ?: return
         resetSingleUnitDemoState()
+        pendingReplaySeekTick = -1
+        pendingReplaySeekRestoreSpeed = 1f
+        lastReplayTick = 0
         replayPath = path.trim()
         runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.resetReplayActionTrace() }
         runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.resetReplayPerf() }
@@ -530,12 +537,29 @@ public class RwxSessionController {
         s.prepareReplayAsync(replayPath ?: return, s.viewport())
     }
 
+    /** 直接从头重播当前回放文件，不做倒退或快进。 */
+    public fun restartReplay() {
+        val path = replayPath ?: return
+        val engine = runCatching { com.corrodinggames.rts.gameFramework.GameEngine.getInstance() }.getOrNull()
+        runCatching {
+            if (engine != null) {
+                engine.gameSpeed = 1f
+            }
+        }
+        requestReplayPlayback(path)
+    }
+
+    public fun rewindReplay(seconds: Int = 30) {
+        restartReplay()
+    }
+
     public fun replayStatus(path: String? = replayPath): ReplayPlaybackStatus {
         val requested = path ?: return ReplayPlaybackStatus(false, false, false, null)
         val s = session ?: return ReplayPlaybackStatus(false, false, false, null)
         val engine = runCatching { com.corrodinggames.rts.gameFramework.GameEngine.getInstance() }.getOrNull()
         val error = s.mapLoadError(requested)
         if (error != null) {
+            pendingReplaySeekTick = -1
             val alert = engine?.toastMessage?.takeIf {
                 it.isNotBlank() && (it.contains("replay", ignoreCase = true) || it.contains("Map", ignoreCase = true))
             }
@@ -549,11 +573,23 @@ public class RwxSessionController {
         val replaying = runCatching { engine?.replayEngine?.isReplaying == true }.getOrDefault(false)
         val stopped = runCatching { engine?.replayEngine?.isReplayStopped == true }.getOrDefault(false)
         val playing = replaying && !stopped
-        return ReplayPlaybackStatus(false, playing, !playing, null)
+        if (playing) {
+            lastReplayTick = maxOf(lastReplayTick, engine?.currentTick ?: 0)
+            val pendingTick = pendingReplaySeekTick
+            if (pendingTick >= 0) {
+                pendingReplaySeekTick = -1
+                val restoreSpeed = pendingReplaySeekRestoreSpeed
+                runCatching { engine?.replayEngine?.beginSeekToTick(pendingTick, restoreSpeed) }
+            }
+        }
+        val seeking = runCatching { engine?.replayEngine?.isSeeking == true }.getOrDefault(false)
+        return ReplayPlaybackStatus(false, playing, !playing, null, seeking)
     }
 
     /** 退出回放：停掉原版 ReplayEngine 会话（原版 stopAndClose）。 */
     public fun stopReplay() {
+        pendingReplaySeekTick = -1
+        lastReplayTick = 0
         runCatching {
             val engine = com.corrodinggames.rts.gameFramework.GameEngine.getInstance()
             if (engine.replayEngine?.isActive == true || engine.replayEngine?.isReplaying == true) {
@@ -1353,10 +1389,16 @@ public class RwxSessionController {
     private fun applyReplayDebugMode() {
         val engine = runCatching { com.corrodinggames.rts.gameFramework.GameEngine.getInstance() }.getOrNull() ?: return
         val replaying = runCatching { engine.replayEngine?.isReplaying == true }.getOrDefault(false)
+        val seeking = runCatching { engine.replayEngine?.isSeeking == true }.getOrDefault(false)
         if (replaying) {
             engine.isDebugTempMode = true
             replayDebugForced = true
-            if (!replayPerfActive) {
+            if (seeking) {
+                if (replayPerfActive) {
+                    runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.setReplayPerfActive(false) }
+                    replayPerfActive = false
+                }
+            } else if (!replayPerfActive) {
                 runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.setReplayPerfActive(true) }
                 replayPerfActive = true
             }

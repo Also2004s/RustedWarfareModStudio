@@ -28,6 +28,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
+import com.rwmodstudio.ui.icons.ThinLineIcons
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -1631,7 +1632,7 @@ private fun ModListCard(
     val isDir = file.isDirectory
     val isRw = file.extension.lowercase() == "rwmod"
     val isIni = file.extension.lowercase() in INI_EXTENSIONS
-    val ico = when { isDir -> Icons.Default.Folder; isRw -> Icons.Default.Archive; isIni -> Icons.Default.Description; else -> Icons.Default.InsertDriveFile }
+    val ico = when { isDir -> Icons.Default.Folder; isRw -> Icons.Default.Archive; isIni -> ThinLineIcons.DocumentCode; else -> Icons.Default.InsertDriveFile }
     val clr = when { isDir -> RustedAccent; isRw -> RustedSecondary; isIni -> RustedPrimary; else -> RustedOnBackground.copy(alpha = 0.35f) }
 
     // 首页固定「大」档位：统一 MT 管理器风格（无边框扁平），大图标 + 文件名 + 描述 + 类型行
@@ -1783,7 +1784,7 @@ private fun ModListCard(
                         }
                         onDedup?.let {
                             IconButton(onClick = it, modifier = Modifier.size(actionBtn)) {
-                                Icon(Icons.Default.FindInPage, null, Modifier.size(actionIcon), tint = RustedPrimary)
+                                Icon(ThinLineIcons.Magnifier, "查重", Modifier.size(actionIcon), tint = RustedPrimary)
                             }
                         }
                         onPack?.let {

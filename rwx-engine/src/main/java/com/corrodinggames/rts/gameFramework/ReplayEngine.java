@@ -9,6 +9,7 @@ import com.corrodinggames.rts.game.units.custom.logicBooleans.VariableScope;
 import com.corrodinggames.rts.game.units.custom.price.UnitPrice;
 import com.corrodinggames.rts.gameFramework.file.FileHelper;
 import com.corrodinggames.rts.gameFramework.network.*;
+import io.github.rwx.debug.ReplayPerfTrace;
 
 import java.io.*;
 import java.util.Iterator;
@@ -91,6 +92,10 @@ public class ReplayEngine {
     public int v = 1;
     Object M = new Object();
     public boolean N = false;
+    // 方案A倒退：重新载入回放后快速推进到目标 tick，再恢复原播放速度。
+    public volatile boolean seeking = false;
+    private volatile int seekTargetTick = -1;
+    private volatile float seekRestoreGameSpeed = 1.0f;
 
     /* JADX INFO: renamed from: a */
     public static void logInfo(String str) {
@@ -154,7 +159,64 @@ public class ReplayEngine {
         }
     }
 
-    /* JADX INFO: renamed from: a */
+    /** 开始快速快进到目标 tick；到达后恢复之前的速度（0 表示保持暂停）。 */
+    public void beginSeekToTick(int targetTick, float restoreGameSpeed) {
+        GameEngine gameEngine = GameEngine.getInstance();
+        this.seekTargetTick = targetTick;
+        this.seekRestoreGameSpeed = restoreGameSpeed;
+        if (gameEngine == null || !this.isReplaying() || this.isStopped
+                || gameEngine.currentTick >= targetTick) {
+            this.seeking = false;
+            this.seekTargetTick = -1;
+            if (gameEngine != null && this.isReplaying()) {
+                gameEngine.gameSpeed = restoreGameSpeed;
+            }
+            return;
+        }
+        this.seeking = true;
+        try {
+            ReplayPerfTrace.reset();
+            ReplayPerfTrace.setActive(false);
+        } catch (Throwable ignored) {
+        }
+    }
+
+    public boolean isSeeking() {
+        return this.seeking;
+    }
+
+    /** 是否还需要继续快进：到达目标、回放结束或被关闭时自动停止。 */
+    public boolean canContinueSeek() {
+        if (!this.seeking) {
+            return false;
+        }
+        GameEngine gameEngine = GameEngine.getInstance();
+        return gameEngine != null && this.isReplaying() && !this.isStopped
+                && gameEngine.currentTick < this.seekTargetTick;
+    }
+
+    /** 当前帧快进结束后的收尾：到达目标时恢复原速度并重置性能采集，避免把快进段算进回放性能。 */
+    public void finishSeekIfReached() {
+        if (!this.seeking) {
+            return;
+        }
+        GameEngine gameEngine = GameEngine.getInstance();
+        if (gameEngine == null || !this.isReplaying() || this.isStopped
+                || gameEngine.currentTick >= this.seekTargetTick) {
+            this.seeking = false;
+            this.seekTargetTick = -1;
+            if (gameEngine != null && this.isReplaying()) {
+                gameEngine.gameSpeed = this.seekRestoreGameSpeed;
+            }
+            try {
+                ReplayPerfTrace.reset();
+                ReplayPerfTrace.setActive(false);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
+    /** JADX INFO: renamed from: a */
     public void recordChatMessage(int i, String str, String str2, int i2) {
         ReplayWriter replayWriter = this.replayWriter;
         if (this.P && !this.isReplaying) {
@@ -298,6 +360,8 @@ public class ReplayEngine {
                 this.isStopped = false;
                 this.P = false;
                 this.isReplaying = false;
+                this.seeking = false;
+                this.seekTargetTick = -1;
                 this.replayFilePath = null;
                 this.i = 0;
                 this.checksumCounter = 0;

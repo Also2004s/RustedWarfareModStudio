@@ -97,7 +97,7 @@ import com.rwmodstudio.ui.theme.RustedBackground
 import com.rwmodstudio.ui.theme.RustedAccent
 import com.rwmodstudio.ui.theme.RustedError
 import com.rwmodstudio.ui.theme.RustedOnBackground
-import com.rwmodstudio.ui.theme.RustedPrimary
+import com.rwmodstudio.ui.theme.EngineHighlight
 import com.rwmodstudio.ui.theme.RustedSecondary
 import com.rwmodstudio.ui.theme.RustedSurface
 import io.github.rwx.BattleEntryMode
@@ -319,6 +319,7 @@ fun BuiltInEngineScreen(
     var replayLoading by remember { mutableStateOf(false) }
     var replayErrorText by remember { mutableStateOf<String?>(null) }
     var replayEnded by remember { mutableStateOf(false) }
+    var replaySeeking by remember { mutableStateOf(false) }
     var replayDebugInfo by remember { mutableStateOf<RwxSessionController.ReplayUnitDebugInfo?>(null) }
     var replayTeamKey by remember { mutableStateOf<Int?>(null) }
 
@@ -574,6 +575,7 @@ fun BuiltInEngineScreen(
             replayLoading = false
             replayErrorText = null
             replayEnded = false
+            replaySeeking = false
             replayDebugInfo = null
             return@LaunchedEffect
         }
@@ -581,6 +583,7 @@ fun BuiltInEngineScreen(
         while (replayStarted) {
             if (!controller.isAttached) {
                 replayLoading = true
+                replaySeeking = false
                 replayDebugInfo = null
                 delay(100)
                 continue
@@ -588,6 +591,7 @@ fun BuiltInEngineScreen(
             val status = controller.replayStatus(replayPath)
             replayLoading = status.loading
             replayEnded = status.ended
+            replaySeeking = status.seeking
             if (status.error != null) {
                 replayErrorText = friendlyReplayError(status.error)
                 replayDebugInfo = null
@@ -893,6 +897,7 @@ fun BuiltInEngineScreen(
                     replayLoading = replayLoading,
                     replayErrorText = replayErrorText,
                     replayEnded = replayEnded,
+                    replaySeeking = replaySeeking,
                     replayFiles = replayFiles,
                     replayDirs = replayDirs,
                     replayScanning = replayScanning,
@@ -905,12 +910,13 @@ fun BuiltInEngineScreen(
                         demoStarted = false; fullDemo = false; waterDemo = false; demoStatus = null
                         hasSuspendedSession = false; demoUnitName = null
                         replayPath = file.absolutePath
-                        replayLoading = true; replayErrorText = null; replayEnded = false
+                        replayLoading = true; replayErrorText = null; replayEnded = false; replaySeeking = false
                         replayStarted = true
                     },
+                    onRewindReplay = { controller.restartReplay() },
                     onStopReplay = {
                         controller.stopReplay(); controller.detach()
-                        replayStarted = false; replayPath = null; replayLoading = false; replayErrorText = null; replayEnded = false
+                        replayStarted = false; replayPath = null; replayLoading = false; replayErrorText = null; replayEnded = false; replaySeeking = false
                     },
                     onReplayError = { msg ->
                         replayLoading = false
@@ -970,7 +976,7 @@ fun BuiltInEngineScreen(
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(30.dp))
+                                CircularProgressIndicator(color = EngineHighlight, modifier = Modifier.size(30.dp))
                                 Spacer(Modifier.height(8.dp))
                                 Text("正在加载模组…", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.65f))
                             }
@@ -1075,7 +1081,7 @@ fun BuiltInEngineScreen(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
-                                        CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(30.dp))
+                                        CircularProgressIndicator(color = EngineHighlight, modifier = Modifier.size(30.dp))
                                         Spacer(Modifier.height(8.dp))
                                         Text("正在加载模组…", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.65f))
                                     }
@@ -1213,7 +1219,7 @@ private fun EngineCard(
 private fun SectionHeader(
     title: String,
     subtitle: String? = null,
-    accent: Color = RustedPrimary,
+    accent: Color = EngineHighlight,
     badge: String? = null
 ) {
     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1437,20 +1443,16 @@ private fun StatsCard(
                 onToggle = { onPersistenceChange(!persistenceEnabled) },
             )
             Spacer(Modifier.width(4.dp))
-            Surface(
-                color = RustedPrimary.copy(alpha = 0.12f),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, RustedPrimary.copy(alpha = 0.32f)),
-                onClick = onRefresh
+            Row(
+                Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(onClick = onRefresh)
+                    .padding(horizontal = 6.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    Modifier.padding(horizontal = 7.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Icon(Icons.Default.Refresh, null, Modifier.size(12.dp), tint = RustedPrimary)
-                    Spacer(Modifier.width(3.dp))
-                    Text("重载", fontSize = 9.sp, color = RustedPrimary, fontWeight = FontWeight.Medium)
-                }
+                Icon(Icons.Default.Refresh, null, Modifier.size(12.dp), tint = EngineHighlight)
+                Spacer(Modifier.width(3.dp))
+                Text("重载", fontSize = 9.sp, color = EngineHighlight, fontWeight = FontWeight.Medium)
             }
             Spacer(Modifier.width(6.dp))
             Button(
@@ -1459,12 +1461,12 @@ private fun StatsCard(
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RustedPrimary,
-                    contentColor = Color.White
+                    containerColor = EngineHighlight,
+                    contentColor = Color(0xFF161616)
                 ),
                 modifier = Modifier.height(28.dp)
             ) {
-                Text("开始演示", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                Text("开始演示", fontSize = 10.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF161616))
             }
         }
         if (openedUnitConfig == null && !loading && r != null) {
@@ -1572,11 +1574,11 @@ private fun SandboxPanel(
                         .height(28.dp)
                         .clip(RoundedCornerShape(7.dp))
                         .clickable(enabled = enabled) { item?.let { invoke(it) } },
-                    color = if (active) RustedPrimary.copy(alpha = 0.20f) else engineCardColor(),
+                    color = if (active) EngineHighlight.copy(alpha = 0.20f) else engineCardColor(),
                     shape = RoundedCornerShape(7.dp),
                     border = BorderStroke(
                         1.dp,
-                        if (active) RustedPrimary.copy(alpha = 0.55f)
+                        if (active) EngineHighlight.copy(alpha = 0.55f)
                         else RustedOnBackground.copy(alpha = 0.10f)
                     )
                 ) {
@@ -1586,7 +1588,7 @@ private fun SandboxPanel(
                             fontSize = 10.sp,
                             color = when {
                                 !enabled -> RustedOnBackground.copy(alpha = 0.32f)
-                                active -> RustedPrimary
+                                active -> EngineHighlight
                                 else -> RustedOnBackground.copy(alpha = 0.88f)
                             },
                             fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
@@ -1648,11 +1650,11 @@ private fun SandboxPanel(
                             .heightIn(min = 28.dp)
                             .clip(RoundedCornerShape(7.dp))
                             .clickable(enabled = enabled) { invoke(item) },
-                        color = if (active) RustedPrimary.copy(alpha = 0.20f) else engineCardColor(),
+                        color = if (active) EngineHighlight.copy(alpha = 0.20f) else engineCardColor(),
                         shape = RoundedCornerShape(7.dp),
                         border = BorderStroke(
                             1.dp,
-                            if (active) RustedPrimary.copy(alpha = 0.55f)
+                            if (active) EngineHighlight.copy(alpha = 0.55f)
                             else RustedOnBackground.copy(alpha = 0.10f)
                         )
                     ) {
@@ -1666,7 +1668,7 @@ private fun SandboxPanel(
                                 lineHeight = 11.sp,
                                 color = when {
                                     !enabled -> RustedOnBackground.copy(alpha = 0.32f)
-                                    active -> RustedPrimary
+                                    active -> EngineHighlight
                                     else -> RustedOnBackground.copy(alpha = 0.88f)
                                 },
                                 textAlign = TextAlign.Center,
@@ -1732,7 +1734,7 @@ private fun UnitPanel(
                                 .padding(vertical = 2.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(
-                                    if (isSelected) RustedPrimary.copy(alpha = 0.15f)
+                                    if (isSelected) EngineHighlight.copy(alpha = 0.15f)
                                     else Color.Transparent
                                 )
                                 .clickable { onSelect(index) }
@@ -1744,7 +1746,7 @@ private fun UnitPanel(
                                     .width(3.dp)
                                     .height(24.dp)
                                     .clip(RoundedCornerShape(2.dp))
-                                    .background(if (isSelected) RustedPrimary else RustedOnBackground.copy(alpha = 0.14f))
+                                    .background(if (isSelected) EngineHighlight else RustedOnBackground.copy(alpha = 0.14f))
                             )
                             Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
@@ -1752,7 +1754,7 @@ private fun UnitPanel(
                                     name,
                                     fontSize = 12.sp,
                                     fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (isSelected) RustedPrimary else RustedOnBackground,
+                                    color = if (isSelected) EngineHighlight else RustedOnBackground,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -1768,7 +1770,7 @@ private fun UnitPanel(
                                 Icon(
                                     Icons.Default.Check,
                                     contentDescription = null,
-                                    tint = RustedPrimary,
+                                    tint = EngineHighlight,
                                     modifier = Modifier.size(14.dp)
                                 )
                             }
@@ -1832,9 +1834,9 @@ private fun VerticalUnitDetail(modifier: Modifier, config: CustomUnitConfig) {
                 pair.forEach { (label, value) ->
                     Surface(
                         modifier = Modifier.weight(1f),
-                        color = RustedPrimary.copy(alpha = 0.08f),
+                        color = EngineHighlight.copy(alpha = 0.08f),
                         shape = RoundedCornerShape(9.dp),
-                        border = BorderStroke(1.dp, RustedPrimary.copy(alpha = 0.16f))
+                        border = BorderStroke(1.dp, EngineHighlight.copy(alpha = 0.16f))
                     ) {
                         Column(Modifier.padding(horizontal = 8.dp, vertical = 6.dp)) {
                             Text(label, fontSize = 9.sp, color = RustedOnBackground.copy(alpha = 0.55f), maxLines = 1)
@@ -1842,7 +1844,7 @@ private fun VerticalUnitDetail(modifier: Modifier, config: CustomUnitConfig) {
                                 value,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = RustedPrimary,
+                                color = EngineHighlight,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1919,6 +1921,7 @@ private fun DemoPanel(
     replayLoading: Boolean,
     replayErrorText: String?,
     replayEnded: Boolean,
+    replaySeeking: Boolean,
     replayFiles: List<RwxReplayLocator.ReplayEntry>,
     replayDirs: List<File>,
     replayScanning: Boolean,
@@ -1926,6 +1929,7 @@ private fun DemoPanel(
     onRefreshReplays: () -> Unit,
     onImportReplay: () -> Unit,
     onStartReplay: (File) -> Unit,
+    onRewindReplay: () -> Unit,
     onStopReplay: () -> Unit,
     onReplayError: (String) -> Unit,
     onDeleteReplay: (File) -> Unit,
@@ -1964,6 +1968,8 @@ private fun DemoPanel(
             replayLoading = replayLoading,
             replayErrorText = replayErrorText,
             replayEnded = replayEnded,
+            replaySeeking = replaySeeking,
+            onRewindReplay = onRewindReplay,
             onStopReplay = onStopReplay,
             onReplayError = onReplayError,
             fullscreen = fullscreen,
@@ -2015,79 +2021,6 @@ private fun DemoPanel(
         modifier.padding(horizontal = 10.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // ===== 演示配置卡片 =====
-        EngineCard {
-            SectionHeader(title = "演示配置")
-            Spacer(Modifier.height(6.dp))
-            Surface(
-                color = RustedBackground,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, RustedOnBackground.copy(alpha = 0.08f))
-            ) {
-                Row(
-                    Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("倍速", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.62f))
-                    Text(
-                        "${"%.1f".format(demoSpeed)}倍",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = RustedPrimary,
-                        modifier = Modifier.padding(start = 6.dp)
-                    )
-                    Slider(
-                        value = demoSpeed,
-                        onValueChange = onSpeedChange,
-                        valueRange = 0.2f..30f,
-                        modifier = Modifier.weight(1f).height(28.dp).padding(horizontal = 6.dp)
-                    )
-                    listOf(0.2f, 1f, 30f).forEach { v ->
-                        Surface(
-                            color = RustedPrimary.copy(alpha = if (demoSpeed == v) 0.20f else 0.07f),
-                            shape = RoundedCornerShape(7.dp),
-                            onClick = { onSpeedChange(v) }
-                        ) {
-                            Text(
-                                if (v == 1f) "1倍" else if (v == 0.2f) "0.2倍" else "30倍",
-                                fontSize = 9.sp,
-                                color = RustedPrimary,
-                                fontWeight = FontWeight.Medium,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-                        Spacer(Modifier.width(3.dp))
-                    }
-                }
-            }
-            Spacer(Modifier.height(6.dp))
-            EngineTargetPresetPicker(
-                presets = targetPresets,
-                selectedId = selectedTargetPresetId,
-                unitNameResolver = unitNameResolver,
-                onSelect = onTargetPresetSelect,
-                onCreate = onCreateTargetPreset,
-                onDelete = onDeleteTargetPreset,
-                modifier = Modifier.fillMaxWidth(),
-            )
-            Spacer(Modifier.height(6.dp))
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text("标靶开关", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.62f))
-                Spacer(Modifier.width(6.dp))
-                EngineTargetToggleChip(
-                    text = "前0.2s无敌：" + if (targetInvulnerable) "开" else "关",
-                    checked = targetInvulnerable,
-                    onToggle = { onTargetInvulnerableChange(!targetInvulnerable) },
-                )
-                Spacer(Modifier.width(4.dp))
-                EngineTargetToggleChip(
-                    text = "死亡后复活：" + if (targetRespawn) "开" else "关",
-                    checked = targetRespawn,
-                    onToggle = { onTargetRespawnChange(!targetRespawn) },
-                )
-            }
-        }
-
         // ===== 真实对局卡片 =====
         EngineCard {
             SectionHeader(title = "真实对局")
@@ -2098,7 +2031,7 @@ private fun DemoPanel(
                     Text("存档选择器", fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.62f))
                     Spacer(Modifier.weight(1f))
                     Surface(
-                        color = RustedPrimary.copy(alpha = 0.10f),
+                        color = EngineHighlight.copy(alpha = 0.10f),
                         shape = RoundedCornerShape(8.dp),
                         onClick = onRefreshSaves,
                         enabled = !saveScanning
@@ -2106,7 +2039,7 @@ private fun DemoPanel(
                         Text(
                             if (saveScanning) "扫描…" else "刷新",
                             fontSize = 9.sp,
-                            color = RustedPrimary,
+                            color = EngineHighlight,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                         )
                     }
@@ -2118,7 +2051,7 @@ private fun DemoPanel(
                     onSelect = { path -> onBattleRoomOptionsChange(battleRoomOptions.copy(saveFilePath = path)) },
                     scanning = saveScanning,
                     warnings = saveWarnings,
-                    accentColor = RustedPrimary,
+                    accentColor = EngineHighlight,
                     textColor = RustedOnBackground,
                     modifier = Modifier.fillMaxWidth(),
                 )
@@ -2145,7 +2078,7 @@ private fun DemoPanel(
                     RwxBattleRoomSetupPanel(
                         options = battleRoomOptions,
                         onOptionsChange = onBattleRoomOptionsChange,
-                        accentColor = RustedPrimary,
+                        accentColor = EngineHighlight,
                         textColor = RustedOnBackground,
                         modifier = Modifier.padding(vertical = 1.dp),
                     )
@@ -2169,17 +2102,16 @@ private fun DemoPanel(
                 },
                 shape = RoundedCornerShape(10.dp),
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = RustedPrimary,
-                    contentColor = Color.White
+                    containerColor = EngineHighlight,
+                    contentColor = Color(0xFF161616)
                 ),
                 modifier = Modifier.fillMaxWidth().height(44.dp)
             ) {
                 Text(
-                    if (savedGameMode) "继续开始"
-                    else "开始真实对局",
+                    if (savedGameMode) "继续" else "开始",
                     fontSize = 13.sp,
                     fontWeight = FontWeight.SemiBold,
-                    color = Color.White
+                    color = Color(0xFF161616)
                 )
             }
             demoStatus?.let {
@@ -2256,7 +2188,7 @@ private fun DemoActiveView(
     onReloaded: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
-    val headerText = if (fullDemo) "真实对局（${battleEntryModeLabel(battleRoomOptions.entryMode)}）"
+    val headerText = if (fullDemo) battleEntryModeLabel(battleRoomOptions.entryMode)
         else "单位演示 · " + (activeDemoUnitName ?: openedUnitConfig?.let { RwxUnitFields.displayName(it) } ?: "未知单位")
     val selectedPreset = EngineTargetPresetStore.resolveSelected(targetPresets, selectedTargetPresetId)
     var pendingPlacement by remember { mutableStateOf(controller.isPendingTargetPlacement) }
@@ -2312,7 +2244,7 @@ private fun DemoActiveView(
                             icon = Icons.Default.Settings,
                             contentDescription = "游戏设置",
                             onClick = { controlsExpanded = !controlsExpanded },
-                            tint = if (controlsExpanded) RustedPrimary else Color.White,
+                            tint = if (controlsExpanded) EngineHighlight else Color.White,
                         )
                     }
                     if (controlsExpanded) {
@@ -2501,17 +2433,7 @@ private fun DemoActiveView(
                                 controller.setDemoSpeed(demoSpeed)
                                 controller.setDemoPaused(demoPaused)
                                 controller.showGame(true)
-                                if (demoStatus?.contains("回退") != true) {
-                                    val targetLabel = if (battleRoomOptions.entryMode == BattleEntryMode.SavedGame) {
-                                        battleRoomOptions.saveFilePath?.let { File(it).name } ?: "未选择存档"
-                                    } else {
-                                        battleMapLabel.ifBlank { "遭遇战地图" }
-                                    }
-                                    onStatus(
-                                        if (fullDemo) "真实对局已开始（${battleEntryModeLabel(battleRoomOptions.entryMode)}）：$targetLabel"
-                                        else "单位演示已开始：${openedUnitConfig?.let { RwxUnitFields.displayName(it) } ?: "当前文件不含单位配置"}"
-                                    )
-                                }
+                                onStatus(null)
                             }
                         }.onFailure { onStatus("启动失败：${it.message ?: it.javaClass.simpleName}") }
                     }
@@ -2596,7 +2518,7 @@ private fun EngineTargetToggleChip(
     text: String,
     checked: Boolean,
     onToggle: () -> Unit,
-    accentColor: Color = RustedPrimary,
+    accentColor: Color = EngineHighlight,
     textColor: Color = RustedOnBackground,
 ) {
     FilterChip(
@@ -2684,6 +2606,8 @@ private fun ReplayActiveView(
     replayLoading: Boolean,
     replayErrorText: String?,
     replayEnded: Boolean,
+    replaySeeking: Boolean,
+    onRewindReplay: () -> Unit,
     onStopReplay: () -> Unit,
     onReplayError: (String) -> Unit,
     fullscreen: Boolean = false,
@@ -2701,30 +2625,20 @@ private fun ReplayActiveView(
                 .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (replayLoading) {
-                CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
-                Spacer(Modifier.width(6.dp))
-            }
             Text(
-                "回放：$replayName · ${when {
-                    replayLoading -> "加载中…"
-                    replayEnded -> "已结束"
-                    else -> "播放中"
-                }}",
+                "回放：$replayName",
                 fontSize = 11.sp,
                 color = Color.White,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
-            Box(
-                Modifier.clip(RoundedCornerShape(4.dp))
-                    .background(RustedPrimary.copy(alpha = 0.22f))
-                    .padding(horizontal = 4.dp, vertical = 1.dp)
+            TextButton(
+                onClick = onRewindReplay,
+                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
             ) {
-                Text("调试：开", fontSize = 8.5.sp, color = RustedPrimary)
+                Text("重播", fontSize = 11.sp, color = Color.White)
             }
-            Spacer(Modifier.width(4.dp))
             TextButton(
                 onClick = onStopReplay,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
@@ -2748,7 +2662,13 @@ private fun ReplayActiveView(
                     Spacer(Modifier.height(8.dp))
                     Text(replayErrorText, fontSize = 12.sp, color = RustedOnBackground, textAlign = TextAlign.Center)
                     Spacer(Modifier.height(16.dp))
-                    Button(onClick = onStopReplay, colors = ButtonDefaults.buttonColors(containerColor = RustedPrimary)) {
+                    Button(
+                        onClick = onStopReplay,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EngineHighlight,
+                            contentColor = Color(0xFF161616)
+                        )
+                    ) {
                         Text("退出回放", fontSize = 12.sp)
                     }
                 }
@@ -2775,7 +2695,7 @@ private fun ReplayActiveView(
                             .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
-                        CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
+                        CircularProgressIndicator(color = EngineHighlight, modifier = Modifier.size(24.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.height(6.dp))
                         Text("正在加载回放…", fontSize = 11.sp, color = Color.White)
                     }
@@ -3496,40 +3416,30 @@ private fun ReplaySection(
         )
         Spacer(Modifier.height(7.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-            Surface(
-                color = RustedPrimary.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, RustedPrimary.copy(alpha = 0.22f)),
-                onClick = onRefresh,
-                enabled = !replayScanning
-            ) {
-                Text(
-                    if (replayScanning) "扫描中…" else "刷新列表",
-                    fontSize = 9.sp,
-                    color = RustedPrimary,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                )
-            }
-            Surface(
-                color = RustedPrimary.copy(alpha = 0.10f),
-                shape = RoundedCornerShape(8.dp),
-                border = BorderStroke(1.dp, RustedPrimary.copy(alpha = 0.22f)),
-                onClick = onImport,
-                enabled = !replayImporting
-            ) {
-                Text(
-                    if (replayImporting) "导入中…" else "导入 .replay",
-                    fontSize = 9.sp,
-                    color = RustedPrimary,
-                    fontWeight = FontWeight.Medium,
-                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
-                )
-            }
+            Text(
+                if (replayScanning) "扫描中…" else "刷新列表",
+                fontSize = 9.sp,
+                color = EngineHighlight,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = !replayScanning) { onRefresh() }
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+            )
+            Text(
+                if (replayImporting) "导入中…" else "导入 .replay",
+                fontSize = 9.sp,
+                color = EngineHighlight,
+                fontWeight = FontWeight.Medium,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(4.dp))
+                    .clickable(enabled = !replayImporting) { onImport() }
+                    .padding(horizontal = 6.dp, vertical = 5.dp)
+            )
         }
         if (replayScanning && replayFiles.isEmpty()) {
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(vertical = 6.dp)) {
-                CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
+                CircularProgressIndicator(color = EngineHighlight, modifier = Modifier.size(14.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(6.dp))
                 Text("正在扫描回放目录…", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.65f))
             }
@@ -3563,20 +3473,12 @@ private fun ReplaySection(
                         Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Box(
-                            Modifier
-                                .size(26.dp)
-                                .clip(RoundedCornerShape(8.dp))
-                                .background(RustedSecondary.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                Icons.Default.PlayArrow,
-                                contentDescription = null,
-                                tint = RustedSecondary,
-                                modifier = Modifier.size(17.dp)
-                            )
-                        }
+                        Icon(
+                            Icons.Default.PlayArrow,
+                            contentDescription = null,
+                            tint = EngineHighlight,
+                            modifier = Modifier.size(20.dp)
+                        )
                         Spacer(Modifier.width(8.dp))
                         Column(Modifier.weight(1f)) {
                             Text(
@@ -3595,18 +3497,15 @@ private fun ReplaySection(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        Surface(
-                            color = RustedError.copy(alpha = 0.10f),
-                            shape = RoundedCornerShape(7.dp),
-                            onClick = { pendingDelete = entry }
-                        ) {
-                            Text(
-                                "删除",
-                                fontSize = 9.sp,
-                                color = RustedError,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
-                            )
-                        }
+                        Text(
+                            "删除",
+                            fontSize = 9.sp,
+                            color = RustedError,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable { pendingDelete = entry }
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }
@@ -3840,7 +3739,7 @@ private fun MessageList(
                             Text(
                                 "${location.file.name}:${location.line}",
                                 fontSize = 9.sp,
-                                color = RustedPrimary.copy(alpha = 0.78f),
+                                color = EngineHighlight.copy(alpha = 0.78f),
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -3851,7 +3750,7 @@ private fun MessageList(
                         Text(
                             "定位",
                             fontSize = 10.sp,
-                            color = RustedPrimary,
+                            color = EngineHighlight,
                             fontWeight = FontWeight.Medium
                         )
                     }

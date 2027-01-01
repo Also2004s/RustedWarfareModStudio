@@ -4,6 +4,7 @@ import androidx.compose.ui.graphics.Color
 import com.rwmodstudio.core.ThemeState
 
 val RustedPrimary = Color(0xFF569CD6)
+val EngineHighlight: Color get() = if (ThemeState.isDark) Color(0xFFF2E7D6) else RustedPrimary
 val RustedSecondary = Color(0xFF4EC9B0)
 val RustedAccent = Color(0xFFDCB468)
 val RustedError = Color(0xFFF44747)

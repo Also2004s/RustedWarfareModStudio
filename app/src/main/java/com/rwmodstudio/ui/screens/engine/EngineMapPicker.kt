@@ -33,9 +33,9 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.feature.engine.RwxDemoMapLocator
+import com.rwmodstudio.ui.theme.EngineHighlight
 import com.rwmodstudio.ui.theme.RustedBackground
 import com.rwmodstudio.ui.theme.RustedOnBackground
-import com.rwmodstudio.ui.theme.RustedPrimary
 
 /**
  * 可搜索的地图选择器（真实对局模拟）。
@@ -107,7 +107,7 @@ fun EngineMapPicker(
                             selected?.let { optionLabel(it) }
                                 ?: if (scanning) "扫描地图中…" else "$placeholder ▾",
                             fontSize = 11.sp,
-                            color = RustedPrimary,
+                            color = EngineHighlight,
                             fontWeight = FontWeight.Medium,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -134,9 +134,9 @@ fun EngineMapPicker(
                                     color = RustedOnBackground
                                 ),
                                 colors = OutlinedTextFieldDefaults.colors(
-                                    focusedBorderColor = RustedPrimary,
+                                    focusedBorderColor = EngineHighlight,
                                     unfocusedBorderColor = RustedOnBackground.copy(alpha = 0.2f),
-                                    cursorColor = RustedPrimary
+                                    cursorColor = EngineHighlight
                                 )
                             )
                             if (filtered.isEmpty()) {
@@ -180,7 +180,7 @@ fun EngineMapPicker(
                     }
                 }
                 Surface(
-                    color = RustedPrimary.copy(alpha = 0.10f),
+                    color = EngineHighlight.copy(alpha = 0.10f),
                     shape = RoundedCornerShape(8.dp),
                     onClick = onRefresh,
                     enabled = !scanning
@@ -188,7 +188,7 @@ fun EngineMapPicker(
                     Text(
                         if (scanning) "扫描…" else "刷新",
                         fontSize = 9.sp,
-                        color = RustedPrimary,
+                        color = EngineHighlight,
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
                     )
                 }
