@@ -1,0 +1,323 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>内置游戏引擎 · 方案 B 互动演示</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  body {
+    font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: #141414;
+    color: #d4d4d4;
+    min-height: 100vh;
+    display: flex; flex-direction: column; align-items: center;
+    padding: 22px 16px 30px;
+  }
+  .head { text-align: center; margin-bottom: 14px; }
+  .head h1 { font-size: 19px; font-weight: 600; letter-spacing: .3px; }
+  .head p { font-size: 11px; color: #858585; margin-top: 5px; }
+  .phone {
+    width: 380px; height: 760px; border-radius: 34px; overflow: hidden;
+    background: #1e1e1e; position: relative;
+    border: 9px solid #2a2a2a;
+    box-shadow: 0 18px 55px rgba(0,0,0,.55);
+  }
+  .statusbar { height: 24px; background: #1e1e1e; display: flex; align-items: center; justify-content: space-between; padding: 0 16px; font-size: 10px; color: #a0a0a0; font-weight: 600; }
+  .topbar { height: 42px; background: #1e1e1e; display: flex; align-items: center; gap: 8px; padding: 0 10px; border-bottom: 1px solid #2b2b2b; }
+  .topbar .back { width: 26px; height: 26px; display: flex; align-items: center; justify-content: center; font-size: 20px; color: #d4d4d4; cursor: pointer; }
+  .topbar .title { font-size: 16px; font-weight: 500; letter-spacing: .2px; }
+  .topbar .spacer { flex: 1; }
+  .topbar .more { font-size: 16px; color: #8a8a8a; padding: 0 6px; }
+  .screen { height: calc(760px - 24px - 42px - 18px); background: #1e1e1e; position: relative; overflow: hidden; }
+  .scroll { height: 100%; overflow-y: auto; padding: 10px 12px 62px; scrollbar-width: none; }
+  .scroll::-webkit-scrollbar { display: none; }
+
+  .seg { display: flex; gap: 3px; background: #252526; border: 1px solid #333; border-radius: 10px; padding: 3px; margin-bottom: 10px; }
+  .seg button { flex: 1; border: 0; background: transparent; color: #929292; font-family: inherit; font-size: 12px; padding: 7px 0; border-radius: 7px; cursor: pointer; }
+  .seg button.on { background: #3a3d41; color: #e0e0e0; font-weight: 600; }
+
+  .card { background: #252526; border: 1px solid rgba(212,212,212,.10); border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+  .lab { font-size: 10px; letter-spacing: .5px; color: #868686; margin-bottom: 8px; }
+  .row { display: flex; align-items: center; justify-content: space-between; }
+  .unit-name { font-size: 14px; color: #e0e0e0; font-weight: 600; }
+  .unit-type { font-size: 10px; color: #878787; margin-top: 3px; }
+  .linkbtn { border: 1px solid rgba(86,156,214,.35); background: transparent; color: #569cd6; font-family: inherit; font-size: 12px; padding: 5px 10px; border-radius: 7px; cursor: pointer; }
+  .primary { width: 100%; height: 45px; border: 0; border-radius: 10px; background: #569cd6; color: #fff; font-family: inherit; font-size: 14px; font-weight: 600; cursor: pointer; margin-bottom: 10px; }
+  .primary:active { background: #4b8bc1; }
+  .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .chip { background: #1e1e1e; border: 1px solid #343434; border-radius: 8px; padding: 9px 10px; }
+  .chip span { display: block; font-size: 9px; color: #858585; }
+  .chip b { display: block; font-size: 12px; font-weight: 500; color: #d4d4d4; margin-top: 3px; }
+  .mono { font-family: "Consolas", "Cascadia Mono", monospace; }
+  .mapname { font-size: 12px; font-weight: 500; color: #d4d4d4; }
+  .mapsub { font-size: 10px; color: #858585; margin-top: 3px; }
+  .badge { position: absolute; right: 12px; bottom: 12px; background: #252526; border: 1px solid rgba(212,212,212,.14); border-radius: 16px; padding: 7px 11px; font-size: 11px; color: #dcb468; cursor: pointer; box-shadow: 0 4px 14px rgba(0,0,0,.35); }
+  .badge b { color: #4ec9b0; font-weight: 500; }
+
+  /* demo view */
+  .demo-view { padding: 10px 12px; height: 100%; display: flex; flex-direction: column; gap: 9px; }
+  .viewport { position: relative; flex: 1; min-height: 280px; border-radius: 14px; border: 1px solid #333; overflow: hidden;
+    background:
+      linear-gradient(rgba(86,156,214,.08) 1px, transparent 1px),
+      linear-gradient(90deg, rgba(86,156,214,.08) 1px, transparent 1px),
+      radial-gradient(circle at 50% 45%, #29323a 0%, #1a1e22 70%);
+    background-size: 26px 26px, 26px 26px, 100% 100%;
+  }
+  .viewport .hud { position: absolute; left: 10px; top: 10px; font-size: 10px; color: #b7c2ce; background: rgba(0,0,0,.35); padding: 3px 7px; border-radius: 5px; }
+  .viewport .speed { position: absolute; right: 10px; top: 10px; font-size: 10px; color: #4ec9b0; background: rgba(0,0,0,.35); padding: 3px 7px; border-radius: 5px; }
+  .unit-pin { position: absolute; left: 38%; top: 44%; width: 46px; height: 46px; border-radius: 10px; border: 2px solid #569cd6; background: rgba(86,156,214,.22); display: flex; align-items: center; justify-content: center; color: #cfe6ff; font-size: 14px; font-weight: 700; box-shadow: 0 0 0 4px rgba(86,156,214,.10); }
+  .unit-pin small { position: absolute; top: 50px; white-space: nowrap; font-size: 9px; color: #cfe6ff; font-weight: 400; }
+  .target-pin { position: absolute; left: 64%; top: 42%; width: 34px; height: 34px; border-radius: 50%; border: 2px dashed #dcb468; background: rgba(220,180,104,.16); display: flex; align-items: center; justify-content: center; color: #ffe0a6; font-size: 11px; }
+  .target-pin small { position: absolute; top: 38px; white-space: nowrap; font-size: 9px; color: #ffe0a6; font-weight: 400; }
+  .demo-actions { display: flex; gap: 8px; }
+  .btn-ghost { flex: 1; height: 40px; border-radius: 9px; border: 1px solid #3c3c3c; background: #252526; color: #d4d4d4; font-family: inherit; font-size: 12px; cursor: pointer; }
+  .btn-main { flex: 1.4; height: 40px; border-radius: 9px; border: 0; background: #569cd6; color: #fff; font-family: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+  .demo-hint { font-size: 10px; color: #858585; text-align: center; }
+
+  /* empty tab views */
+  .simple-title { font-size: 14px; font-weight: 600; color: #e0e0e0; margin: 2px 2px 8px; }
+  .listrow { display: flex; align-items: center; justify-content: space-between; padding: 10px 2px; border-bottom: 1px solid #303030; }
+  .listrow:last-child { border-bottom: none; }
+  .listrow .n { font-size: 12px; color: #d4d4d4; }
+  .listrow .s { font-size: 10px; color: #858585; margin-top: 3px; }
+  .tag { font-size: 10px; color: #569cd6; border: 1px solid rgba(86,156,214,.3); border-radius: 5px; padding: 2px 6px; }
+
+  /* bottom sheet */
+  .scrim { position: absolute; inset: 0; background: rgba(0,0,0,.45); opacity: 0; pointer-events: none; transition: opacity .18s; z-index: 20; }
+  .scrim.show { opacity: 1; pointer-events: auto; }
+  .sheet { position: absolute; left: 0; right: 0; bottom: 0; max-height: 70%; background: #252526; border-radius: 20px 20px 0 0; border-top: 1px solid rgba(212,212,212,.12); transform: translateY(102%); transition: transform .2s ease; z-index: 21; display: flex; flex-direction: column; }
+  .sheet.show { transform: translateY(0); }
+  .sheet .handle { width: 34px; height: 4px; background: #4a4a4a; border-radius: 2px; margin: 9px auto 5px; }
+  .sheet .sheet-title { font-size: 13px; font-weight: 600; padding: 3px 14px 8px; color: #e0e0e0; }
+  .sheet .sheet-tabs { display: flex; gap: 14px; padding: 0 14px 8px; border-bottom: 1px solid #333; font-size: 11px; color: #8a8a8a; }
+  .sheet .sheet-tabs span.on { color: #569cd6; border-bottom: 2px solid #569cd6; padding-bottom: 5px; margin-bottom: -9px; }
+  .sheet .sheet-body { padding: 6px 14px 16px; overflow-y: auto; }
+  .pick { display: flex; align-items: center; gap: 9px; padding: 9px 4px; border-radius: 8px; cursor: pointer; }
+  .pick:hover { background: #2d2d2d; }
+  .pick .box { width: 30px; height: 30px; border-radius: 7px; background: #1e1e1e; border: 1px solid #3c3c3c; display: flex; align-items: center; justify-content: center; color: #569cd6; font-size: 11px; }
+  .pick .txt b { display: block; font-size: 12px; color: #d4d4d4; font-weight: 500; }
+  .pick .txt span { display: block; font-size: 10px; color: #858585; margin-top: 2px; }
+  .pick .check { margin-left: auto; color: #569cd6; font-size: 13px; }
+  .msg { padding: 9px 4px; border-bottom: 1px solid #303030; font-size: 11px; color: #bdbdbd; line-height: 1.5; }
+  .msg:last-child { border-bottom: none; }
+  .msg b { display: block; font-size: 10px; color: #569cd6; font-weight: 500; margin-bottom: 3px; }
+  .msg.warn b { color: #dcb468; }
+  .empty { padding: 18px 4px; text-align: center; font-size: 11px; color: #7c7c7c; }
+</style>
+</head>
+<body>
+  <div class="head">
+    <h1>方案 B · 卡片分区 + 底部抽屉</h1>
+    <p>可点击体验：切换页签、更换单位、开始演示、查看错误与警告</p>
+  </div>
+
+  <div class="phone">
+    <div class="statusbar"><span>9:41</span><span>Wi‑Fi ▮▮▮</span></div>
+    <div class="topbar"><div class="back" onclick="exitDemo()">‹</div><div class="title">内置游戏引擎</div><div class="spacer"></div><div class="more">⋯</div></div>
+    <div class="screen" id="screen">
+      <div class="scroll" id="mainScroll">
+        <div class="seg" id="seg">
+          <button class="on" data-tab="unit">单位</button>
+          <button data-tab="demo">演示</button>
+          <button data-tab="match">对局</button>
+          <button data-tab="replay">回放</button>
+        </div>
+        <div id="tabContent"></div>
+      </div>
+      <div class="badge" id="badge" onclick="openSheet('msg')">错误 <b>0</b> · 警告 <b>2</b></div>
+
+      <div class="scrim" id="scrim" onclick="closeSheet()"></div>
+      <div class="sheet" id="sheet">
+        <div class="handle"></div>
+        <div class="sheet-title" id="sheetTitle">选择单位</div>
+        <div class="sheet-tabs" id="sheetTabs">
+          <span class="on" data-sheet="unit" onclick="switchSheet('unit')">单位</span>
+          <span data-sheet="msg" onclick="switchSheet('msg')">错误 / 警告</span>
+        </div>
+        <div class="sheet-body" id="sheetBody"></div>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const units = [
+    { id: 'engineer', name: '战斗工程师', type: '陆地 · 工程单位', glyph: '工' },
+    { id: 'turret', name: '机枪塔', type: '陆地 · 防御建筑', glyph: '塔' },
+    { id: 'hover', name: '悬浮坦克', type: '两栖 · 战斗单位', glyph: '坦' },
+    { id: 'destroyer', name: '驱逐舰', type: '海军 · 战斗单位', glyph: '舰' },
+    { id: 'dropship', name: '运输直升机', type: '空中 · 支援单位', glyph: '直' }
+  ];
+  const state = { tab: 'unit', unit: units[0], demo: false, sheet: null };
+
+  function renderTab() {
+    const c = document.getElementById('tabContent');
+    if (state.tab === 'unit') {
+      c.innerHTML = `
+        <div class="card">
+          <div class="lab">当前单位</div>
+          <div class="row">
+            <div><div class="unit-name">${state.unit.name}</div><div class="unit-type">${state.unit.type}</div></div>
+            <button class="linkbtn" onclick="openSheet('unit')">更换</button>
+          </div>
+        </div>
+        <button class="primary" onclick="startDemo()">开始演示</button>
+        <div class="card">
+          <div class="lab">演示配置</div>
+          <div class="grid2">
+            <div class="chip"><span>倍速</span><b class="mono">1×</b></div>
+            <div class="chip"><span>标靶</span><b>机枪塔</b></div>
+            <div class="chip"><span>标靶无敌</span><b>已关闭</b></div>
+            <div class="chip"><span>死亡复活</span><b>已开启</b></div>
+          </div>
+        </div>
+        <div class="card">
+          <div class="lab">地图</div>
+          <div class="row">
+            <div><div class="mapname">Crossing Large (10p)</div><div class="mapsub">原版 · 遭遇战</div></div>
+            <button class="linkbtn">刷新</button>
+          </div>
+        </div>`;
+    } else if (state.tab === 'demo') {
+      c.innerHTML = `
+        <div class="card">
+          <div class="lab">单单位演示</div>
+          <div class="row">
+            <div><div class="unit-name">${state.unit.name}</div><div class="unit-type">${state.unit.type}</div></div>
+            <button class="linkbtn" onclick="openSheet('unit')">更换</button>
+          </div>
+        </div>
+        <button class="primary" onclick="startDemo()">开始演示</button>
+        <div class="card">
+          <div class="lab">演示设置</div>
+          <div class="grid2">
+            <div class="chip"><span>演示视角</span><b>跟随单位</b></div>
+            <div class="chip"><span>标靶前 0.2s 无敌</span><b>已开启</b></div>
+            <div class="chip"><span>死亡后复活</span><b>已开启</b></div>
+            <div class="chip"><span>标靶</span><b>机枪塔</b></div>
+          </div>
+        </div>`;
+    } else if (state.tab === 'match') {
+      c.innerHTML = `
+        <div class="simple-title">选择开始方式</div>
+        <div class="card">
+          <div class="listrow"><div><div class="n">普通游戏</div><div class="s">标准遭遇战 · 1 玩家 + 9 AI</div></div><span class="tag">默认</span></div>
+          <div class="listrow"><div><div class="n">继续开始</div><div class="s">从存档继续对局</div></div><span style="color:#8a8a8a">›</span></div>
+          <div class="listrow"><div><div class="n">沙盒模式</div><div class="s">自由测试单位与资源</div></div><span style="color:#8a8a8a">›</span></div>
+        </div>
+        <div class="card">
+          <div class="lab">对局配置</div>
+          <div class="grid2">
+            <div class="chip"><span>初始单位</span><b>标准</b></div>
+            <div class="chip"><span>AI 难度</span><b>困难</b></div>
+            <div class="chip"><span>资金倍率</span><b>1×</b></div>
+            <div class="chip"><span>地图</span><b>Crossing Large</b></div>
+          </div>
+        </div>
+        <button class="primary">开始对局</button>`;
+    } else {
+      c.innerHTML = `
+        <div class="card">
+          <div class="lab">回放列表</div>
+          <div class="listrow"><div><div class="n">最近一场.rwsave</div><div class="s">2026-12-30 · 05:42</div></div><span class="tag">播放</span></div>
+          <div class="listrow"><div><div class="n">测试回放.rwsave</div><div class="s">2026-12-29 · 12:08</div></div><span class="tag">播放</span></div>
+        </div>
+        <button class="btn-ghost" style="width:100%">导入回放</button>`;
+    }
+    // badge and tab bar hidden in demo view
+    document.getElementById('badge').style.display = state.demo ? 'none' : 'block';
+    document.getElementById('seg').style.display = state.demo ? 'none' : 'flex';
+    // demo view overrides whole scroll content
+    if (state.demo) renderDemo();
+  }
+
+  function renderDemo() {
+    document.getElementById('tabContent').innerHTML = `
+      <div class="demo-view" style="padding:0; height:calc(760px - 24px - 42px - 18px);">
+        <div class="viewport">
+          <div class="hud">演示中 · ${state.unit.name}</div>
+          <div class="speed">1×</div>
+          <div class="unit-pin">${state.unit.glyph}<small>${state.unit.name}</small></div>
+          <div class="target-pin">靶<small>机枪塔</small></div>
+        </div>
+        <div class="demo-actions">
+          <button class="btn-ghost" onclick="stopDemo()">返回设置</button>
+          <button class="btn-main" onclick="startDemo()">全屏演示</button>
+        </div>
+        <div class="demo-hint">演示画面 · 标靶选择后点击画面放置</div>
+      </div>`;
+    document.getElementById('mainScroll').style.padding = '0';
+  }
+
+  function startDemo() {
+    state.demo = true; state.tab = 'demo';
+    document.getElementById('mainScroll').style.padding = '0';
+    renderTab();
+  }
+  function stopDemo() {
+    state.demo = false;
+    document.getElementById('mainScroll').style.padding = '10px 12px 62px';
+    state.tab = 'demo';
+    syncSeg();
+    renderTab();
+  }
+  function exitDemo() {
+    if (state.demo) { stopDemo(); } else { state.tab = 'unit'; syncSeg(); renderTab(); }
+  }
+  function syncSeg() {
+    document.querySelectorAll('#seg button').forEach(b => b.classList.toggle('on', b.dataset.tab === state.tab));
+  }
+
+  document.querySelectorAll('#seg button').forEach(b => {
+    b.onclick = () => { state.demo = false; state.tab = b.dataset.tab; document.getElementById('mainScroll').style.padding = '10px 12px 62px'; syncSeg(); renderTab(); };
+  });
+
+  function openSheet(kind) {
+    state.sheet = kind;
+    const scrim = document.getElementById('scrim'), sheet = document.getElementById('sheet');
+    scrim.classList.add('show'); sheet.classList.add('show');
+    switchSheet(kind);
+  }
+  function closeSheet() {
+    state.sheet = null;
+    document.getElementById('scrim').classList.remove('show');
+    document.getElementById('sheet').classList.remove('show');
+  }
+  function switchSheet(kind) {
+    document.querySelectorAll('#sheetTabs span').forEach(s => s.classList.toggle('on', s.dataset.sheet === kind));
+    const title = document.getElementById('sheetTitle'), body = document.getElementById('sheetBody');
+    if (kind === 'unit') {
+      title.textContent = '选择单位';
+      body.innerHTML = units.map(u => `
+        <div class="pick" onclick="chooseUnit('${u.id}')">
+          <div class="box">${u.glyph}</div>
+          <div class="txt"><b>${u.name}</b><span>${u.type}</span></div>
+          ${u.id === state.unit.id ? '<div class="check">✓</div>' : ''}
+        </div>`).join('');
+    } else {
+      title.textContent = '加载结果';
+      body.innerHTML = `
+        <div class="msg"><b>警告 · units/example.ini:42</b>未找到自定义图像，将使用默认贴图。</div>
+        <div class="msg warn"><b>警告 · units/example.ini:118</b>未知字段 customFoo，原版加载时会忽略。</div>
+        <div class="empty">错误 0 条</div>`;
+    }
+  }
+  function chooseUnit(id) {
+    state.unit = units.find(u => u.id === id) || units[0];
+    closeSheet();
+    // refresh visible unit names without closing demo
+    if (state.demo) renderDemo(); else renderTab();
+  }
+
+  // URL hash states for screenshots
+  const hash = location.hash.replace('#', '');
+  if (hash === 'demo') {
+    state.tab = 'demo'; syncSeg(); state.demo = true; renderTab();
+  } else if (hash === 'sheet') {
+    renderTab(); setTimeout(() => openSheet('unit'), 50);
+  } else {
+    renderTab();
+  }
+</script>
+</body>
+</html>

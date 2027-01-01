@@ -864,10 +864,50 @@ object SettingsManager {
         get() = settings.getBoolean("dev_coord_visual_v2", true)
         set(value) = settings.edit().putBoolean("dev_coord_visual_v2", value).apply()
 
-    /** 内置游戏引擎（开发者实验功能）：开启后编辑器原「坐标可视化」入口改为「内置游戏引擎」 */
+    /** 内置游戏引擎（开发者实验功能）：开启后编辑器原「坐标可视化」入口改为「内置游戏引擎」；默认开启 */
     var devBuiltInGameEngine: Boolean
-        get() = settings.getBoolean("dev_builtin_game_engine", false)
-        set(value) = settings.edit().putBoolean("dev_builtin_game_engine", value).apply()
+        get() = settings.getBoolean("dev_builtin_game_engine_v2", true)
+        set(value) = settings.edit().putBoolean("dev_builtin_game_engine_v2", value).apply()
+
+    /** 内置引擎单单位演示：上次选择的标靶单位稳定标识（原版 CustomUnitConfig 的 name/id），存 settings.json */
+    var builtInDemoTargetUnitId: String
+        get() = settings.getString("builtin_demo_target_unit_id", "") ?: ""
+        set(value) = settings.edit().putString("builtin_demo_target_unit_id", value).apply()
+
+    /** 内置引擎单单位演示：自定义标靶方案列表（JSON 编码，含 id/name/unitIds），存 settings.json */
+    var builtInDemoTargetPresets: String
+        get() = settings.getString("builtin_demo_target_presets", "") ?: ""
+        set(value) = settings.edit().putString("builtin_demo_target_presets", value).apply()
+
+    /** 内置引擎单单位演示：当前选中的标靶方案 id（空字符串表示默认标靶），存 settings.json */
+    var builtInDemoTargetPresetId: String
+        get() = settings.getString("builtin_demo_target_preset_id", "") ?: ""
+        set(value) = settings.edit().putString("builtin_demo_target_preset_id", value).apply()
+
+    /** 内置引擎单单位演示：标靶出生 0.2s 无敌窗口（默认 true 保留原行为；false 时标靶不施加出生无敌）。 */
+    var builtInDemoTargetInvulnerable: Boolean
+        get() = settings.getBoolean("builtin_demo_target_invulnerable", true)
+        set(value) = settings.edit().putBoolean("builtin_demo_target_invulnerable", value).apply()
+
+    /** 内置引擎单单位演示：标靶死亡后自动复活（默认 true 保留原行为；false 时标靶死亡后保持死亡）。 */
+    var builtInDemoTargetRespawn: Boolean
+        get() = settings.getBoolean("builtin_demo_target_respawn", true)
+        set(value) = settings.edit().putBoolean("builtin_demo_target_respawn", value).apply()
+
+    /** 内置引擎单单位演示：画面高度档位 0=紧凑 1=标准 2=大屏，存 settings.json */
+    var builtInDemoScreenSnap: Int
+        get() = settings.getInt("builtin_demo_screen_snap", 0).coerceIn(0, 2)
+        set(value) = settings.edit().putInt("builtin_demo_screen_snap", value.coerceIn(0, 2)).apply()
+
+    /** 内置引擎：持久化开关。开启后返回编辑器再进入保留当前对局，不自动重载。 */
+    var builtInEnginePersistence: Boolean
+        get() = settings.getBoolean("builtin_engine_persistence", false)
+        set(value) = settings.edit().putBoolean("builtin_engine_persistence", value).apply()
+
+    /** 内置引擎真实对局模拟：上次选择的模拟地图 key（asset:... 或 file:...），存 settings.json */
+    var builtInBattleMapKey: String
+        get() = settings.getString("builtin_battle_map_key", "") ?: ""
+        set(value) = settings.edit().putString("builtin_battle_map_key", value).apply()
 
     // === 补全相关子开关 ===
     var devCompletionProvider: Boolean
@@ -934,6 +974,11 @@ object SettingsManager {
     var devDebugTaskProgress: Boolean
         get() = settings.getBoolean("dev_debug_task_progress", true)
         set(value) = settings.edit().putBoolean("dev_debug_task_progress", value).apply()
+
+    /** 崩溃报告（开发者模式，默认开启）：开启后记录真实崩溃并在下次启动进入崩溃报告页。 */
+    var devCrashReport: Boolean
+        get() = if (::settings.isInitialized) settings.getBoolean("dev_crash_report", true) else true
+        set(value) = settings.edit().putBoolean("dev_crash_report", value).apply()
 
     // === UI相关子开关 ===
     var devLineNumber: Boolean
@@ -1181,6 +1226,8 @@ object SettingsManager {
         val es = android.os.Environment.getExternalStorageDirectory()
         return listOf(
             java.io.File(es, "rustedWarfare/maps"),
+            java.io.File(es, "rustedWarfare/rusted_warfare_maps"),
+            java.io.File(es, "rusted_warfare_maps"),
             java.io.File(es, "Android/data/com.corrodinggames.rts/files/rustedWarfare/maps"),
             java.io.File(es, "games/com.corrodinggames.rts/maps")
         ).firstOrNull { it.exists() }?.absolutePath

@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  rwx-android 库清单。
+  本模块只承载原版 RWX Android 图形/渲染/运行时实现，不含独立启动 Activity。
+  原 RWX/android 清单里的 RwxApplication / MainActivity 属于全功能界面，未搬运（见模块 README）。
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-feature android:glEsVersion="0x00020000" android:required="false"/>
+
+</manifest>

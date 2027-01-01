@@ -76,6 +76,7 @@ import com.rwmodstudio.core.RwmodPaths
 import androidx.core.content.FileProvider
 import java.io.File
 import java.io.FileOutputStream
+import java.text.Collator
 import java.text.SimpleDateFormat
 import java.util.*
 import java.util.zip.ZipEntry
@@ -105,7 +106,6 @@ fun FileBrowserScreen(
     rootPath: String = "",
     projectRoot: String = "",
     mtLayout: Boolean = false,
-    onToggleLayout: () -> Unit = {},
     firstStartPath: String = "",
     secondStartPath: String = "",
     activePane: Int = 0,
@@ -294,7 +294,6 @@ fun FileBrowserScreen(
                         showModInfoItem = atProjectRoot && !File(workPath, "mod-info.txt").exists(),
                         onSort = { sort = (sort + 1) % 3; showToolMenu = false },
                         onToggleHidden = { hidden = !hidden; showToolMenu = false },
-                        onToggleLayout = { onToggleLayout(); showToolMenu = false },
                         onNewFile = { newName = ""; newFileExt = null; showNewFile = true; showToolMenu = false },
                         onNewFolder = { newName = ""; showNewFolder = true; showToolMenu = false },
                         onNewModInfo = createModInfoHere,
@@ -329,7 +328,6 @@ fun FileBrowserScreen(
                             showModInfoItem = atProjectRoot && !File(workPath, "mod-info.txt").exists(),
                             onSort = { sort = (sort + 1) % 3; showToolMenu = false },
                             onToggleHidden = { hidden = !hidden; showToolMenu = false },
-                            onToggleLayout = { onToggleLayout(); showToolMenu = false },
                             onNewFile = { newName = ""; newFileExt = null; showNewFile = true; showToolMenu = false },
                             onNewFolder = { newName = ""; showNewFolder = true; showToolMenu = false },
                             onNewModInfo = createModInfoHere,
@@ -696,7 +694,7 @@ private fun BreadcrumbBar(
                             if (isLast) {
                                 // 展开同级文件夹
                                 val parentDir = File(path).parentFile
-                                siblingDirs = parentDir?.listFiles()?.filter { it.isDirectory }?.sortedBy { it.name } ?: emptyList()
+                                siblingDirs = parentDir?.listFiles()?.filter { it.isDirectory }?.sortedWith(fileNamesComparator()) ?: emptyList()
                                 showSiblingMenu = true
                             } else if (rootPath.isNotEmpty()) {
                                 onPathChange(segAbs)
@@ -767,7 +765,6 @@ private fun BrowserToolMenu(
     showModInfoItem: Boolean,
     onSort: () -> Unit,
     onToggleHidden: () -> Unit,
-    onToggleLayout: () -> Unit,
     onNewFile: () -> Unit,
     onNewFolder: () -> Unit,
     onNewModInfo: () -> Unit,
@@ -781,12 +778,6 @@ private fun BrowserToolMenu(
         val sorts = listOf("名称", "大小", "日期")
         PlainMenuItem(icon = Icons.Default.Sort, title = "${sorts[sort]}", onClick = onSort)
         PlainMenuItem(icon = if (hidden) Icons.Default.Visibility else Icons.Default.VisibilityOff, title = if (hidden) "显示" else "筛选", onClick = onToggleHidden)
-        // 双栏 / 单栏切换（取代原开发者模式里的「仿MT目录」开关）
-        PlainMenuItem(
-            icon = Icons.Default.Splitscreen,
-            title = "切换布局",
-            onClick = onToggleLayout
-        )
         HorizontalDivider(color = RustedOnBackground.copy(alpha = 0.08f))
         PlainMenuItem(icon = Icons.Default.NoteAdd, title = "新建文件", onClick = onNewFile)
         PlainMenuItem(icon = Icons.Default.CreateNewFolder, title = "新建文件夹", onClick = onNewFolder)
@@ -1527,13 +1518,31 @@ private fun loadFiles(p: String, h: Boolean, s: Int): List<File> {
     if (!d.exists()) return emptyList()
     // 先按类型分组（文件夹 → 单位 → 模板 → 图片 → 音乐 → 其他），组内再按当前档位排。
     // 类型序在名称/大小/日期三档下都生效：改 mod 时单位 ini 是主力文件，不该被大量贴图音频冲散。
-    return d.listFiles()?.filter { h || !it.name.startsWith(".") }?.sortedWith(
+    val files = d.listFiles()?.filter { h || !it.name.startsWith(".") }?.sortedWith(
         when (s) {
-            0 -> compareBy<File> { fileGroupRank(it) }.thenBy { it.name.lowercase() }
+            0 -> {
+                val names = fileNamesComparator()
+                Comparator<File> { a, b ->
+                    val group = fileGroupRank(a).compareTo(fileGroupRank(b))
+                    if (group != 0) group else names.compare(a, b)
+                }
+            }
             1 -> compareBy<File> { fileGroupRank(it) }.thenByDescending { it.length() }
             else -> compareBy<File> { fileGroupRank(it) }.thenByDescending { it.lastModified() }
         }
     ) ?: emptyList()
+    return files
+}
+
+/** 中文按拼音、英文按字母排序（不区分大小写），替代按 Unicode 编码顺序排中文。 */
+private fun fileNamesComparator(): Comparator<File> {
+    val collator = Collator.getInstance(Locale.SIMPLIFIED_CHINESE).apply {
+        strength = Collator.PRIMARY
+    }
+    return Comparator { a, b ->
+        val c = collator.compare(a.name, b.name)
+        if (c != 0) c else a.name.lowercase(Locale.ROOT).compareTo(b.name.lowercase(Locale.ROOT))
+    }
 }
 
 /** 分享产物：content:// URI 与对应 MIME。 */

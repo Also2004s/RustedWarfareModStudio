@@ -141,6 +141,7 @@ fun MainApp() {
 
     val scope = rememberCoroutineScope()
     var currentScreen by rememberSaveable(stateSaver = screenSaver) { mutableStateOf(Screen.HOME) }
+    var builtInEngineFullscreen by remember { mutableStateOf(false) }
 
     // 自定义高亮规则（开发者模式→规则）：首帧前同步加载一次（幂等、文件小），
     // 规则文件不存在时自动写入一份「内置语法复刻」作为默认规则；
@@ -579,6 +580,11 @@ fun MainApp() {
     // 返回首页时清空项目根路径，确保首页的「最近」显示全部项目文件
     LaunchedEffect(currentScreen) {
         if (currentScreen == Screen.HOME) projectRoot = ""
+        if (currentScreen == Screen.BUILT_IN_ENGINE) {
+            BuiltInEngineSessionKeeper.floatingWindow = false
+            BuiltInEngineSessionKeeper.floatingDocked = false
+        }
+        com.rwmodstudio.CrashReporter.setStage("Screen:${currentScreen.name}")
     }
     // 项目管理扫描结果缓存，避免从编辑器返回时重复扫描
     var projectTagInfo by remember { mutableStateOf<ProjectTagScanner.ProjectTagInfo?>(null) }
@@ -607,8 +613,8 @@ fun MainApp() {
     var browserSpace by rememberSaveable { mutableIntStateOf(0) }        // 0=第一空间 1=第二空间
     var browserFirstPath by rememberSaveable { mutableStateOf("") }
     var browserSecondPath by rememberSaveable { mutableStateOf("") }
-    // 文件浏览器布局：双栏（左=第一空间，右=第二空间）/ 单栏。入口在浏览器「更多」菜单，切换后立即生效并落盘。
-    var mtBrowserLayout by remember { mutableStateOf(SettingsManager.devMtBrowserLayout) }
+    // 文件浏览器固定双栏（左=第一空间，右=第二空间），不再提供单栏切换。
+    val mtBrowserLayout = true
     // 仿MT目录：「更多」菜单入口移到全局菜单栏，用 tick 信号触发 FileBrowserScreen 内的菜单
     var browserToolMenuTick by remember { mutableIntStateOf(0) }
 
@@ -826,6 +832,10 @@ fun MainApp() {
                 }
             }
             Screen.MOD_INFO -> { /* ModInfoScreen handles its own back */ }
+            Screen.BUILT_IN_ENGINE -> {
+                // 全屏态由 BuiltInEngineScreen 自己的 BackHandler 先退出全屏；仅非全屏时返回上一页。
+                if (!builtInEngineFullscreen) currentScreen = popScreen(Screen.HOME)
+            }
             else -> {
                 val target = popScreen(Screen.HOME)
                 currentScreen = target
@@ -837,10 +847,28 @@ fun MainApp() {
     UpdateDialogHost(
         onVersionDismissed = { version -> SettingsManager.dismissedUpdateVersion = version }
     )
+    EnginePasswordDialogHost()
 
+    val showDockedEngine = BuiltInEngineSessionKeeper.floatingWindow &&
+        currentScreen != Screen.BUILT_IN_ENGINE
+    Column(Modifier.fillMaxSize()) {
+        if (showDockedEngine) {
+            EngineDockedWindow(
+                onEnlarge = {
+                    BuiltInEngineSessionKeeper.floatingWindow = false
+                    BuiltInEngineSessionKeeper.floatingDocked = false
+                    builtInEngineFullscreen = false
+                    pushScreen(Screen.BUILT_IN_ENGINE)
+                }
+            )
+        }
+        Box(Modifier.fillMaxWidth().weight(1f)) {
     ModalNavigationDrawer(
         drawerState = drawerState,
-        gesturesEnabled = currentScreen != Screen.EDITOR,
+        // 内置游戏引擎页统一关闭抽屉侧滑手势：演示/真实对局/回放画面需要把水平拖动交给游戏视图
+            // （原版 CanvasGameView / 演示手势层），否则抽屉会把拖动拦截成打开菜单。
+            gesturesEnabled = currentScreen != Screen.EDITOR &&
+                currentScreen != Screen.BUILT_IN_ENGINE,
         drawerContent = {
             ModalDrawerSheet(
                 Modifier.width(250.dp),
@@ -906,8 +934,10 @@ fun MainApp() {
             animationSpec = tween(200),
             label = "topBarFold"
         )
+        val hideAppChrome = currentScreen == Screen.BUILT_IN_ENGINE && builtInEngineFullscreen
         Scaffold(
             topBar = {
+                if (!hideAppChrome) {
                 val containerColor = if (currentScreen == Screen.EDITOR) Color(0xFF1E1E1E) else RustedBackground
                 val contentColor = if (currentScreen == Screen.EDITOR) Color.White else RustedOnBackground
                 val titleText = when (currentScreen) {
@@ -969,7 +999,7 @@ fun MainApp() {
                             }
                             else -> currentScreen = popScreen(Screen.HOME)
                         }
-                    }) { Icon(if (currentScreen == Screen.HOME || currentScreen == Screen.EDITOR) Icons.Default.Menu else Icons.Default.ArrowBack, null, tint = contentColor) }
+                    }) { Icon(if (currentScreen == Screen.HOME || currentScreen == Screen.EDITOR) Icons.Default.Menu else Icons.Default.KeyboardArrowLeft, null, tint = contentColor) }
                     if (currentScreen == Screen.EDITOR) {
                         // 编辑器页：去掉居中标题，钉子 | 近期 | 搜索 | 保存 置于右端
                         Spacer(Modifier.weight(1f))
@@ -1127,7 +1157,9 @@ fun MainApp() {
                     }
                 }
                 }
-            }
+                }
+            },
+            contentWindowInsets = if (hideAppChrome) WindowInsets(0, 0, 0, 0) else ScaffoldDefaults.contentWindowInsets
         ) { padding ->
             // 横屏（平板模式）宽度适配：设置/开发者/翻译库/代码表这类单栏列表与表单一页，
             // 横屏下会被拉成横贯全屏的一行，这里统一限制最大宽度并居中。
@@ -1172,10 +1204,6 @@ fun MainApp() {
                         } else defaultPath,
                         projectRoot = projectRoot,
                         mtLayout = mtBrowserLayout,
-                        onToggleLayout = {
-                            mtBrowserLayout = !mtBrowserLayout
-                            SettingsManager.devMtBrowserLayout = mtBrowserLayout
-                        },
                         firstStartPath = browserFirstPath,
                         secondStartPath = browserSecondPath,
                         activePane = browserSpace,
@@ -1818,14 +1846,22 @@ fun MainApp() {
                         filePath = builtInEnginePath,
                         projectRoot = builtInEngineProjectRoot,
                         onBack = { currentScreen = popScreen(Screen.EDITOR) },
-                        onJumpToEditor = { targetPath, line ->
-                            selectedFile = File(targetPath).name to targetPath
-                            browserStartPath = File(targetPath).parentFile?.absolutePath ?: browserStartPath
-                            editorJumpLine = line
-                            editorJumpColumnStart = -1
-                            editorJumpColumnEnd = -1
+                        onFullscreenChange = { builtInEngineFullscreen = it },
+                        onJumpToEditor = { location ->
+                            val targetPath = location.file.absolutePath
+                            selectedFile = location.file.name to targetPath
+                            browserStartPath = location.file.parentFile?.absolutePath ?: browserStartPath
+                            editorJumpLine = location.line
+                            editorJumpColumnStart = location.columnStart
+                            editorJumpColumnEnd = location.columnEnd
                             editorJumpTick++
                             currentScreen = popScreen(Screen.EDITOR)
+                            val tip = if (location.exact) {
+                                "已定位：${location.file.name}:${location.line}"
+                            } else {
+                                "${location.reason}：${location.file.name}（第 ${location.line} 行）"
+                            }
+                            Toast.makeText(context, tip, Toast.LENGTH_SHORT).show()
                         }
                     )
                     Screen.VERSION_COMPARE -> VersionCompareScreen(
@@ -1838,8 +1874,8 @@ fun MainApp() {
                     )
                 }
                 }
-                // Debug 任务进度浮窗（右上角，玻璃态多任务堆叠）
-                if (SettingsManager.devDebugTaskProgress && TaskProgressManager.displayActive) {
+                // Debug 任务进度浮窗（右上角，玻璃态多任务堆叠；全屏游戏时隐藏）
+                if (!hideAppChrome && SettingsManager.devDebugTaskProgress && TaskProgressManager.displayActive) {
                     Column(
                         Modifier.align(Alignment.TopEnd).padding(8.dp).widthIn(max = 200.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -1866,6 +1902,7 @@ fun MainApp() {
                         }
                     }
                 }
+                // 悬浮小窗功能已隐藏，只保留顶部分屏形态。
             }
 
             // 书签侧边栏（仅编辑器页，汉堡菜单打开）
@@ -1901,6 +1938,8 @@ fun MainApp() {
                     }
                 )
             }
+        }
+    }
         }
     }
 

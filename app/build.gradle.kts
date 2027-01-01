@@ -25,9 +25,9 @@ android {
         minSdk = 21
         targetSdk = 34
         // 版本号：每次发布新版本必须 +1，且只能增加不能减少
-        versionCode = 85
+        versionCode = 131
         // 版本名称：对外展示给用户看的版本号
-        versionName = "1.16.2.10"
+        versionName = "1.16.2.56"
 
         // 默认 AI API Key：从 local.properties 注入（不提交源码，防公开仓库泄露密钥）
         // 未配置时为空串，用户需在开发者模式自行填写
@@ -86,6 +86,8 @@ android {
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
+            // httpclient/httpcore 同时带 META-INF/DEPENDENCIES，打包去重
+            excludes += "/META-INF/DEPENDENCIES"
             // 注意：assets/tables/ 是 Android assets，不是 Java resources，
             // 这里写 "tables/**" 不会生效；如需裁剪请在 assets 目录直接删除。
         }
@@ -93,6 +95,11 @@ android {
 }
 
 dependencies {
+    // 原版 RWX 游戏内核（core 全量源码 + 宿主边界桩），单模组验证经 RwxEngineHost 接入
+    implementation(project(":rwx-engine"))
+    // 原版 RWX Android 图形/渲染实现（原样搬运的 Android 图形栈）
+    implementation(project(":rwx-android"))
+
     // Core
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.4")
@@ -131,3 +138,7 @@ dependencies {
     // Unit tests
     testImplementation(kotlin("test"))
 }
+
+
+
+

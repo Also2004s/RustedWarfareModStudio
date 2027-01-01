@@ -1,0 +1,69 @@
+package io.github.rwx.session
+
+import com.corrodinggames.rts.gameFramework.network.GameModeType
+import com.corrodinggames.rts.gameFramework.network.GameRoomSettings
+import io.github.rwx.session.BattleRoomPlayerSnapshot
+
+data class GameLoadingStatus(
+    val text: String = "加载中…",
+    val progress: Float? = null,
+    val recentSteps: List<String> = emptyList(),
+) {
+    init {
+        require(progress == null || progress in 0.0f..1.0f) { "progress must be null or in 0..1" }
+    }
+}
+
+data class BattleRoomCoreConfig(
+    val mapPath: String,
+    val options: GameRoomSettings,
+) {
+    val isSavedGame: Boolean get() = options.gameModeType == GameModeType.savedGame
+}
+
+data class BattleRoomLaunchConfig(
+    val sandbox: Boolean = false,
+    val aiPlayerCount: Int = 0,
+    val teamLayout: BattleRoomTeamLayout? = null,
+    val room: BattleRoomCoreConfig,
+    val useMapRules: Boolean = false,
+    /**
+     * 宿主选定的模组开局方式 id（对应原版 `GameModeRegistry` 注册的模组游戏模式）。
+     * null 表示回退原版默认遭遇战。模式实际是否生效仍由地图 `game_mode` 属性按原版
+     * `MissionHooks` 流程决定，宿主不在此处强制启动模式。
+     */
+    val gameModeId: String? = null,
+)
+
+
+data class BattleRoomSnapshot(
+    val room: BattleRoomCoreConfig,
+    val mapDisplayName: String,
+    val mapTypeLabel: String,
+    val players: List<BattleRoomPlayerSnapshot>,
+    val isHost: Boolean,
+    val isNetworkMultiplayer: Boolean = false,
+
+    val rwxP2PSession: Boolean = false,
+    /** Short summary of the host's active mods when the room requires them, as in the original game. */
+    val requiredModsSummary: String? = null,
+    /** Original battleroom status text, including network and server visibility details. */
+    val networkStatusText: String? = null,
+    /** Max player slots in the room (engine-global team count; not a GameRoomSettings field). */
+    val maxPlayers: Int = 10,
+    val canInviteSteamFriends: Boolean = false,
+)
+
+data class MultiplayerChatSnapshot(
+    val text: String,
+    val teamColorIndex: Int = -1,
+)
+
+enum class BattleRoomTeamLayout {
+    TwoSides,
+    ThreeSides,
+    Ffa,
+    Spectators,
+    Random,
+    AllVsAi,
+}

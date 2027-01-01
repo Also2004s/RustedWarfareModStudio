@@ -501,7 +501,7 @@ fun SettingsScreen(
                         },
                         modifier = Modifier.weight(1f),
                         contentPadding = PaddingValues(0.dp)
-                    ) { Text(text = "units", fontSize = 12.sp) }
+                    ) { Text(text = "单位", fontSize = 12.sp) }
                     OutlinedButton(
                         onClick = { folderPickerLauncher.launch(null) },
                         modifier = Modifier.weight(1f),
@@ -844,7 +844,7 @@ fun SettingsScreen(
             }
         ) {
             Column(Modifier.height(460.dp)) {
-                    Text("以下 key 对应的 value 不会被翻译；点上方分类可切换名单。", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
+                    Text("以下键对应的值不会被翻译；点上方分类可切换名单。", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                     Spacer(Modifier.height(8.dp))
                     Card(
                         modifier = Modifier.fillMaxWidth().clickable { showBlockSubDialog = true },
@@ -1077,7 +1077,7 @@ fun SettingsScreen(
                         onValueChange = { pickSearch = it },
                         modifier = Modifier.fillMaxWidth(),
                         singleLine = true,
-                        placeholder = { Text("搜索 key...", fontSize = 12.sp) },
+                        placeholder = { Text("搜索键...", fontSize = 12.sp) },
                         leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.4f)) },
                         textStyle = TextStyle(fontSize = 13.sp)
                     )
@@ -1088,7 +1088,7 @@ fun SettingsScreen(
                         if (dictLoading) {
                             CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.align(Alignment.Center))
                         } else if (available.isEmpty()) {
-                            Text("没有可添加的 key", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.4f), modifier = Modifier.align(Alignment.Center))
+                            Text("没有可添加的键", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.4f), modifier = Modifier.align(Alignment.Center))
                         } else {
                             LazyColumn {
                                 items(available.size) { idx ->

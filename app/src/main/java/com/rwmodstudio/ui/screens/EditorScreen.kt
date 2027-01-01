@@ -99,6 +99,7 @@ import com.rwmodstudio.feature.completion.value.CodeDescriptionIndex
 import com.rwmodstudio.feature.completion.value.ProjectImageCache
 import com.rwmodstudio.feature.completion.value.ProjectIniFileCache
 import com.rwmodstudio.feature.completion.value.ProjectSoundCache
+import com.rwmodstudio.feature.engine.RwxSingleModValidator
 import com.rwmodstudio.ui.components.*
 import com.rwmodstudio.ui.theme.*
 import io.github.rosemoe.sora.widget.CodeEditor
@@ -157,6 +158,39 @@ private fun formatInlineColor(hex: String, originalLength: Int): String {
         }
 
         else -> "#${h.takeLast(6).padStart(6, '0')}"
+    }
+}
+
+/** 启动游戏前的验证拦截结果：非 null 表示有错误/警告（或验证无法完成），默认阻止启动。 */
+private data class LaunchVerifyBlock(
+    val errors: Int,
+    val warnings: Int,
+    val samples: List<String>,
+    val failureMessage: String? = null
+)
+
+/**
+ * 启动游戏前用 rwx-engine 内的原版 RWX 加载链路单独验证当前模组（单模组验证）。
+ * 错误/警告/单位全部来自原版加载结果，宿主不写任何校验规则；
+ * 没有错误和警告时返回 null（允许直接启动），否则返回拦截信息。
+ */
+private suspend fun runPreLaunchValidation(
+    context: Context,
+    filePath: String,
+    projectRoot: String
+): LaunchVerifyBlock? {
+    return try {
+        val result = RwxSingleModValidator.loadSingleMod(context, filePath, projectRoot)
+        val errors = result.errors
+        val warnings = result.warnings
+        if (errors.isEmpty() && warnings.isEmpty()) {
+            null
+        } else {
+            val samples = (errors.map { "错误 $it" } + warnings.map { "警告 $it" }).take(6)
+            LaunchVerifyBlock(errors.size, warnings.size, samples, result.lastErrorMessage)
+        }
+    } catch (t: Throwable) {
+        LaunchVerifyBlock(0, 0, emptyList(), t.message ?: t.javaClass.simpleName)
     }
 }
 
@@ -2029,6 +2063,10 @@ fun EditorScreen(
                             }
                             // 启动铁锈战争（原版 / rwjs 重打包版；默认包在设置「导入」展开区选择）
                             var showGamePicker by remember { mutableStateOf(false) }
+                            // 启动前验证门禁：进入本页后保持「验证失败仍旧启动」的勾选状态
+                            var launchVerifying by remember { mutableStateOf(false) }
+                            var launchVerifyBlock by remember { mutableStateOf<LaunchVerifyBlock?>(null) }
+                            var launchAnyway by remember { mutableStateOf(false) }
                             // 弹窗内的「默认启动」预选：点单选圈立即保存为默认，下次点启动直接用该包不再询问
                             var pickerDefault by remember { mutableStateOf(SettingsManager.launchGamePackage) }
                             val launchPackage: (String) -> Unit = { pkg ->
@@ -2045,7 +2083,7 @@ fun EditorScreen(
                                     Toast.makeText(context, "启动游戏失败", Toast.LENGTH_SHORT).show()
                                 }
                             }
-                            val launchGame: () -> Unit = {
+                            val startGameNow: () -> Unit = {
                                 val pref = SettingsManager.launchGamePackage
                                 if (pref.isNotEmpty()) {
                                     launchPackage(pref)
@@ -2060,6 +2098,32 @@ fun EditorScreen(
                                         hasOriginal -> launchPackage(SettingsManager.GAME_PKG_ORIGINAL)
                                         hasRwjs -> launchPackage(SettingsManager.GAME_PKG_RWJS)
                                         else -> Toast.makeText(context, "未安装铁锈战争", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                            // 点击「启动游戏」：先单独跑一次内置引擎验证，无错误且无警告才启动；
+                            // 有错误/警告时弹窗拦截，勾选「验证失败仍旧启动」后可放行。
+                            val launchGame: () -> Unit = {
+                                if (!launchVerifying) {
+                                    launchVerifying = true
+                                    Toast.makeText(context, "正在验证当前模组…", Toast.LENGTH_SHORT).show()
+                                    scope.launch {
+                                        val block = withContext(Dispatchers.IO) {
+                                            runPreLaunchValidation(context.applicationContext, filePath, homeDir)
+                                        }
+                                        launchVerifying = false
+                                        when {
+                                            block == null -> startGameNow()
+                                            launchAnyway -> {
+                                                Toast.makeText(
+                                                    context,
+                                                    "验证有 ${block.errors} 个错误、${block.warnings} 个警告，已按「验证失败仍旧启动」继续",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                                startGameNow()
+                                            }
+                                            else -> launchVerifyBlock = block
+                                        }
                                     }
                                 }
                             }
@@ -2117,6 +2181,62 @@ fun EditorScreen(
                                                     }
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+                            }
+                            // 启动前验证未通过：默认阻止启动，勾选「验证失败仍旧启动」后才放行
+                            launchVerifyBlock?.let { block ->
+                                AppDialog(
+                                    onDismissRequest = { launchVerifyBlock = null },
+                                    title = "启动前验证未通过",
+                                    actions = {
+                                        DialogActionButton(
+                                            text = "取消",
+                                            color = RustedOnBackground.copy(alpha = 0.65f)
+                                        ) { launchVerifyBlock = null }
+                                        TextButton(
+                                            onClick = {
+                                                launchVerifyBlock = null
+                                                startGameNow()
+                                            },
+                                            enabled = launchAnyway
+                                        ) {
+                                            Text(
+                                                "启动游戏", fontSize = 14.sp,
+                                                color = if (launchAnyway) RustedError else RustedOnBackground.copy(alpha = 0.3f)
+                                            )
+                                        }
+                                    }
+                                ) {
+                                    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        if (block.failureMessage != null) {
+                                            Text("验证无法完成：${block.failureMessage}", fontSize = 13.sp, color = RustedError)
+                                        } else {
+                                            Text(
+                                                "验证发现 ${block.errors} 个错误、${block.warnings} 个警告，已阻止启动。",
+                                                fontSize = 13.sp, color = RustedError
+                                            )
+                                            block.samples.forEach { s ->
+                                                Text(
+                                                    s, fontSize = 11.sp,
+                                                    color = RustedOnBackground.copy(alpha = 0.72f),
+                                                    maxLines = 2, overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp))
+                                                .clickable { launchAnyway = !launchAnyway }.padding(vertical = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Checkbox(
+                                                checked = launchAnyway,
+                                                onCheckedChange = { launchAnyway = it },
+                                                modifier = Modifier.size(28.dp)
+                                            )
+                                            Spacer(Modifier.width(6.dp))
+                                            Text("验证失败仍旧启动", fontSize = 13.sp, color = RustedOnBackground)
                                         }
                                     }
                                 }

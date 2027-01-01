@@ -18,3 +18,14 @@
 
 # Kotlin stdlib 内部实现被 sora-editor 反射引用
 -dontwarn kotlin.Cloneable$DefaultImpls
+
+# 原版 RWX 游戏引擎（原样搬运的 rwx-engine / rwx-android，供反射与 Koin 注入使用）
+-keep class com.corrodinggames.** { *; }
+-keep class io.github.rwx.** { *; }
+-dontwarn com.corrodinggames.**
+-dontwarn io.github.rwx.**
+
+# Apache HttpComponents 在 Android 缺失的 GSS/Kerberos 类（单模组离线演示不触发）
+-dontwarn org.ietf.jgss.**
+-dontwarn org.apache.http.**
+-dontwarn javax.security.auth.kerberos.**

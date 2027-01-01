@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>内置游戏引擎 · UI 三方案预览（应用同风格）</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: "Noto Sans SC", "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    background: #161616;
+    color: #d4d4d4;
+    min-height: 100vh;
+    padding: 30px 24px 42px;
+  }
+  .top { text-align: center; margin-bottom: 24px; }
+  .top h1 { font-size: 22px; letter-spacing: .5px; font-weight: 700; color: #d4d4d4; }
+  .top p { margin-top: 8px; color: #8b8b8b; font-size: 12px; }
+  .palette { display: flex; justify-content: center; gap: 10px; margin-top: 12px; flex-wrap: wrap; font-size: 10px; color: #9a9a9a; }
+  .palette i { display: inline-block; width: 9px; height: 9px; border-radius: 3px; margin-right: 4px; vertical-align: -1px; }
+  .stage {
+    display: flex; gap: 26px; justify-content: center; align-items: flex-start;
+    flex-wrap: wrap; max-width: 1280px; margin: 0 auto;
+  }
+  .col { width: 350px; }
+  .col-title { text-align: center; margin-bottom: 11px; }
+  .col-title b { font-size: 15px; color: #e4e4e4; }
+  .col-title span { display: block; margin-top: 4px; font-size: 11px; color: #838383; }
+  .phone {
+    width: 350px; height: 700px; border-radius: 26px; overflow: hidden; position: relative;
+    box-shadow: 0 14px 45px rgba(0,0,0,.45), 0 0 0 1px #3c3c3c;
+    border: 4px solid #262626; background: #1e1e1e;
+  }
+  .statusbar {
+    height: 24px; display: flex; align-items: center; justify-content: space-between;
+    padding: 0 14px; font-size: 10px; font-weight: 600; background: #1e1e1e; color: #a8a8a8;
+  }
+  .topbar {
+    height: 40px; display: flex; align-items: center; gap: 6px;
+    padding: 0 8px; background: #1e1e1e; border-bottom: 1px solid #2d2d2d;
+  }
+  .topbar .ic { width: 28px; height: 28px; display: flex; align-items: center; justify-content: center; color: #d4d4d4; font-size: 17px; opacity: .9; }
+  .topbar .ttl { font-size: 16px; color: #d4d4d4; font-weight: 500; letter-spacing: .2px; }
+  .content { height: calc(700px - 24px - 40px); position: relative; background: #1e1e1e; overflow: hidden; }
+  .mono { font-family: "Consolas", "Cascadia Mono", monospace; }
+
+  /* ===== A 极简工具风 ===== */
+  .a .tabs { display: flex; gap: 2px; padding: 4px 8px 0; border-bottom: 1px solid #2d2d2d; }
+  .a .tab { font-size: 12px; padding: 8px 12px 9px; color: #9a9a9a; border-bottom: 2px solid transparent; }
+  .a .tab.on { color: #569cd6; border-bottom-color: #569cd6; font-weight: 600; }
+  .a .search { margin: 10px 12px 8px; height: 34px; border-radius: 8px; background: #252526; border: 1px solid #3c3c3c; display: flex; align-items: center; padding: 0 10px; font-size: 11px; color: #858585; }
+  .a .list { margin: 0 12px; border-radius: 12px; overflow: hidden; background: #252526; border: 1px solid #333333; }
+  .a .row { display: flex; align-items: center; justify-content: space-between; padding: 11px 12px; border-bottom: 1px solid #303030; }
+  .a .row:last-child { border-bottom: none; }
+  .a .nm { font-size: 13px; color: #d4d4d4; }
+  .a .tp { font-size: 10px; color: #858585; margin-top: 3px; }
+  .a .radio { width: 14px; height: 14px; border-radius: 50%; border: 1.5px solid #5a5a5a; }
+  .a .row.sel .nm { color: #569cd6; font-weight: 600; }
+  .a .row.sel .radio { border-color: #569cd6; background: #569cd6; box-shadow: inset 0 0 0 3px #252526; }
+  .a .bottom { position: absolute; left: 0; right: 0; bottom: 0; border-top: 1px solid #2d2d2d; padding: 10px 12px 12px; background: #1e1e1e; }
+  .a .primary { height: 42px; border-radius: 10px; background: #569cd6; color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; }
+  .a .st { margin-top: 8px; text-align: center; font-size: 10px; color: #858585; }
+  .a .st b { color: #4ec9b0; font-weight: 500; }
+
+  /* ===== B 卡片分区 ===== */
+  .b-body { padding: 10px 12px; }
+  .b .seg { display: flex; background: #252526; border: 1px solid #333333; border-radius: 10px; padding: 3px; gap: 3px; margin-bottom: 10px; }
+  .b .seg div { flex: 1; text-align: center; font-size: 12px; padding: 7px 0; border-radius: 7px; color: #9a9a9a; }
+  .b .seg .on { background: #3a3d41; color: #d4d4d4; font-weight: 600; }
+  .b .card { background: #252526; border: 1px solid rgba(212,212,212,.10); border-radius: 16px; padding: 12px; margin-bottom: 10px; }
+  .b .lab { font-size: 10px; color: #8a8a8a; letter-spacing: .4px; margin-bottom: 7px; }
+  .b .unit { display: flex; align-items: center; justify-content: space-between; }
+  .b .unit b { font-size: 14px; color: #d4d4d4; font-weight: 600; }
+  .b .unit small { display: block; margin-top: 3px; font-size: 10px; color: #8a8a8a; }
+  .b .link { color: #569cd6; font-size: 12px; padding: 5px 8px; border-radius: 7px; border: 1px solid rgba(86,156,214,.35); }
+  .b .primary { height: 44px; border-radius: 10px; background: #569cd6; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 14px; font-weight: 600; margin: 10px 0; }
+  .b .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+  .b .chip { background: #1e1e1e; border: 1px solid #343434; border-radius: 8px; padding: 8px 9px; }
+  .b .chip span { display: block; font-size: 9px; color: #858585; }
+  .b .chip b { display: block; font-size: 12px; color: #d4d4d4; font-weight: 500; margin-top: 3px; }
+  .b .map { display: flex; align-items: center; justify-content: space-between; }
+  .b .map b { font-size: 12px; color: #d4d4d4; font-weight: 500; }
+  .b .map span { display: block; font-size: 10px; color: #858585; margin-top: 3px; }
+  .b .badge { position: absolute; right: 12px; bottom: 12px; background: #252526; border: 1px solid rgba(212,212,212,.12); border-radius: 16px; padding: 7px 11px; font-size: 11px; color: #dcb468; }
+  .b .badge b { color: #4ec9b0; font-weight: 500; }
+
+  /* ===== C 启动器式（仍用应用主题） ===== */
+  .c-body { padding: 10px 12px; }
+  .c .preview { height: 118px; border-radius: 16px; background: #252526; border: 1px solid rgba(212,212,212,.10); display: flex; flex-direction: column; align-items: center; justify-content: center; }
+  .c .ghost { width: 44px; height: 44px; border-radius: 10px; border: 1px dashed #4a4a4a; display: flex; align-items: center; justify-content: center; color: #569cd6; font-size: 18px; }
+  .c .preview p { margin-top: 8px; font-size: 10px; color: #858585; }
+  .c .sect { font-size: 11px; color: #8a8a8a; margin: 13px 2px 8px; letter-spacing: .4px; }
+  .c .primary { height: 50px; border-radius: 12px; background: #569cd6; color: #fff; display: flex; align-items: center; justify-content: center; font-size: 15px; font-weight: 600; }
+  .c .secondary { height: 42px; margin-top: 8px; border-radius: 10px; border: 1px solid #3c3c3c; color: #d4d4d4; font-size: 13px; display: flex; align-items: center; justify-content: center; background: #1e1e1e; }
+  .c .adv { margin-top: 13px; }
+  .c .adv-hd { display: flex; justify-content: space-between; font-size: 12px; color: #c8c8c8; padding: 0 2px 8px; }
+  .c .adv-hd span { color: #569cd6; font-size: 11px; }
+  .c .row { display: flex; justify-content: space-between; align-items: center; padding: 10px 11px; background: #252526; border: 1px solid #333333; border-radius: 9px; margin-bottom: 6px; font-size: 11px; }
+  .c .row b { color: #a8a8a8; font-weight: 400; }
+  .c .row em { color: #d4d4d4; font-style: normal; }
+  .c .err { margin-top: 11px; display: flex; justify-content: space-between; align-items: center; border-radius: 9px; background: #252526; border: 1px solid #333333; padding: 9px 11px; font-size: 11px; color: #8a8a8a; }
+  .c .err span { color: #4ec9b0; }
+  .c .err em { color: #569cd6; font-style: normal; }
+
+  @media (max-width: 1160px) { .stage { max-width: 750px; } }
+</style>
+</head>
+<body>
+  <div class="top">
+    <h1>内置游戏引擎 · 三套布局预览（与应用同风格）</h1>
+    <p>沿用程序主题色与扁平工具风：深色背景、低饱和边框、紧凑顶栏、细体小字</p>
+    <div class="palette">
+      <span><i style="background:#1e1e1e"></i>#1E1E1E</span>
+      <span><i style="background:#252526"></i>#252526</span>
+      <span><i style="background:#569cd6"></i>#569CD6</span>
+      <span><i style="background:#4ec9b0"></i>#4EC9B0</span>
+      <span><i style="background:#dcb468"></i>#DCB468</span>
+      <span><i style="background:#d4d4d4"></i>#D4D4D4</span>
+      <span><i style="background:#3c3c3c"></i>#3C3C3C</span>
+    </div>
+  </div>
+
+  <div class="stage">
+    <!-- A -->
+    <div class="col">
+      <div class="col-title"><b>方案 A · 极简工具风</b><span>单列操作流 · 最贴近现有页面</span></div>
+      <div class="phone a">
+        <div class="statusbar"><span>9:41</span><span>Wi‑Fi ▮▮▮</span></div>
+        <div class="topbar"><div class="ic">‹</div><div class="ttl">内置游戏引擎</div></div>
+        <div class="content">
+          <div class="tabs"><div class="tab on">单位</div><div class="tab">演示</div><div class="tab">对局</div><div class="tab">回放</div></div>
+          <div class="search">搜索单位名称或标签</div>
+          <div class="list">
+            <div class="row sel"><div><div class="nm">战斗工程师</div><div class="tp">陆地 · 工程单位</div></div><div class="radio"></div></div>
+            <div class="row"><div><div class="nm">机枪塔</div><div class="tp">陆地 · 防御建筑</div></div><div class="radio"></div></div>
+            <div class="row"><div><div class="nm">悬浮坦克</div><div class="tp">两栖 · 战斗单位</div></div><div class="radio"></div></div>
+            <div class="row"><div><div class="nm">驱逐舰</div><div class="tp">海军 · 战斗单位</div></div><div class="radio"></div></div>
+          </div>
+          <div class="bottom">
+            <div class="primary">开始演示</div>
+            <div class="st">错误 0 · <b>警告 0</b></div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- B -->
+    <div class="col">
+      <div class="col-title"><b>方案 B · 卡片分区</b><span>信息分层 · 沿用应用深灰卡片</span></div>
+      <div class="phone b">
+        <div class="statusbar"><span>9:41</span><span>Wi‑Fi ▮▮▮</span></div>
+        <div class="topbar"><div class="ic">‹</div><div class="ttl">内置游戏引擎</div></div>
+        <div class="content">
+          <div class="b-body">
+            <div class="seg"><div class="on">单位</div><div>演示</div><div>对局</div><div>回放</div></div>
+            <div class="card">
+              <div class="lab">当前单位</div>
+              <div class="unit">
+                <div><b>战斗工程师</b><small>陆地 · 工程单位</small></div>
+                <div class="link">更换</div>
+              </div>
+            </div>
+            <div class="primary">开始演示</div>
+            <div class="card">
+              <div class="lab">演示配置</div>
+              <div class="grid">
+                <div class="chip"><span>倍速</span><b class="mono">1×</b></div>
+                <div class="chip"><span>标靶</span><b>机枪塔</b></div>
+                <div class="chip"><span>标靶无敌</span><b>已关闭</b></div>
+                <div class="chip"><span>死亡复活</span><b>已开启</b></div>
+              </div>
+            </div>
+            <div class="card">
+              <div class="lab">地图</div>
+              <div class="map"><div><b>Crossing Large (10p)</b><span>原版 · 遭遇战</span></div><div class="link">刷新</div></div>
+            </div>
+          </div>
+          <div class="badge">错误 0 · <b>警告 0</b></div>
+        </div>
+      </div>
+    </div>
+
+    <!-- C -->
+    <div class="col">
+      <div class="col-title"><b>方案 C · 启动器式</b><span>大按钮 + 折叠高级设置 · 同样应用配色</span></div>
+      <div class="phone c">
+        <div class="statusbar"><span>9:41</span><span>Wi‑Fi ▮▮▮</span></div>
+        <div class="topbar"><div class="ic">‹</div><div class="ttl">内置游戏引擎</div></div>
+        <div class="content">
+          <div class="c-body">
+            <div class="preview"><div class="ghost">▣</div><p>当前单位预览 · 战斗工程师</p></div>
+            <div class="sect">选择玩法</div>
+            <div class="primary">开始演示</div>
+            <div class="secondary">真实对局</div>
+            <div class="adv">
+              <div class="adv-hd"><b>高级设置</b><span>展开 ›</span></div>
+              <div class="row"><em>初始单位</em><b>标准 ›</b></div>
+              <div class="row"><em>AI 难度</em><b>困难 ›</b></div>
+              <div class="row"><em>地图</em><b>Crossing Large ›</b></div>
+            </div>
+            <div class="err"><span>错误 0 · 警告 0</span><em>查看 ›</em></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</body>
+</html>

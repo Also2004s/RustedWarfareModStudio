@@ -1,0 +1,542 @@
+应为单个标签，实际为：
+]includeInStats==false 要求 valueInStats==0
+]valueInStats 不能小于 0（当前值：
+]displayInHud:true 目前仅支持全局资源
+]displayInHud:true 仅支持非隐藏资源
+]displayPrefixInHUD 与 displayTextPrefix 是别名，不要同时使用
+]displayPostfixInHUD 与 displayTextPostfix 是别名，不要同时使用
+]displayTextAppendResource 与 appendResourceInHUD 是别名，不要同时使用
+]iconImage：图片过大，请控制在 100×100 以内
+]displayNameHideWhenIconShownInHUD：缺少 iconImage 时不能使用
+]displayNameHideWhenIconShownInText：缺少 iconImage 时不能使用
+无法使用内置名称定义资源：
+[resource]equivalentGlobalResourceForAI：找不到资源：
+[resource]equivalentGlobalResourceForAI：应为全局资源：
+[resource]displayTextAppendResource：找不到资源：
+]：必须设置 directDamage 或 areaDamage
+beamImage 高度目前必须大于等于 20 像素（平铺性能考虑）
+beamImageStart 需要先设置 beamImage
+beamImageEnd 需要先设置 beamImage
+]instantReuseLast_alsoChangeTurretAim 还需要 instantReuseLast
+]instantReuseLast_acrossTurrets 还需要 instantReuseLast
+wobbleFrequency 必须大于 0
+lightingEffect 必须指定目标，不能用 targetGround
+laserEffect 必须指定目标，不能用 targetGround
+为保证性能，autoTargetingOnDeadTargetRange 不能大于 1500
+为保证性能，retargetingInFlightSearchRange 不能大于 1500
+teamColorRatio 应在 0–1 之间，实际为：
+teamColorRatio_sourceRatio 应在 0–1 之间，实际为：
+teamColorRatio_sourceRatio 需要先设置 teamColorRatio
+需要：unitWithTags 和/或 unitWithoutTags
+addResourcesDirectHit 不能与 targetGround 一同使用，否则永远不会命中直接目标（请改用 addResourcesAreaHit）
+addResourcesAreaHit 需要先设置 areaRadius
+无法定义动画
+不能同时用于 graphics 和 onAction
+找不到指定名称的自定义特效：
+未知特效格式：
+应为内置特效或 CUSTOM：
+未知特效格式：
+应为内置特效或 CUSTOM|
+找不到指定名称的内置或自定义特效：
+服务器要求单位：
+未找到该项
+校验和 c：
+但与服务器副本不一致
+已找到单位：
+校验和 c：
+但与服务器副本不一致
+已找到单位：
+以下对象的 specialActionLists==null：
+网络同步：
+回放：
+沙盒：
+已启用：
+因处于自动化测试模式，在允许的单位警告上直接崩溃
+因处于自动化测试模式，在允许的单位警告上直接崩溃
+] minVersion：
+必须在本模组根目录的 mod-info.txt 中设置，才能使用
+在 mod-info.txt 中设置为 minVersion
+单位错误
+加载时出现警告：
+加载“
+”失败：
+] 找不到配置目标：
+copyFrom 最多只能嵌套 10 层，可能存在循环引用
+copyFrom 不支持“..”
+ROOT：
+@copyFromSection 最多只能嵌套 10 层，可能存在循环引用
+@copyFromSection
+]@copyFromSection：在目标节中找不到对应键：
+加载单位失败：
+找不到 [ai]upgradedFrom 的目标：
+找不到 canBuild 的目标：
+动作缺少必要的“Target”：
+找不到 actionType：
+找不到 overrideAndReplace 的目标：
+无法打开单位配置文件：
+读取全部自定义单位配置：错误
+读取全部自定义单位配置失败：
+[core]strictLevel 不能小于 0
+[core]strictLevel 目前不能大于 1
+单位名称：
+是保留名称
+单位名称不能以 self 开头
+(strictLevel 1) [core]tags：标签中不能有空格：“
+：每个 @memory 只能定义一个变量
+TOTAL_FRAMES 不能为：
+（必须大于等于 1）
+不能同时使用 teamColoringMode 和 teamColorsUseHue
+未知的 teamColoringMode：
+自定义单位必须设置主单位图像
+scaleTurretImagesTo 需要先设置 image_turret
+] 资源的 codename 不能包含空格
+] 资源的 codename 不能包含以下符号：=|:,()<>$
+] 资源名称：
+此文件中已存在
+autoTriggerCooldownTime 不能小于 0
+autoTriggerCooldownTime 不能超过 2 秒
+autoTriggerCooldownTime 未使用 override 时不能设置得这么低。注意该冷却只在触发动作后生效，不影响检测。
+不能同时使用 [core]streamingCost 和 switchPriceWithStreamingCost=true
+techLevel 不能大于最大科技等级 3
+techLevel 不能小于 1，当前值为：
+[core]generation_delay 不能小于 0
+为避免误用，[core]resourceRate 不能与 switchPriceWithStreamingCost=true 一同使用
+未知的 drawLayer：
+不能同时使用 underConstruction 和 underConstructionWithLinkedBuiltTime 动画
+canNotBeDirectlyAttacked 与 canOnlyBeAttackedByUnitsWithTags 不能同时使用
+canReclaimUnitsOnlyWithTags 需要 canRepairUnits:true 或 canRepairBuildings:true
+canRepairUnitsOnlyWithTags 需要 canRepairUnits:true 或 canRepairBuildings:true
+maxTransportingUnits 不能小于 0
+不能让 AI 把非建造单位当作建造单位 [ai]useAsBuilder：
+[core]isBuilder：
+[movement]ignoreMoveOrders 要求 moveSpeed=0
+[movement]ignoreMoveOrders=false 目前不支持建筑使用
+[movement]moveYAxisScaling 必须大于 0
+landOnGround 应为 true、false、onlyIdle，实际为：
+[attack]meleeEngangementDistance 只能与 isMelee:true 一同使用
+发现两个同名抛射物：
+发现两个同名炮塔：
+：炮塔不能挂载到另一个已挂载炮塔的炮塔上
+每个单位最多炮塔数为：31
+limitingRange 已应用到所有炮塔，但小于 maxAttackRange（提示：取消设置 maxAttackRange 或 limitingRange，或让两者取值一致）
+[attack] 找不到名为该值的 setMainTurretAs：
+发现两个同名动作：
+发现两个同名动作：
+找不到炮塔：
+用于 [core]fireTurretXAtSelfOnDeath
+[ai]notPassivelyTargetedByOtherUnits 目前不能用于可攻击的单位
+[ai]recommendedInEachBaseNum 小于 maxEachBase
+[ai]recommendedInEachBaseNum 目前仅适用于建筑
+[ai]recommendedInEachBasePriorityIfUnmet 目前仅适用于建筑
+[ai]ai_upgradePriority：
+必须在 0–1 之间，或用 -1 表示默认
+未知检查频率：
+错误 [
+已重复
+重复的键：
+]id 不能包含空格
+]id 不能包含逗号
+]id 不能包含冒号
+]id 不能包含括号“(”
+]id 不能包含 null
+]id 长度不能超过 15 个字符
+]id 存在多个同 id 的动作：
+]streamingCost 与 switchPriceWithStreamingCost=true 不能同时使用
+]isVisible 用于隐藏动作没有意义
+]guiBuildUnit 与 convertTo 目前不能用于同一动作
+]unitShownInUI 与 iconImage 同时使用没有意义
+找不到炮塔：
+用于 [
+whenBuilding_rotateTo_orBackwards:true 不支持与 [
+用于 [
+找不到抛射物：
+找不到炮塔：
+用于 [
+]guiBuildUnit 与 fireTurretXAtGround（不带 withOffset）不能用于同一动作
+autoTriggerOnEventRecursionLimit：不能小于 0
+autoTriggerOnEventRecursionLimit：不能大于 100
+autoTriggerOnEvent：应至少有 1 个选项，实际为：
+autoTriggerOnEvent：
+不支持参数：
+autoTriggerOnEvent：
+不支持参数：
+autoTriggerOnEvent：
+不支持参数：
+autoTriggerOnEvent：
+应为带引号的字符串，实际为：
+标签被重复设置
+autoTriggerOnEvent：
+autoTriggerOnEvent：未知参数：
+autoTriggerOnEvent：
+从以下位置解码图像失败：
+图像解码失败：
+打开声音失败：
+仅支持 ogg 和 wav 声音格式。
+文件位于模组之外：
+IO 错误：打开失败：
+：格式意外：“
+”的
+：在“
+”的
+：键格式意外：“
+”的
+未处理的内置类型：
+特效不能同时把 createWhenOverLiquid 和 createWhenOverLand 设为 false，否则该特效永远不会被创建
+teamColorRatio 应在 0–1 之间，实际为：
+未知 blendMode：
+未知 imageAnchor：
+未知 drawType：
+找不到指定名称的 stripIndex：
+未知优先级：
+TOTAL_FRAMES 不能为：
+（必须大于等于 1）
+使用 image 与 shadow:true 时必须设置 imageShadow
+不能大于 TOTAL_FRAMES：
+（使用自定义图像时）
+括号不匹配：“
+”中有未闭合的“(”。
+括号不匹配：“
+”中“)”过多。
+意外的赋值运算符“=”，比较请使用“==”
+使用以下内容时出现意外的末尾空元素：
+之前出现意外的空元素：
+之后出现意外的空元素：
+之后出现意外的空元素：
+置空于：“
+此处应为布尔值，不是数字：
+此处应为布尔值，不是字符串：
+方括号使用意外：“
+方括号读取错误：“
+全局字段不存在：“
+”全局变量
+函数或字段为空：“
+未知函数：“
+”应返回布尔值，但实际返回类型为：
+函数：“
+应为数值：“
+”得到了一个
+类型
+（）：语法错误：关键字参数后不能再使用非关键字参数
+（）：函数不接受任何非关键字参数。
+（）：非关键字参数过多，仅
+已接受。
+找不到非关键字参数索引：
+”已被重复列出
+语法错误：参数“
+（）：语法错误：缺少必填参数：“
+解析函数参数失败：“
+语法错误：无法设置必填参数：“
+”置空
+设置参数出错：“
+”于
+参数错误：“
+”于
+参数错误：“
+参数错误：“
+设置参数出错：“
+”于
+参数错误：“
+”于
+设置参数出错：“
+设置参数出错：“
+设置参数出错：“
+”于
+（可选参数：
+”于
+缺少参数：“
+类型错误，应为：“
+”（动态参数“
+”实际得到类型：“
+”（解析：
+括号不匹配：起始的“(”位于“
+”未闭合。
+”在“
+未知函数或字段：“
+未知函数或字段：“
+未知函数或字段：“
+全局字段不存在：“
+”在“
+全局字段不存在：“
+”在“
+全局字段不存在：“
+”在“
+全局字段不存在：“
+全局字段不存在：“
+参数不能为空
+只接受 1 个参数
+缺少数组下标
+应为类型：
+（实际为：
+参数不能为空
+只接受 1 个参数
+缺少值
+已存在
+logicBoolean：
+应为数组函数。
+名称不能为空
+名称中包含非法字符
+名称不能以数字开头
+：已有同名节
+含动态值：“
+”，目前尚不支持
+：已有同名节
+含动态值：“
+”，目前尚不支持
+：解析时循环次数过多
+为模组记录错误：
+因错误而禁用模组：
+路径：
+以下位置没有 mod-info.txt：
+但在更深层的目录中找到了：
+（提示：这个模组解压时可能多套了一层文件夹）
+加载 mod-info.txt 失败：
+加载 mod-info.txt 失败：
+无法读取音乐文件夹：
+音乐文件夹中没有找到任何 .ogg 文件：
+读取时 IO 错误：
+IO 错误：无法在以下位置保存工坊模组 id：
+版本格式意外（缺少
+版本格式意外（
+版本格式意外（构建
+最低版本意外：
+（构建号无效）
+最低版本意外：
+（构建号无效）
+最低版本不能低于 v1.10
+需要版本：
+或更高版本（当前版本：
+最低版本不能低于 v1.10
+或更高版本（当前版本：
+需要版本：
+需要版本：
+或更高版本（当前版本：
+需要更新的构建版本：
+或更高版本（当前版本：
+需要版本：
+或更高版本。
+需要版本：
+或更高版本。
+无法创建 JVM 模组暂存目录
+无法打开模组源文件
+JVM 模组初始化失败：
+初始化 JVM 模组失败：
+未跟踪读取
+：节中没有任何键：[
+] 已使用（该节名称是否正确？）
+：节中没有任何键：[
+] 已使用（该节名称是否正确？）
+第
+不在任何 [section] 中：“
+] 在配置文件中
+找不到节：[
+找不到：
+在配置文件的 [
+键：
+在 [
+] 被设为 IGNORE，但它是必填项且没有默认值
+和
+]不能设置
+同时使用
+”在节：
+：出现意外的布尔值：“
+：出现意外的布尔值：“
+”在节：
+找不到
+在配置文件的节：
+：不支持动态 %{} 节
+：类型不匹配，应为：
+得到：
+：应为单个标签，实际为：
+：找不到自定义资源类型：
+：未知颜色：“”
+：未知颜色：
+：不是静态整数：
+：不是静态整数：
+：不是静态整数：
+：不是静态浮点数：
+应有 2 个元素
+得到：
+节：
+格式应为：x,y
+读取坐标点失败：
+在键：
+得到：
+应有 2 或 3 个元素
+读取坐标点失败：
+在键：
+节：
+格式应为：x,y,[height]
+在节：
+找不到键：
+在键：
+节：
+应为可选带 's' 或 'ms' 后缀的浮点数
+读取时间失败：
+：读取时间失败：
+应为可选带 's' 后缀的浮点数
+节：
+读取浮点数失败：
+在键：
+节：
+在键：
+读取浮点数失败：
+读取浮点数失败：
+在键：
+节：
+：读取长整数失败：
+在键：
+节：
+锁定的更改
+锁定的更改
+锁定的更改
+：getRect：应为 4 个整数，实际为：
+：getRect 应为整数，实际为：
+未知值：
+（应为：
+：出现意外的布尔值：“
+：读取浮点数失败：
+：读取整数失败：
+：应为单个标签，实际为：“
+：标签不能包含引号，实际为：“
+：标签不能包含引号，实际为：“
+：标签不能包含空格，实际为：“
+必须先调用 RwxEngineHost.bootstrap
+RGBA 颜色通道必须在 0 到 255 之间
+本地化文本键不能为空
+本地化文本内容不能为空
+本地化文本内容不能为空
+地图对象 id 不能为空
+地图对象边界必须为有限数值
+地图对象边界必须为有限数值
+地图对象尺寸不能为负值
+地图对象尺寸不能为负值
+地图对象尺寸不能为负值
+原生 INI 节名无效：$name
+抛射物修改器名 '$name' 无效：原生修改器名不能包含下划线
+单位命令至少需要一个单位
+建造队列大小必须大于 0
+建造队列大小必须大于 0
+世界坐标必须为有限数值
+单位查询半径需要中心点
+单位查询半径必须为有限数值且非负
+单位查询半径必须为有限数值且非负
+单位生成朝向必须为有限数值
+单位生成生命值必须为有限数值且非负
+单位生成生命值必须为有限数值且非负
+单位生成建造进度必须在 0 到 1 之间
+单位运行时更新至少包含一个值
+单位生命值必须为有限数值且非负
+单位建造进度必须在 0 到 1 之间
+排队的 JVM 模组原生命令执行失败
+JVM 模组 ${manifest.id}：原生单位 ${definition.id} 不属于其引擎模组
+JVM 模组 ${manifest.id}：原生单位工厂为 ${definition.id} 返回了错误类型
+JVM 模组 ${manifest.id}：${definition.id} 的原生建造链接未解析：
+JVM 模组 ${manifest.id}：${definition.id} 未注册为初始单位
+JVM 模组 ${manifest.id}：原生单位激活失败：${missing.joinToString()}
+JVM 模组 ${manifest.id}：$warning
+编译单位 ${definition.id} 失败：${error.message ?: error.javaClass.simpleName}
+JVM 模组 ${manifest.id}：编译单位 ${definition.id} 为原生 RWX 内容失败
+单位 $unitId 的 exposureWidth 与 exposureHeight 必须同时设置
+单位 $unitId 的 damageAvoidChance 必须在 0 到 1 之间
+单位 $unitId 的 exposureWidth 与 exposureHeight 不能为负值
+单位 $unitId 的 rayDamage 需要瞬发抛射物
+${error.message}（单位 $unitId）
+JAR 条目重复：${entry.name}
+着色器片段路径不能为空：${definition.id}
+着色器 uniform 名称必须唯一：${definition.id}
+着色器 uniform 名称必须唯一：${definition.id}
+着色器已注册：${definition.id}
+着色器 ${definition.id} 未以单位为目标
+纹理 uniform ${definition.name} 必须为字符串类型
+应为 $expectedSize 个数值，实际得到 ${value.javaClass.simpleName}
+应为 $expectedSize 个数值，实际得到 ${values.size} 个
+应为 $expectedSize 个数值，实际得到 ${values.size} 个
+资源逃出了模组目录：$path
+缺少打包资源：$path
+JVM 模组打包资源必须位于 assets/ 下：$path
+资源路径必须为相对路径：$path
+资源路径不能为空
+资源路径不能为空
+资源路径无效：$path
+资源路径无效：$path
+资源挂载命名空间不能为空
+资源逃出了挂载目录：$relative
+当前会话不可用地图编辑
+AI 智能体未注册：${binding.agentId}
+配置 AI 玩家 ${config.teamId} 时使用了未注册的智能体 ${config.agentId}
+调度的 JVM 模组任务失败
+单位已注册：${definition.id}
+单位 ${definition.id} 上事件处理器 '${binding.id}' 重复
+单位事件 recursionLimit 必须在 0 到 $MAX_EVENT_RECURSION_LIMIT 之间：${definition.id}
+单位事件处理器动作数不能超过 $MAX_EVENT_ACTIONS：${definition.id}
+单位事件处理器必须包含动作或监听器：${definition.id}（${binding.id}）
+单位条件超出最大深度 $MAX_CONDITION_DEPTH
+单位表达式超出最大深度 $MAX_CONDITION_DEPTH
+单位表达式常量必须为有限数值
+单位表达式不能除以零
+类 ${clazz.simpleName} 没有主构造函数
+为 ${clazz.simpleName} 的非空参数解析 Int '$raw' 失败，使用 0
+为 ${clazz.simpleName} 的非空参数解析 Float '$raw' 失败，使用 0f
+为 ${clazz.simpleName} 的非空参数解析 Double '$raw' 失败，使用 0.0
+枚举 ${classifier.qualifiedName} 中不存在值 '$raw'
+List 类型在 ${clazz.simpleName} 中缺少泛型参数，返回 List<String>
+在 ${clazz.simpleName} 中把列表元素 '$element' 解析为 ${elementClass.simpleName} 失败
+Map 类型在 ${clazz.simpleName} 中缺少泛型参数，返回 Map<String, String>
+在 ${clazz.simpleName} 中解析地图条目 '$entry' 失败
+从 ${file.path} 加载 JVM 模组失败
+从 ${file.path} 加载 JVM 模组失败
+清理 JVM 模组类加载器缓存失败
+从 ${jarFile.path} 加载 JVM 模组失败
+在 $jarName 中找不到入口类 '$className'
+入口类 '$className'（$jarName）必须拥有公开无参构造函数
+入口类 '$className'（$jarName）未实现 JvmModEntryPoint
+实例化入口类 '$className'（$jarName）失败
+模组 ${mod.manifest.id} 依赖缺失模组 $depId，跳过该依赖
+检测到循环或缺失依赖，跳过模组：${remaining.joinToString { it.manifest.id }}
+销毁模组 ${mod.manifest.id} 失败
+关闭模组 ${mod.manifest.id} 资源时出错
+关闭模组 ${mod.manifest.id} 类加载器时出错
+销毁模组 ${mod.manifest.id} 失败
+关闭模组 ${mod.manifest.id} 资源时出错
+关闭模组 ${mod.manifest.id} 类加载器时出错
+读取 ${jarFile.name} 中的 mod.toml 出错
+未能从 $JVM_MOD_MANIFEST 读取必要 id
+声音 minimumVolume 必须在 0 到 1 之间：$id
+directDamageHitRateBonus 必须为有限数值
+areaDamageHitRateBonus 必须为有限数值
+rayDamageRange 必须大于 0
+射线伤害宽度值不能为负值
+射线伤害宽度值不能为负值
+rayDamageHitEffectOffsetFactor 不能为负值
+damageAvoidChance 必须在 0 到 1 之间
+exposureWidth 与 exposureHeight 不能为负值
+编辑器动作 id 不能为空
+编辑器动作已注册：${definition.id}
+编辑器动作已注册：${definition.id}
+功能 id 不能为空
+游戏模式 id 不能为空
+游戏模式已注册：${definition.id}
+游戏模式已注册：${definition.id}
+沙盒编辑器未激活
+未加载任务
+另一个游戏模式正在进行中
+游戏模式模组未启用：$id
+游戏模式属于其他模组
+游戏模式属于其他模组
+游戏模式由宿主托管，无法启动：$id
+游戏模式由宿主托管，无法启动：$id
+游戏模式由宿主托管，无法启动：$id
+游戏模式快照超过 8 MiB
+游戏模式属于其他模组
+游戏模式未由本模组注册：$id
+地图更新包含未声明的对象类型
+地图对象 id 必须唯一
+表单字段 id 必须唯一
+$label 已注册：${describeKey(key)}
+$subject 失败：$id
+运行时自定义资源暂不支持：$id
+地形着色器已注册
+地形覆盖渲染器已注册：$id
+单位 ${definition.id} 继承了缺失的原生抛射物节 '$name'
+单位 ${definition.id} 继承了缺失的原生炮塔节 '$name'
+单位 ${definition.id} 继承了缺失的原生特效节 '$name'

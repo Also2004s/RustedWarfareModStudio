@@ -1,6 +1,9 @@
 package com.rwmodstudio
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
@@ -19,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.core.content.ContextCompat
@@ -34,6 +38,7 @@ import com.rwmodstudio.core.TaskProgressManager
 import com.rwmodstudio.core.UpdateDownloader
 import com.rwmodstudio.core.translation.SearchTranslationCache
 import com.rwmodstudio.core.translation.TranslationEngine
+import com.rwmodstudio.ui.screens.CrashReportScreen
 import com.rwmodstudio.ui.screens.MainApp
 import com.rwmodstudio.ui.screens.refreshBuiltInCompletionTables
 import com.rwmodstudio.ui.screens.refreshCompletionsFromEnglish
@@ -87,6 +92,16 @@ class MainActivity : ComponentActivity() {
         ArrayReader.init(applicationContext)
         // 启动时清理遗留的更新安装包（升级后新版本冷启动时执行，实现"安装完自动清理"）
         UpdateDownloader.cleanupStale(applicationContext)
+        CrashReporter.setStage("MainActivity.onCreate")
+        val crashReportingEnabled = SettingsManager.devCrashReport
+        val initialCrashReport = if (crashReportingEnabled) {
+            CrashReporter.ensureExitBaseline(applicationContext)
+            CrashReporter.beginSession(applicationContext)
+            CrashReporter.consumeStartupReport(applicationContext)
+        } else {
+            runCatching { CrashReporter.clearAllReports(applicationContext) }
+            null
+        }
 
         setContent {
             RustedWarfareModStudioTheme {
@@ -94,7 +109,28 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    MainApp()
+                    var crashReport by remember { mutableStateOf(initialCrashReport) }
+                    val report = crashReport
+                    if (report != null) {
+                        CrashReportScreen(
+                            report = report,
+                            onCopy = {
+                                runCatching {
+                                    val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                    cm.setPrimaryClip(ClipData.newPlainText("崩溃报告", report))
+                                    Toast.makeText(this@MainActivity, "崩溃报告已复制", Toast.LENGTH_SHORT).show()
+                                }
+                            },
+                            onClose = {
+                                runCatching { CrashReporter.markLatestSystemExitHandled(applicationContext) }
+                                CrashReporter.clearPending(applicationContext)
+                                CrashReporter.beginSession(applicationContext)
+                                crashReport = null
+                            },
+                        )
+                    } else {
+                        MainApp()
+                    }
                 }
             }
         }

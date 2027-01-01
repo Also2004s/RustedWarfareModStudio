@@ -28,3 +28,5 @@ dependencyResolutionManagement {
 
 rootProject.name = "RustedWarfareModStudio"
 include(":app")
+include(":rwx-engine")
+include(":rwx-android")

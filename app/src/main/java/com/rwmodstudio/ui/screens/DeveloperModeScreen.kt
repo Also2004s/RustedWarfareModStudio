@@ -329,7 +329,25 @@ fun DeveloperModeScreen(
                 title = "多线程",
                 subtitle = "并行：缓存预热/项目扫描/搜索/版本对比",
                 checked = SettingsManager.devParallelPreheat,
-                onCheckedChange = { SettingsManager.devParallelPreheat = it },
+                onCheckedChange = { SettingsManager.devParallelPreheat = it }
+            )
+            DevDivider()
+            val crashReportContext = LocalContext.current
+            DevSwitchCompact(
+                icon = Icons.Default.BugReport,
+                title = "崩溃报告",
+                subtitle = "记录崩溃堆栈和日志，下次启动进入报告页复制",
+                checked = SettingsManager.devCrashReport,
+                onCheckedChange = { on ->
+                    SettingsManager.devCrashReport = on
+                    if (on) {
+                        com.rwmodstudio.CrashReporter.resetExitBaseline(crashReportContext)
+                        com.rwmodstudio.CrashReporter.log("crash report enabled")
+                        com.rwmodstudio.CrashReporter.beginSession(crashReportContext)
+                    } else {
+                        com.rwmodstudio.CrashReporter.clearAllReports(crashReportContext)
+                    }
+                },
                 isLast = true
             )
         }
@@ -608,9 +626,9 @@ fun DeveloperModeScreen(
                 Spacer(Modifier.width(6.dp))
                 Text(
                     if (keyIsUserSet)
-                        "自定义密钥密文存储；填入自定义 Key 后可自由配置模型，清空可恢复默认"
+                        "自定义密钥密文存储；填入自定义密钥后可自由配置模型，清空可恢复默认"
                     else
-                        "内置默认密钥不可查看，且锁定 sensenova-6.8-flash-lite 模型；填入自定义 Key 后可配置模型",
+                        "内置默认密钥不可查看，且锁定 sensenova-6.8-flash-lite 模型；填入自定义密钥后可配置模型",
                     fontSize = 10.sp, color = RustedOnBackground.copy(alpha = 0.45f)
                 )
             }
