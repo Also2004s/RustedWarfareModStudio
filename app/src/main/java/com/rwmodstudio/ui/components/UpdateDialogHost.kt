@@ -116,73 +116,66 @@ fun UpdateDialogHost(onVersionDismissed: (String) -> Unit = {}) {
     val onStateChange: (UpdateDialogState?) -> Unit = { UpdateStateManager.state.value = it }
 
     when (val s = state) {
-        is UpdateDialogState.Checking -> AlertDialog(
+        is UpdateDialogState.Checking -> AppDialog(
             onDismissRequest = {},
-            title = { Text("检查更新") },
-            text = {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
-                    Spacer(Modifier.width(12.dp))
-                    Text("正在检查最新版本...", fontSize = 14.sp, color = RustedOnBackground)
-                }
-            },
-            confirmButton = {},
-            dismissButton = {}
-        )
-        is UpdateDialogState.NoUpdate -> AlertDialog(
-            onDismissRequest = { onStateChange(null) },
-            title = { Text("检查更新") },
-            text = {
-                Text(
-                    "当前已是最新版本（${BuildConfig.VERSION_NAME}）",
-                    fontSize = 14.sp,
-                    color = RustedOnBackground
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { onStateChange(null) }) { Text("确定") }
+            title = "检查更新"
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.size(24.dp), strokeWidth = 3.dp)
+                Spacer(Modifier.width(12.dp))
+                Text("正在检查最新版本...", fontSize = 14.sp, color = RustedOnBackground)
             }
-        )
-        is UpdateDialogState.Available -> AlertDialog(
+        }
+        is UpdateDialogState.NoUpdate -> AppDialog(
+            onDismissRequest = { onStateChange(null) },
+            title = "检查更新",
+            actions = {
+                DialogActionButton("确定") { onStateChange(null) }
+            }
+        ) {
+            Text(
+                "当前已是最新版本（${BuildConfig.VERSION_NAME}）",
+                fontSize = 14.sp,
+                color = RustedOnBackground
+            )
+        }
+        is UpdateDialogState.Available -> AppDialog(
             onDismissRequest = {
                 onVersionDismissed(s.info.versionName)
                 onStateChange(null)
             },
-            title = { Text("发现新版本 ${s.info.versionName}") },
-            text = {
-                Column {
-                    Text("当前版本：${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
-                    if (s.info.publishedAt != null) {
-                        Text("发布时间：${s.info.publishedAt.substringBefore('T')}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    if (s.info.body.isNotBlank()) {
-                        Text(
-                            text = s.info.body,
-                            fontSize = 12.sp,
-                            color = RustedOnBackground,
-                            lineHeight = 16.sp,
-                            maxLines = 14,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    } else {
-                        Text("点击下载更新以查看更新内容。", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    // 交给进程级管理器下载：切页/回首页都不中断，完成后自动弹安装提示
-                    UpdateStateManager.startDownload(context, s.info)
-                }) { Text("下载更新") }
-            },
-            dismissButton = {
-                TextButton(onClick = {
+            title = "发现新版本 ${s.info.versionName}",
+            actions = {
+                DialogActionButton("以后再说", RustedOnBackground.copy(alpha = 0.7f)) {
                     onVersionDismissed(s.info.versionName)
                     onStateChange(null)
-                }) { Text("以后再说") }
+                }
+                DialogActionButton("下载更新") {
+                    // 交给进程级管理器下载：切页/回首页都不中断，完成后自动弹安装提示
+                    UpdateStateManager.startDownload(context, s.info)
+                }
             }
-        )
+        ) {
+            Column {
+                Text("当前版本：${BuildConfig.VERSION_NAME}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                if (s.info.publishedAt != null) {
+                    Text("发布时间：${s.info.publishedAt.substringBefore('T')}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                }
+                Spacer(Modifier.height(8.dp))
+                if (s.info.body.isNotBlank()) {
+                    Text(
+                        text = s.info.body,
+                        fontSize = 12.sp,
+                        color = RustedOnBackground,
+                        lineHeight = 16.sp,
+                        maxLines = 14,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                } else {
+                    Text("点击下载更新以查看更新内容。", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                }
+            }
+        }
         is UpdateDialogState.Downloading -> Popup(
             // 非模态悬浮进度卡：不阻挡任何操作，可在下载过程中继续使用应用（类似 Debug 任务浮窗）
             alignment = Alignment.TopEnd,
@@ -201,58 +194,45 @@ fun UpdateDialogHost(onVersionDismissed: (String) -> Unit = {}) {
                 onDismiss = { onStateChange(null) }
             )
         }
-        is UpdateDialogState.ReadyToInstall -> AlertDialog(
+        is UpdateDialogState.ReadyToInstall -> AppDialog(
             onDismissRequest = { onStateChange(null) },
-            title = { Text("准备安装") },
-            text = {
-                Column {
-                    Text("安装包已下载完成。", fontSize = 14.sp, color = RustedOnBackground)
-                    Spacer(Modifier.height(6.dp))
-                    if (!UpdateDownloader.canRequestPackageInstalls(context)) {
-                        Text(
-                            "首次安装需要允许「安装未知应用」权限，请在系统设置中开启后重试。",
-                            fontSize = 12.sp,
-                            color = RustedOnBackground.copy(alpha = 0.7f)
-                        )
-                    } else {
-                        Text(
-                            "如果安装界面没有弹出，请点击下方按钮重试。",
-                            fontSize = 12.sp,
-                            color = RustedOnBackground.copy(alpha = 0.7f)
-                        )
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "准备安装",
+            actions = {
+                DialogActionButton("完成", RustedOnBackground.copy(alpha = 0.7f)) { onStateChange(null) }
+                DialogActionButton("重新安装") {
                     val target = UpdateDownloader.apkTargetFile(s.info.versionName)
                     if (!UpdateDownloader.canRequestPackageInstalls(context)) {
                         UpdateDownloader.openUnknownSourcesSettings(context)
                     } else {
                         UpdateDownloader.installApk(context.applicationContext, target)
                     }
-                }) { Text("重新安装") }
-            },
-            dismissButton = {
-                TextButton(onClick = { onStateChange(null) }) { Text("完成") }
-            }
-        )
-        is UpdateDialogState.Error -> AlertDialog(
-            onDismissRequest = { onStateChange(null) },
-            title = { Text(s.title) },
-            text = {
-                Column {
-                    Text(
-                        if (s.title == "下载失败") "下载遇到问题，请检查网络后重试。" else "无法获取最新版本信息，请检查网络后重试。",
-                        fontSize = 14.sp,
-                        color = RustedOnBackground
-                    )
-                    Spacer(Modifier.height(6.dp))
-                    Text(s.message, fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            }
+        ) {
+            Column {
+                Text("安装包已下载完成。", fontSize = 14.sp, color = RustedOnBackground)
+                Spacer(Modifier.height(6.dp))
+                if (!UpdateDownloader.canRequestPackageInstalls(context)) {
+                    Text(
+                        "首次安装需要允许「安装未知应用」权限，请在系统设置中开启后重试。",
+                        fontSize = 12.sp,
+                        color = RustedOnBackground.copy(alpha = 0.7f)
+                    )
+                } else {
+                    Text(
+                        "如果安装界面没有弹出，请点击下方按钮重试。",
+                        fontSize = 12.sp,
+                        color = RustedOnBackground.copy(alpha = 0.7f)
+                    )
+                }
+            }
+        }
+        is UpdateDialogState.Error -> AppDialog(
+            onDismissRequest = { onStateChange(null) },
+            title = s.title,
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { onStateChange(null) }
+                DialogActionButton("用浏览器下载") {
                     onStateChange(null)
                     // 应用内所有下载源都不通时，兜底走系统浏览器打开 Release 页
                     try {
@@ -262,12 +242,19 @@ fun UpdateDialogHost(onVersionDismissed: (String) -> Unit = {}) {
                     } catch (e: Exception) {
                         android.widget.Toast.makeText(context, "无法打开浏览器", android.widget.Toast.LENGTH_SHORT).show()
                     }
-                }) { Text("用浏览器下载") }
-            },
-            dismissButton = {
-                TextButton(onClick = { onStateChange(null) }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Column {
+                Text(
+                    if (s.title == "下载失败") "下载遇到问题，请检查网络后重试。" else "无法获取最新版本信息，请检查网络后重试。",
+                    fontSize = 14.sp,
+                    color = RustedOnBackground
+                )
+                Spacer(Modifier.height(6.dp))
+                Text(s.message, fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
+            }
+        }
         null -> Unit
     }
 }

@@ -1133,10 +1133,13 @@ fun SettingsScreen(
             zipLoading = false
         }
 
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showLocalConfigSearch = false },
-            title = { Text("选择本地配置压缩包") },
-            text = {
+            title = "选择本地配置压缩包",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showLocalConfigSearch = false }
+            }
+        ) {
                 Box(Modifier.height(420.dp)) {
                     if (zipLoading) {
                         CircularProgressIndicator(color = RustedPrimary, modifier = Modifier.align(Alignment.Center))
@@ -1175,23 +1178,19 @@ fun SettingsScreen(
                         }
                     }
                 }
-            },
-            confirmButton = {},
-            dismissButton = {
-                TextButton(onClick = { showLocalConfigSearch = false }) { Text("取消") }
-            }
-        )
+        }
     }
 
     if (showRestartDialog && localConfigMessage.isNotEmpty()) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showRestartDialog = false },
-            title = { Text("提示") },
-            text = { Text(localConfigMessage, fontSize = 14.sp, color = RustedOnBackground) },
-            confirmButton = {
-                TextButton(onClick = { showRestartDialog = false }) { Text("确定") }
+            title = "提示",
+            actions = {
+                DialogActionButton("确定", RustedOnBackground.copy(alpha = 0.7f)) { showRestartDialog = false }
             }
-        )
+        ) {
+            Text(localConfigMessage, fontSize = 14.sp, color = RustedOnBackground)
+        }
     }
 }
 

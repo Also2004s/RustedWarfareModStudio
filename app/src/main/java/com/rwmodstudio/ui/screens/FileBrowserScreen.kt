@@ -405,7 +405,41 @@ fun FileBrowserScreen(
         }
     }
 
-    if (showNewFile) AlertDialog(onDismissRequest = { showNewFile = false }, title = { Text("新建文件") }, text = {
+    if (showNewFile) AppDialog(
+        onDismissRequest = { showNewFile = false },
+        title = "新建文件",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showNewFile = false }
+            DialogActionButton("确定") {
+                // 未填文件名且选了 .template → 默认 all-units.template（RW 惯例的全局模板文件名）
+                val raw = newName.trim().ifEmpty { if (newFileExt == "template") "all-units" else "" }
+                val error = validateFileName(raw)
+                if (error != null) {
+                    android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    val name = if ('.' in raw) raw else (newFileExt?.let { "$raw.$it" } ?: raw)   // 以手输为准；未选格式则不补扩展名
+                    val target = File(workPath, name)
+                    if (target.exists()) {
+                        android.widget.Toast.makeText(context, "已存在同名文件/文件夹", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        showNewFile = false
+                        scope.launch(Dispatchers.IO) {
+                            val ok = try {
+                                target.parentFile?.mkdirs()
+                                target.createNewFile()
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context, "创建文件失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                false
+                            }
+                            if (ok) withContext(Dispatchers.Main) { browserRefreshTick++ }
+                        }
+                    }
+                }
+            }
+        }
+    ) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
             OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("文件名（可不带扩展名）") })
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -423,58 +457,40 @@ fun FileBrowserScreen(
                 }
             }
         }
-    }, confirmButton = { TextButton(onClick = {
-        // 未填文件名且选了 .template → 默认 all-units.template（RW 惯例的全局模板文件名）
-        val raw = newName.trim().ifEmpty { if (newFileExt == "template") "all-units" else "" }
-        val error = validateFileName(raw)
-        if (error != null) {
-            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
-        } else {
-            val name = if ('.' in raw) raw else (newFileExt?.let { "$raw.$it" } ?: raw)   // 以手输为准；未选格式则不补扩展名
-            val target = File(workPath, name)
-            if (target.exists()) {
-                android.widget.Toast.makeText(context, "已存在同名文件/文件夹", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                showNewFile = false
-                scope.launch(Dispatchers.IO) {
-                    val ok = try {
-                        target.parentFile?.mkdirs()
-                        target.createNewFile()
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(context, "创建文件失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+    }
+    if (showNewFolder) AppDialog(
+        onDismissRequest = { showNewFolder = false },
+        title = "新建文件夹",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showNewFolder = false }
+            DialogActionButton("确定") {
+                val error = validateFileName(newName)
+                if (error != null) {
+                    android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
+                } else {
+                    val target = File(workPath, newName.trim())
+                    if (target.exists()) {
+                        android.widget.Toast.makeText(context, "已存在同名文件/文件夹", android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        showNewFolder = false
+                        scope.launch(Dispatchers.IO) {
+                            val ok = try {
+                                target.mkdirs()
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context, "创建文件夹失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                false
+                            }
+                            if (ok) withContext(Dispatchers.Main) { browserRefreshTick++ }
                         }
-                        false
                     }
-                    if (ok) withContext(Dispatchers.Main) { browserRefreshTick++ }
                 }
             }
         }
-    }) { Text("确定") } }, dismissButton = { TextButton(onClick = { showNewFile = false }) { Text("取消") } })
-    if (showNewFolder) AlertDialog(onDismissRequest = { showNewFolder = false }, title = { Text("新建文件夹") }, text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) }, confirmButton = { TextButton(onClick = {
-        val error = validateFileName(newName)
-        if (error != null) {
-            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
-        } else {
-            val target = File(workPath, newName.trim())
-            if (target.exists()) {
-                android.widget.Toast.makeText(context, "已存在同名文件/文件夹", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                showNewFolder = false
-                scope.launch(Dispatchers.IO) {
-                    val ok = try {
-                        target.mkdirs()
-                    } catch (e: Exception) {
-                        withContext(Dispatchers.Main) {
-                            android.widget.Toast.makeText(context, "创建文件夹失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
-                        }
-                        false
-                    }
-                    if (ok) withContext(Dispatchers.Main) { browserRefreshTick++ }
-                }
-            }
-        }
-    }) { Text("确定") } }, dismissButton = { TextButton(onClick = { showNewFolder = false }) { Text("取消") } })
+    ) {
+        OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
+    }
     // 图片查看器
     viewingImage?.let { imgFile ->
         Dialog(
@@ -536,32 +552,29 @@ fun FileBrowserScreen(
     }
     // 文件冲突处理对话框
     pendingConflict?.let { conflict ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = {
                 conflict.onResolve(ConflictAction.SKIP)
                 pendingConflict = null
             },
-            title = { Text("文件已存在") },
-            text = {
-                Column {
-                    Text("目标位置已存在同名文件/文件夹：")
-                    Text(conflict.target.name, fontWeight = FontWeight.Bold)
-                    if (conflict.source != null) {
-                        Spacer(Modifier.height(4.dp))
-                        Text("来源：${conflict.source.name}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
-                    }
-                    Spacer(Modifier.height(8.dp))
-                    Text("请选择操作方式")
-                }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = { conflict.onResolve(ConflictAction.SKIP); pendingConflict = null }) { Text("取消") }
-                    TextButton(onClick = { conflict.onResolve(ConflictAction.KEEP_BOTH); pendingConflict = null }) { Text("保留两个") }
-                    TextButton(onClick = { conflict.onResolve(ConflictAction.OVERWRITE); pendingConflict = null }) { Text("覆盖") }
-                }
+            title = "文件已存在",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { conflict.onResolve(ConflictAction.SKIP); pendingConflict = null }
+                DialogActionButton("保留两个", RustedOnBackground.copy(alpha = 0.8f)) { conflict.onResolve(ConflictAction.KEEP_BOTH); pendingConflict = null }
+                DialogActionButton("覆盖", RustedError) { conflict.onResolve(ConflictAction.OVERWRITE); pendingConflict = null }
             }
-        )
+        ) {
+            Column {
+                Text("目标位置已存在同名文件/文件夹：")
+                Text(conflict.target.name, fontWeight = FontWeight.Bold)
+                if (conflict.source != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text("来源：${conflict.source.name}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                }
+                Spacer(Modifier.height(8.dp))
+                Text("请选择操作方式")
+            }
+        }
     }
 }
 
@@ -1132,26 +1145,37 @@ private fun BrowserPanel(
             }
         }
     }
-    rename?.let { f -> AlertDialog(onDismissRequest = { rename = null }, title = { Text("重命名") }, text = { OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth()) }, confirmButton = { TextButton(onClick = {
-        val error = validateFileName(newName)
-        if (error != null) {
-            android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
-        } else {
-            val target = File(f.parentFile, newName.trim())
-            rename = null
-            scope.launch(Dispatchers.IO) {
-                val ok = try {
-                    f.renameTo(target)
-                } catch (e: Exception) {
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(context, "重命名失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+    rename?.let { f ->
+        AppDialog(
+            onDismissRequest = { rename = null },
+            title = "重命名",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { rename = null }
+                DialogActionButton("确定") {
+                    val error = validateFileName(newName)
+                    if (error != null) {
+                        android.widget.Toast.makeText(context, error, android.widget.Toast.LENGTH_SHORT).show()
+                    } else {
+                        val target = File(f.parentFile, newName.trim())
+                        rename = null
+                        scope.launch(Dispatchers.IO) {
+                            val ok = try {
+                                f.renameTo(target)
+                            } catch (e: Exception) {
+                                withContext(Dispatchers.Main) {
+                                    android.widget.Toast.makeText(context, "重命名失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                                }
+                                false
+                            }
+                            if (ok) withContext(Dispatchers.Main) { onRefreshNeeded() }
+                        }
                     }
-                    false
                 }
-                if (ok) withContext(Dispatchers.Main) { onRefreshNeeded() }
             }
+        ) {
+            OutlinedTextField(value = newName, onValueChange = { newName = it }, singleLine = true, modifier = Modifier.fillMaxWidth())
         }
-    }) { Text("确定") } }, dismissButton = { TextButton(onClick = { rename = null }) { Text("取消") } }) }
+    }
     // 移动/复制确认框：把目标目录摆清楚（移动是不可逆动作，源会消失）
     transferConfirm?.let { req ->
         val relTarget = if (root.isNotEmpty() && req.targetDir.startsWith(root)) {
@@ -1160,28 +1184,12 @@ private fun BrowserPanel(
         val shownTarget = relTarget.ifEmpty { File(req.targetDir).name.ifEmpty { req.targetDir } }
         val what = if (req.srcFiles.size == 1) File(req.srcFiles.first()).name
         else "${File(req.srcFiles.first()).name} 等 ${req.srcFiles.size} 项"
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { transferConfirm = null },
-            title = { Text(if (req.move) "确认移动" else "确认复制") },
-            text = {
-                Column {
-                    Text("将 $what ${if (req.move) "移动" else "复制"}到：", fontSize = 13.sp)
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        shownTarget,
-                        fontFamily = AppCodeFontFamily,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = RustedPrimary
-                    )
-                    if (req.move) {
-                        Spacer(Modifier.height(8.dp))
-                        Text("移动后原位置不再保留", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
-                    }
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = if (req.move) "确认移动" else "确认复制",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { transferConfirm = null }
+                DialogActionButton(if (req.move) "移动" else "复制") {
                     val src = req.srcFiles
                     val dest = req.targetDir
                     val move = req.move
@@ -1190,30 +1198,34 @@ private fun BrowserPanel(
                         val r = performTransfer(src, move, dest, resolveConflict = resolveConflict)
                         withContext(Dispatchers.Main) { onRefreshNeeded(); reportTransfer(r, if (move) "移动" else "复制", dest) }
                     }
-                }) { Text(if (req.move) "移动" else "复制") }
-            },
-            dismissButton = { TextButton(onClick = { transferConfirm = null }) { Text("取消") } }
-        )
+                }
+            }
+        ) {
+            Column {
+                Text("将 $what ${if (req.move) "移动" else "复制"}到：", fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                Text(
+                    shownTarget,
+                    fontFamily = AppCodeFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = RustedPrimary
+                )
+                if (req.move) {
+                    Spacer(Modifier.height(8.dp))
+                    Text("移动后原位置不再保留", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.6f))
+                }
+            }
+        }
     }
     // 原地址「粘贴」命名框（仿MT双栏）：先命名，确认后才生成副本
     pasteSource?.let { src ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { pasteSource = null },
-            title = { Text("原地址粘贴") },
-            text = {
-                Column {
-                    Text("给副本起个名字，原文件保持不变", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.65f))
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedTextField(
-                        value = pasteName,
-                        onValueChange = { pasteName = it },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "原地址粘贴",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { pasteSource = null }
+                DialogActionButton("确定") {
                     val raw = pasteName.trim()
                     val error = validateFileName(raw)
                     val dir = src.parentFile
@@ -1245,52 +1257,76 @@ private fun BrowserPanel(
                             }
                         }
                     }
-                }) { Text("确定") }
-            },
-            dismissButton = { TextButton(onClick = { pasteSource = null }) { Text("取消") } }
-        )
-    }
-    del?.let { f -> AlertDialog(onDismissRequest = { del = null }, title = { Text("确认删除") }, text = { Text("确定删除「${f.name}」？") }, confirmButton = { TextButton(onClick = {
-        del = null
-        scope.launch(Dispatchers.IO) {
-            try {
-                if (f.isDirectory) f.deleteRecursively() else f.delete()
-            } catch (e: Exception) {
-                withContext(Dispatchers.Main) {
-                    android.widget.Toast.makeText(context, "删除失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
                 }
             }
-            withContext(Dispatchers.Main) { onRefreshNeeded() }
+        ) {
+            Column {
+                Text("给副本起个名字，原文件保持不变", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.65f))
+                Spacer(Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = pasteName,
+                    onValueChange = { pasteName = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
-    }) { Text("删除", color = RustedError) } }, dismissButton = { TextButton(onClick = { del = null }) { Text("取消") } }) }
+    }
+    del?.let { f ->
+        AppDialog(
+            onDismissRequest = { del = null },
+            title = "确认删除",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { del = null }
+                DialogActionButton("删除", RustedError) {
+                    del = null
+                    scope.launch(Dispatchers.IO) {
+                        try {
+                            if (f.isDirectory) f.deleteRecursively() else f.delete()
+                        } catch (e: Exception) {
+                            withContext(Dispatchers.Main) {
+                                android.widget.Toast.makeText(context, "删除失败: ${e.message}", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        withContext(Dispatchers.Main) { onRefreshNeeded() }
+                    }
+                }
+            }
+        ) {
+            Text("确定删除「${f.name}」？")
+        }
+    }
     // 批量删除确认
     if (delMulti.isNotEmpty()) {
         val targets = delMulti
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { delMulti = emptyList() },
-            title = { Text("确认删除") },
-            text = { Text("确定删除选中的 ${targets.size} 项？此操作不可撤销。") },
-            confirmButton = { TextButton(onClick = {
-                delMulti = emptyList()
-                scope.launch(Dispatchers.IO) {
-                    var ok = 0; var fail = 0
-                    targets.forEach { p ->
-                        try {
-                            val ff = File(p)
-                            if (ff.isDirectory) ff.deleteRecursively() else ff.delete()
-                            ok++
-                        } catch (_: Exception) { fail++ }
-                    }
-                    withContext(Dispatchers.Main) {
-                        onRefreshNeeded()
-                        android.widget.Toast.makeText(context,
-                            if (fail > 0) "已删除 $ok 项，失败 $fail 项" else "已删除 $ok 项",
-                            android.widget.Toast.LENGTH_SHORT).show()
+            title = "确认删除",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { delMulti = emptyList() }
+                DialogActionButton("删除", RustedError) {
+                    delMulti = emptyList()
+                    scope.launch(Dispatchers.IO) {
+                        var ok = 0; var fail = 0
+                        targets.forEach { p ->
+                            try {
+                                val ff = File(p)
+                                if (ff.isDirectory) ff.deleteRecursively() else ff.delete()
+                                ok++
+                            } catch (_: Exception) { fail++ }
+                        }
+                        withContext(Dispatchers.Main) {
+                            onRefreshNeeded()
+                            android.widget.Toast.makeText(context,
+                                if (fail > 0) "已删除 $ok 项，失败 $fail 项" else "已删除 $ok 项",
+                                android.widget.Toast.LENGTH_SHORT).show()
+                        }
                     }
                 }
-            }) { Text("删除", color = RustedError) } },
-            dismissButton = { TextButton(onClick = { delMulti = emptyList() }) { Text("取消") } }
-        )
+            }
+        ) {
+            Text("确定删除选中的 ${targets.size} 项？此操作不可撤销。")
+        }
     }
 }
 

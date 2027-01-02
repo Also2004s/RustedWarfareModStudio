@@ -41,7 +41,7 @@ public final class LegacyAssetBridge {
      * and validation semantics identical to a normal filesystem read.
      */
     private static final class ReadSession {
-        final String root;
+        final List<String> roots = new ArrayList<>();
         final Map<String, Boolean> exists = new HashMap<>();
         final Map<String, Boolean> dirs = new HashMap<>();
         final Map<String, String[]> listings = new HashMap<>();
@@ -49,11 +49,15 @@ public final class LegacyAssetBridge {
         final Map<String, String> lowerToPath = new HashMap<>();
         final Map<String, byte[]> textBytes;
 
-        ReadSession(File rootDir, Map<String, byte[]> preloadedText) {
-            this.root = normalizeFsPath(rootDir.getAbsolutePath());
+        ReadSession(List<File> rootDirs, Map<String, byte[]> preloadedText) {
             this.textBytes = preloadedText != null ? new HashMap<>(preloadedText) : new HashMap<>();
-            dirs.put(root, Boolean.TRUE);
-            walk(rootDir);
+            for (File rootDir : rootDirs) {
+                if (rootDir == null) continue;
+                String root = normalizeFsPath(rootDir.getAbsolutePath());
+                roots.add(root);
+                dirs.put(root, Boolean.TRUE);
+                walk(rootDir);
+            }
         }
 
         private void walk(File dir) {
@@ -91,13 +95,24 @@ public final class LegacyAssetBridge {
     }
 
     public static synchronized void beginReadSession(File rootDir, Map<String, byte[]> preloadedText) {
+        if (rootDir == null) {
+            beginReadSessions(null, preloadedText);
+            return;
+        }
+        List<File> roots = new ArrayList<>();
+        roots.add(rootDir);
+        beginReadSessions(roots, preloadedText);
+    }
+
+    /** Multi-mod replay read session: caches every selected mod root while keeping absolute paths intact. */
+    public static synchronized void beginReadSessions(List<File> rootDirs, Map<String, byte[]> preloadedText) {
         sessionAssetExists = new HashMap<>();
         sessionAssetLists = new HashMap<>();
-        if (rootDir == null) {
+        if (rootDirs == null || rootDirs.isEmpty()) {
             readSession = null;
             return;
         }
-        readSession = new ReadSession(rootDir, preloadedText);
+        readSession = new ReadSession(rootDirs, preloadedText);
     }
 
     public static synchronized void endReadSession() {
@@ -110,8 +125,10 @@ public final class LegacyAssetBridge {
         ReadSession s = readSession;
         if (s == null) return null;
         String normalized = normalizeFsPath(path);
-        if (!normalized.equals(s.root) && !normalized.startsWith(s.root + "/")) return null;
-        return s;
+        for (String root : s.roots) {
+            if (normalized.equals(root) || normalized.startsWith(root + "/")) return s;
+        }
+        return null;
     }
 
     public static boolean isSessionPath(String path) {

@@ -70,10 +70,34 @@ fun DedupResultDialog(
         grouped.keys.count { it !in disabledWords }
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(title) },
-        text = {
+        title = title,
+        actions = {
+            DialogActionButton(
+                text = if (exporting) "导出中" else "导出",
+                color = if (!exporting && dups.isNotEmpty()) RustedPrimary else RustedOnBackground.copy(alpha = 0.3f)
+            ) {
+                if (exporting || dups.isEmpty()) return@DialogActionButton
+                exporting = true
+                scope.launch {
+                    try {
+                        val outFile = withContext(Dispatchers.IO) { exportDedupRows(dups) }
+                        Toast.makeText(context, "已导出 ${dups.size} 行：${outFile.absolutePath}", Toast.LENGTH_LONG).show()
+                    } catch (e: Exception) {
+                        Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
+                    } finally {
+                        exporting = false
+                    }
+                }
+            }
+            if (onDisableAll != null && disableAllCount > 0) {
+                DialogActionButton("全部禁用($disableAllCount)", RustedError) { showConfirmAll = true }
+            }
+            DialogActionButton("修改", RustedOnBackground.copy(alpha = 0.8f), onClick = onModify)
+            DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+        }
+    ) {
             Column(Modifier.height(360.dp)) {
                 summary?.let {
                     Text(it, fontSize = 13.sp, color = RustedSecondary, modifier = Modifier.padding(bottom = 8.dp))
@@ -208,58 +232,26 @@ fun DedupResultDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            Row {
-                TextButton(
-                    enabled = !exporting && dups.isNotEmpty(),
-                    onClick = {
-                        if (exporting) return@TextButton
-                        exporting = true
-                        scope.launch {
-                            try {
-                                val outFile = withContext(Dispatchers.IO) { exportDedupRows(dups) }
-                                Toast.makeText(context, "已导出 ${dups.size} 行：${outFile.absolutePath}", Toast.LENGTH_LONG).show()
-                            } catch (e: Exception) {
-                                Toast.makeText(context, "导出失败：${e.message}", Toast.LENGTH_LONG).show()
-                            } finally {
-                                exporting = false
-                            }
-                        }
-                    }
-                ) { Text(if (exporting) "导出中" else "导出") }
-                if (onDisableAll != null && disableAllCount > 0) {
-                    TextButton(onClick = { showConfirmAll = true }) {
-                        Text("全部禁用($disableAllCount)", color = RustedError)
-                    }
-                }
-                TextButton(onClick = onModify) { Text("修改") }
-                TextButton(onClick = onDismiss) { Text("关闭") }
-            }
-        }
-    )
+    }
 
     if (showConfirmAll) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showConfirmAll = false },
-            title = { Text("全部禁用") },
-            text = {
-                Text(
-                    "将禁用 $disableAllCount 个查重词，翻译时这些词保留原文（两个方向都不翻译）。" +
-                        "可在 翻译库 → 已禁用 里恢复。",
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "全部禁用",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showConfirmAll = false }
+                DialogActionButton("全部禁用", RustedError) {
                     showConfirmAll = false
                     onDisableAll?.invoke()
-                }) { Text("全部禁用", color = RustedError) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showConfirmAll = false }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Text(
+                "将禁用 $disableAllCount 个查重词，翻译时这些词保留原文（两个方向都不翻译）。" +
+                    "可在 翻译库 → 已禁用 里恢复。",
+                fontSize = 13.sp
+            )
+        }
     }
 }
 

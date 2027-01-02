@@ -16,9 +16,11 @@ import com.corrodinggames.rts.gameFramework.mod.ModInfo;
 import com.corrodinggames.rts.gameFramework.mod.ModManager;
 import com.corrodinggames.rts.gameFramework.ui.GameUI;
 import com.corrodinggames.rts.gameFramework.utility.AssetIndex;
+import com.corrodinggames.rts.gameFramework.utility.IniFile;
 import io.github.rwx.LegacyAssetBridge;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.lang.reflect.Proxy;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -40,17 +42,51 @@ public final class RwxEngineHost {
     private static GraphicsEngine hostGraphics = null;
     private static volatile File loadedModDir = null;
     private static volatile ModInfo loadedModInfo = null;
+    private static volatile List<ModInfo> loadedReplayModInfos = Collections.emptyList();
+    private static volatile List<File> loadedReplayModDirs = Collections.emptyList();
+    private static volatile boolean replayModsMode = false;
+    private static volatile boolean replayModOverrideActive = false;
+    private static volatile String lastReplayOverrideNotice = "";
     private static volatile String lastReloadError = null;
     private static volatile String lastReloadReport = "";
     private static final java.util.concurrent.atomic.AtomicLong reloadRevision =
             new java.util.concurrent.atomic.AtomicLong(0);
-    private static final Map<String, Long> quickStamps = new HashMap<>();
+    private static final CustomUnitConfigParser.HostQuickReloadState quickReloadState =
+            new CustomUnitConfigParser.HostQuickReloadState();
+    private static volatile int lastReloadedFiles = 0;
+    private static volatile int lastReloadAttemptedFiles = 0;
+    private static volatile int lastReloadTotalFiles = 0;
+    private static volatile boolean lastReloadSucceeded = false;
+    private static volatile boolean lastReloadCounted = false;
 
     /** True when the engine's live single-mod config tables still belong to this exact directory. */
     public static boolean isLoadedMod(File modDir) {
-        if (modDir == null || loadedModDir == null) return false;
+        if (modDir == null || loadedModDir == null || replayModsMode) return false;
         return loadedModDir.getAbsolutePath().equals(modDir.getAbsolutePath());
     }
+
+    /** Replay-only multi-mod mode: actual selected mod directories stay active until base mod is restored. */
+    public static boolean isReplayModsMode() { return replayModsMode; }
+
+    public static List<ModInfo> getLoadedReplayModInfos() {
+        return loadedReplayModInfos;
+    }
+
+    public static List<File> getLoadedReplayModDirs() { return loadedReplayModDirs; }
+
+    /** Tells replay loading to keep selected mods even when a replay unit hash differs. */
+    public static void setReplayModOverride(boolean active) {
+        replayModOverrideActive = active;
+        if (active) lastReplayOverrideNotice = "";
+    }
+
+    public static boolean isReplayModOverrideActive() { return replayModOverrideActive; }
+
+    public static void recordReplayOverrideNotice(String notice) {
+        if (notice != null && !notice.isEmpty()) lastReplayOverrideNotice = notice;
+    }
+
+    public static String getLastReplayOverrideNotice() { return lastReplayOverrideNotice; }
 
     private RwxEngineHost() {}
 
@@ -71,6 +107,27 @@ public final class RwxEngineHost {
             this.lastErrorMessage = lastErrorMessage;
             this.errors = Collections.unmodifiableList(new ArrayList<>(modInfo.errors));
             this.warnings = Collections.unmodifiableList(new ArrayList<>(modInfo.warnings));
+            this.timing = timing;
+        }
+    }
+
+    /** Replay-only multi-mod load result; all fields are original engine objects or copies of their messages. */
+    public static final class MultiLoadResult {
+        public final List<ModInfo> modInfos;
+        public final List<CustomUnitConfig> allConfigs;
+        public final List<CustomUnitConfig> activeConfigs;
+        public final List<String> errors;
+        public final List<String> warnings;
+        public final String timing;
+
+        MultiLoadResult(List<ModInfo> modInfos, List<CustomUnitConfig> allConfigs,
+                        List<CustomUnitConfig> activeConfigs, List<String> errors,
+                        List<String> warnings, String timing) {
+            this.modInfos = Collections.unmodifiableList(modInfos);
+            this.allConfigs = Collections.unmodifiableList(allConfigs);
+            this.activeConfigs = Collections.unmodifiableList(activeConfigs);
+            this.errors = Collections.unmodifiableList(errors);
+            this.warnings = Collections.unmodifiableList(warnings);
             this.timing = timing;
         }
     }
@@ -234,6 +291,110 @@ public final class RwxEngineHost {
         }
     }
 
+    private static String hostModPath(File modDir, boolean androidHost) {
+        return androidHost
+                ? "/[INTERNAL-PATH]/" + modDir.getAbsolutePath()
+                : modDir.getName();
+    }
+
+    private static String readModTitle(File modDir) {
+        File info = new File(modDir, "mod-info.txt");
+        if (!info.isFile()) return null;
+        try (FileInputStream in = new FileInputStream(info)) {
+            IniFile ini = new IniFile(in, info.getAbsolutePath());
+            String title = ini.getString("mod", "title", (String) null);
+            if (title != null && !title.trim().isEmpty()) return title.trim();
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
+    private static ModInfo hostModInfo(File modDir, boolean androidHost) {
+        String dirName = modDir.getName();
+        String modPath = hostModPath(modDir, androidHost);
+        ModInfo modInfo = new ModInfo();
+        modInfo.dirName = dirName;
+        modInfo.path = modPath;
+        modInfo.sourceFolder = modPath;
+        String title = readModTitle(modDir);
+        modInfo.title = title != null ? title : dirName;
+        modInfo.name = modInfo.title;
+        modInfo.uuid = dirName;
+        modInfo.shortName = dirName;
+        modInfo.disabled = false;
+        modInfo.found = true;
+        return modInfo;
+    }
+
+    /**
+     * Replay-only multi-mod load: same original parser as loadSingleMod, but the selected mods are
+     * loaded in order after vanilla. Does not touch normal project/session selection state.
+     */
+    public static synchronized MultiLoadResult loadReplayMods(List<File> modDirs) {
+        if (!engineReady) {
+            throw new IllegalStateException("必须先调用 RwxEngineHost.bootstrap");
+        }
+        if (modDirs == null || modDirs.isEmpty()) {
+            throw new IllegalArgumentException("未指定回放模组");
+        }
+        List<File> dirs = new ArrayList<>();
+        for (File dir : modDirs) {
+            if (dir != null) dirs.add(dir.getAbsoluteFile());
+        }
+        if (dirs.isEmpty()) throw new IllegalArgumentException("未指定回放模组");
+        LegacyAssetBridge.setStorageRoot(dirs.get(0).getParentFile());
+        com.corrodinggames.rts.gameFramework.file.FileHelper.resetIoDiag();
+        long tStart = System.nanoTime();
+        quickReloadState.clear();
+        resetModRegistries();
+
+        boolean androidHost = isRealAndroidRuntime();
+        String vanillaUnits = com.corrodinggames.rts.gameFramework.file.FileHelper.mapPath("units");
+        CustomUnitConfigParser.readAllCustomUnitConfigs(vanillaUnits, 1, false, null, vanillaUnits, null);
+        Set<CustomUnitConfig> vanillaConfigs = new HashSet<>(CustomUnitConfig.allConfigs);
+
+        List<ModInfo> infos = new ArrayList<>();
+        for (File modDir : dirs) {
+            ModInfo info = hostModInfo(modDir, androidHost);
+            String modPath = hostModPath(modDir, androidHost);
+            CustomUnitConfigParser.readAllCustomUnitConfigs(modPath, 2, true, info, modPath, null);
+            infos.add(info);
+        }
+        String lastError = CustomUnitConfigParser.enableAllCustomUnits(true);
+        long tEnd = System.nanoTime();
+
+        ArrayList<CustomUnitConfig> all = new ArrayList<>();
+        ArrayList<CustomUnitConfig> active = new ArrayList<>();
+        for (CustomUnitConfig c : CustomUnitConfig.allConfigs) {
+            if (!vanillaConfigs.contains(c)) all.add(c);
+        }
+        for (CustomUnitConfig c : CustomUnitConfig.activeConfigs) {
+            if (!vanillaConfigs.contains(c)) active.add(c);
+        }
+        ArrayList<String> errors = new ArrayList<>();
+        ArrayList<String> warnings = new ArrayList<>();
+        for (ModInfo info : infos) {
+            if (info.firstError != null && !info.firstError.isEmpty() && !info.errors.contains(info.firstError)) {
+                errors.add(info.firstError);
+            }
+            errors.addAll(info.errors);
+            if (info.firstWarning != null && !info.firstWarning.isEmpty() && !info.warnings.contains(info.firstWarning)) {
+                warnings.add(info.firstWarning);
+            }
+            warnings.addAll(info.warnings);
+        }
+        if (lastError != null && !lastError.isEmpty()) errors.add(lastError);
+        String timing = "total=" + msBetween(tStart, tEnd);
+        loadedModDir = null;
+        loadedModInfo = null;
+        loadedReplayModDirs = Collections.unmodifiableList(new ArrayList<>(dirs));
+        loadedReplayModInfos = Collections.unmodifiableList(new ArrayList<>(infos));
+        replayModsMode = true;
+        replayModOverrideActive = true;
+        lastReplayOverrideNotice = "";
+        return new MultiLoadResult(infos, all, active, errors, warnings, timing);
+    }
+
     /**
      * Loads exactly one mod folder through the original RWX loader:
      * CustomUnitConfigParser.readAllCustomUnitConfigs + enableAllCustomUnits.
@@ -243,11 +404,16 @@ public final class RwxEngineHost {
         if (!engineReady) {
             throw new IllegalStateException("必须先调用 RwxEngineHost.bootstrap");
         }
+        loadedReplayModDirs = Collections.emptyList();
+        loadedReplayModInfos = Collections.emptyList();
+        replayModsMode = false;
+        replayModOverrideActive = false;
+        lastReplayOverrideNotice = "";
         File parent = modDir.getAbsoluteFile().getParentFile();
         LegacyAssetBridge.setStorageRoot(parent);
         com.corrodinggames.rts.gameFramework.file.FileHelper.resetIoDiag();
         long tStart = System.nanoTime();
-        quickStamps.clear();
+        quickReloadState.clear();
         resetModRegistries();
         long tAfterReset = System.nanoTime();
 
@@ -331,35 +497,44 @@ public final class RwxEngineHost {
     }
 
     /**
-     * 单模组宿主使用的快速重载路径：只重读当前模组；
-     * 完整重载按文件变化/失败回滚保留旧配置，快速重载只处理场上单位并跳过未改文件。
+     * 单模组宿主的重载路径：只重读当前模组；
+     * 完整重载清空指纹并回滚失败配置，快速重载按完整依赖指纹（主配置 + copyFrom + 模板）
+     * 判断哪些场上单位需要重读。
      */
     public static synchronized void reloadHostSingleMod(boolean quick) {
         ModInfo info = loadedModInfo;
         if (info == null) return;
+        CustomUnitConfigParser.HostReloadStats stats = new CustomUnitConfigParser.HostReloadStats();
         try {
             if (quick) {
-                CustomUnitConfigParser.reloadHostActiveModConfigs(info, quickStamps);
+                CustomUnitConfigParser.reloadHostActiveModConfigs(info, loadedModDir, quickReloadState, stats);
                 CustomUnitConfig.load();
                 PlayerTeam.markTeamStatsDirtyFromMetadataChange();
                 GameUI.notifySelectionChanged();
             } else {
-                quickStamps.clear();
+                quickReloadState.clear();
                 String modPath = info.sourceFolder;
                 if ((modPath == null || modPath.isEmpty()) && loadedModDir != null) {
                     modPath = isRealAndroidRuntime()
                             ? "/[INTERNAL-PATH]/" + loadedModDir.getAbsolutePath()
                             : loadedModDir.getName();
                 }
-                CustomUnitConfigParser.reloadHostAllModConfigs(info, modPath);
+                CustomUnitConfigParser.reloadHostAllModConfigs(info, modPath, loadedModDir, stats);
             }
         } catch (Throwable t) {
+            stats.reloadedFiles = 0;
+            stats.success = false;
             info.errors.clear();
             info.errors.add((quick ? "快速重载失败：" : "重载失败：")
                     + (t.getMessage() != null ? t.getMessage() : t.toString()));
             info.firstError = null;
             info.firstWarning = null;
         } finally {
+            lastReloadedFiles = stats.reloadedFiles;
+            lastReloadAttemptedFiles = stats.attemptedFiles;
+            lastReloadTotalFiles = stats.totalFiles;
+            lastReloadSucceeded = stats.success;
+            lastReloadCounted = true;
             notifyModsReloaded(quick, 0, 0);
         }
     }
@@ -404,18 +579,27 @@ public final class RwxEngineHost {
             firstWarning = info.firstWarning;
         }
         String label = quick ? "快速重载" : "重载";
+        boolean counted = lastReloadCounted;
+        int reloaded = lastReloadedFiles;
+        int attempted = lastReloadAttemptedFiles;
+        int total = lastReloadTotalFiles;
+        lastReloadCounted = false;
         String report;
         lastReloadError = firstError;
         if (firstError != null) {
             int count = info.errors.size();
-            report = label + "失败：" + firstError + (count > 1 ? "（共" + count + "条错误）" : "");
+            String progress = counted ? "已解析 " + attempted + "/" + total + " 个文件，已保留旧配置；" : "";
+            report = label + "失败：" + progress + firstError + (count > 1 ? "（共" + count + "条错误）" : "");
         } else if (firstWarning != null) {
             int count = info.warnings.size();
-            report = label + "完成，有" + count + "条警告：" + firstWarning;
+            String countPart = counted ? "，已重载 " + reloaded + "/" + total + " 个文件" : "";
+            report = label + "完成" + countPart + "，有" + count + "条警告：" + firstWarning;
         } else if (quick) {
-            report = label + "完成，刷新 " + CustomUnitConfigParser.unitsRegeneratedCount + " 个场上单位";
+            String countPart = counted ? "，已重载 " + reloaded + "/" + total + " 个文件" : "";
+            report = label + "完成" + countPart + "，刷新 " + CustomUnitConfigParser.unitsRegeneratedCount + " 个场上单位";
         } else {
-            report = label + "完成";
+            String countPart = counted ? "，已重载 " + reloaded + "/" + total + " 个文件" : "";
+            report = label + "完成" + countPart;
         }
         lastReloadReport = report;
         reloadRevision.incrementAndGet();
@@ -439,10 +623,16 @@ public final class RwxEngineHost {
         return new LoadResult(modInfo, all, active, err, "");
     }
 
-    /** 供原版 ModManager / 编辑器动作识别当前单模组。 */
+    /** 供原版 ModManager / 编辑器动作识别当前单模组或回放专用多模组。 */
     public static void bindLoadedModToEngine(ModManager modManager) {
-        if (modManager == null || loadedModInfo == null) return;
-        modManager.registerHostLoadedMod(loadedModInfo);
+        if (modManager == null) return;
+        if (replayModsMode && !loadedReplayModInfos.isEmpty()) {
+            modManager.registerHostLoadedMods(loadedReplayModInfos);
+            return;
+        }
+        if (loadedModInfo != null) {
+            modManager.registerHostLoadedMod(loadedModInfo);
+        }
     }
 
     private static String msBetween(long startNs, long endNs) {

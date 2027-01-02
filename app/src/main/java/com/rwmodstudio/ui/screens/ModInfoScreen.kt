@@ -48,6 +48,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.RwmodPaths
 import com.rwmodstudio.core.SaveHistoryManager
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.components.ImageSizeLabel
 import com.rwmodstudio.ui.components.rememberImageSize
 import com.rwmodstudio.ui.theme.RustedError
@@ -656,13 +658,16 @@ fun ModInfoScreen(
         }
     }
 
-    if (showBackConfirm) AlertDialog(
+    if (showBackConfirm) AppDialog(
         onDismissRequest = { showBackConfirm = false },
-        title = { Text("未保存的修改") },
-        text = { Text("返回将丢弃本次表单修改，确定返回？") },
-        confirmButton = { TextButton(onClick = { showBackConfirm = false; onBack() }) { Text("确定") } },
-        dismissButton = { TextButton(onClick = { showBackConfirm = false }) { Text("取消") } }
-    )
+        title = "未保存的修改",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showBackConfirm = false }
+            DialogActionButton("确定", RustedError) { showBackConfirm = false; onBack() }
+        }
+    ) {
+        Text("返回将丢弃本次表单修改，确定返回？")
+    }
 
     if (showImagePicker) {
         ImagePickerDialog(dir = dir, current = thumbnail, onPick = { name ->
@@ -718,10 +723,13 @@ private fun ImagePickerDialog(
                 ?.map { it.name }?.sortedBy { it.lowercase() } ?: emptyList()
         }
     }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择略图") },
-        text = {
+        title = "选择略图",
+        actions = {
+            DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+        }
+    ) {
             Column(Modifier.heightIn(max = 420.dp)) {
                 Text("图片需位于项目目录内（${dir.name}）", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f), modifier = Modifier.padding(bottom = 6.dp))
                 if (images.isEmpty()) {
@@ -754,9 +762,7 @@ private fun ImagePickerDialog(
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
-    )
+    }
 }
 
 /** 从项目目录选文件夹：逐级下钻（仅限项目目录内），回填相对项目目录的路径（正斜杠分隔） */
@@ -782,10 +788,14 @@ private fun FolderPickerDialog(
         val p = currentDir.parentFile
         if (p == null) false else try { p.canonicalPath.startsWith(dir.canonicalPath) } catch (_: Exception) { false }
     }
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择文件夹") },
-        text = {
+        title = "选择文件夹",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+            DialogActionButton("选择当前文件夹") { onPick(rel) }
+        }
+    ) {
             Column(Modifier.heightIn(max = 420.dp)) {
                 Text(
                     if (rel.isEmpty()) "当前：项目根目录" else "当前：$rel/",
@@ -822,10 +832,5 @@ private fun FolderPickerDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onPick(rel) }) { Text("选择当前文件夹") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+    }
 }

@@ -134,6 +134,42 @@ object RwxSingleModValidator {
      * @param filePath    当前打开的 ini 文件路径（用于辅助定位模组根目录）
      * @param projectRoot 模组根目录（含 mod-info.txt）
      */
+    /** 回放专用：按顺序加载本次指定的多个本机模组，不影响普通单模组缓存的判定（回放模式下 isLoadedMod 为 false）。 */
+    suspend fun loadReplayMods(context: Context, modDirs: List<File>): RwxReplayModLoadResult {
+        val dirs = modDirs.map { it.absoluteFile }.filter { it.isDirectory }
+        if (dirs.isEmpty()) throw IllegalArgumentException("未找到可加载的模组目录")
+        val appContext = context.applicationContext
+        withContext(Dispatchers.Main.immediate) {
+            RwxSessionController.prepareEngine(appContext)
+        }
+        return withContext(Dispatchers.IO) {
+            val t0 = android.os.SystemClock.elapsedRealtime()
+            val scans = dirs.map { it to scanMod(it) }
+            val preloaded = HashMap<String, ByteArray>()
+            for ((_, scan) in scans) preloaded.putAll(scan.preloadedText)
+            RwxEngineHost.bootstrap(dirs.first().parentFile, null, AndroidAssetSource(appContext.assets))
+            LegacyAssetBridge.beginReadSessions(dirs, preloaded)
+            val result = try {
+                RwxEngineHost.loadReplayMods(dirs)
+            } finally {
+                LegacyAssetBridge.endReadSession()
+            }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - t0
+            android.util.Log.i(
+                "RwxModLoad",
+                "loadReplayMods=${elapsed}ms mods=${dirs.size} all=${result.allConfigs.size} active=${result.activeConfigs.size} errors=${result.errors.size} warnings=${result.warnings.size} | ${result.timing}"
+            )
+            RwxReplayModLoadResult(
+                modDirs = dirs,
+                modInfos = result.modInfos,
+                allConfigs = result.allConfigs,
+                activeConfigs = result.activeConfigs,
+                errors = result.errors,
+                warnings = result.warnings,
+            )
+        }
+    }
+
     suspend fun loadSingleMod(context: Context, filePath: String, projectRoot: String): RwxModLoadResult {
         val modDir = resolveModDir(filePath, projectRoot)
             ?: throw IllegalStateException("未找到模组目录（缺少 mod-info.txt）")
@@ -204,6 +240,16 @@ object RwxSingleModValidator {
         }
     }
 }
+
+/** 回放专用多模组加载结果：直接持有原版 ModInfo / CustomUnitConfig。 */
+data class RwxReplayModLoadResult(
+    val modDirs: List<File>,
+    val modInfos: List<ModInfo>,
+    val allConfigs: List<CustomUnitConfig>,
+    val activeConfigs: List<CustomUnitConfig>,
+    val errors: List<String>,
+    val warnings: List<String>,
+)
 
 /** 原版加载结果的薄包装，直接持有 rwx-engine 内的原版对象。 */
 data class RwxModLoadResult(

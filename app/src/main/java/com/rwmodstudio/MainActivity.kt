@@ -121,6 +121,9 @@ class MainActivity : ComponentActivity() {
                                     Toast.makeText(this@MainActivity, "崩溃报告已复制", Toast.LENGTH_SHORT).show()
                                 }
                             },
+                            onShare = {
+                                CrashReporter.shareReport(this@MainActivity, report)
+                            },
                             onClose = {
                                 runCatching { CrashReporter.markLatestSystemExitHandled(applicationContext) }
                                 CrashReporter.clearPending(applicationContext)

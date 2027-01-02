@@ -22,6 +22,7 @@ class RwModApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         instance = this
+        NativeCrashCapture.install(this)
         CrashReporter.install(this)
         // 退后台时统一落盘缓存索引：InheritanceCache.writeCache 置 indexDirty 后没有落盘时机，
         // 进程被杀会丢新条目（下次启动索引缺失 → 性能损失 + 孤儿缓存）。毫秒级小文件写，放 IO 协程。

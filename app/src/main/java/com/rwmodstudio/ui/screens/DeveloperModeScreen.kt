@@ -348,8 +348,18 @@ fun DeveloperModeScreen(
                         com.rwmodstudio.CrashReporter.clearAllReports(crashReportContext)
                     }
                 },
-                isLast = true
+                isLast = !com.rwmodstudio.BuildConfig.DEBUG
             )
+            if (com.rwmodstudio.BuildConfig.DEBUG) {
+                DevDivider()
+                DevActionRow(
+                    icon = Icons.Default.BugReport,
+                    title = "触发原生闪退测试",
+                    subtitle = "仅测试用：立即闪退并写下自捕获报告",
+                    isLast = true,
+                    onClick = { com.rwmodstudio.NativeCrashCapture.triggerTestCrash() }
+                )
+            }
         }
 
         Spacer(Modifier.height(16.dp))

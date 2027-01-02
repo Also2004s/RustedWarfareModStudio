@@ -34,7 +34,9 @@ import com.rwmodstudio.core.translation.TranslationCacheRefresher
 import com.rwmodstudio.core.translation.TranslationDedupChecker
 import com.rwmodstudio.core.translation.TranslationDict
 import com.rwmodstudio.core.translation.TranslationEngine
+import com.rwmodstudio.ui.components.AppDialog
 import com.rwmodstudio.ui.components.DedupResultDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -378,19 +380,24 @@ fun TranslationEditorScreen(
 
     if (editIndex >= 0) {
         var editDuplicate by remember { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { editIndex = -1 }, title = { Text("编辑翻译") }, text = {
-            Column {
-                OutlinedTextField(value = editKey, onValueChange = { editKey = it; editDuplicate = null }, modifier = Modifier.fillMaxWidth(), label = { Text("英文键") }, singleLine = true)
-                Spacer(Modifier.height(8.dp))
-                OutlinedTextField(value = editValue, onValueChange = { editValue = it; editDuplicate = null }, modifier = Modifier.fillMaxWidth(), label = { Text("中文值") })
-                if (editDuplicate != null) {
-                    Spacer(Modifier.height(4.dp))
-                    Text(editDuplicate!!, fontSize = 11.sp, color = RustedError)
+        AppDialog(
+            onDismissRequest = { editIndex = -1 },
+            title = "编辑翻译",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { editIndex = -1 }
+                DialogActionButton("删除", RustedError) {
+                    val entry = entries[editIndex]
+                    if (entry.source == TranslationDict.TranslationSource.USER) {
+                        val newList = entries.toMutableList()
+                        newList.removeAt(editIndex)
+                        entries = newList
+                        editIndex = -1
+                    } else {
+                        pendingDeleteEntry = entry
+                        showDeleteConfirm = true
+                    }
                 }
-            }
-        }, confirmButton = {
-            Row {
-                TextButton(onClick = {
+                DialogActionButton("保存") {
                     val old = entries[editIndex]
                     val newKey = editKey.trim()
                     val newValue = editValue.trim()
@@ -428,36 +435,29 @@ fun TranslationEditorScreen(
                             }
                         }
                     }
-                }) { Text("保存") }
-                TextButton(onClick = {
-                    val entry = entries[editIndex]
-                    if (entry.source == TranslationDict.TranslationSource.USER) {
-                        val newList = entries.toMutableList()
-                        newList.removeAt(editIndex)
-                        entries = newList
-                        editIndex = -1
-                    } else {
-                        pendingDeleteEntry = entry
-                        showDeleteConfirm = true
-                    }
-                }) { Text("删除", color = RustedError) }
+                }
             }
-        }, dismissButton = { TextButton(onClick = { editIndex = -1 }) { Text("取消") } })
+        ) {
+            Column {
+                OutlinedTextField(value = editKey, onValueChange = { editKey = it; editDuplicate = null }, modifier = Modifier.fillMaxWidth(), label = { Text("英文键") }, singleLine = true)
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(value = editValue, onValueChange = { editValue = it; editDuplicate = null }, modifier = Modifier.fillMaxWidth(), label = { Text("中文值") })
+                if (editDuplicate != null) {
+                    Spacer(Modifier.height(4.dp))
+                    Text(editDuplicate!!, fontSize = 11.sp, color = RustedError)
+                }
+            }
+        }
     }
 
     if (showDeleteConfirm && pendingDeleteEntry != null) {
         val entryToDelete = pendingDeleteEntry!!
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showDeleteConfirm = false; pendingDeleteEntry = null },
-            title = { Text("删除确认") },
-            text = {
-                Text(
-                    "这是${if (entryToDelete.source == TranslationDict.TranslationSource.EXTRA) "附件" else "原生"}表条目，删除后下次重置翻译库也不会恢复，确定删除？",
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "删除确认",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showDeleteConfirm = false; pendingDeleteEntry = null }
+                DialogActionButton("确定", RustedError) {
                     scope.launch(Dispatchers.IO) {
                         val ok = engine.getTranslationDict().deleteEntry(context, entryToDelete.source, entryToDelete.key)
                         withContext(Dispatchers.Main) {
@@ -468,12 +468,14 @@ fun TranslationEditorScreen(
                             pendingDeleteEntry = null
                         }
                     }
-                }) { Text("确定", color = RustedError) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false; pendingDeleteEntry = null }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Text(
+                "这是${if (entryToDelete.source == TranslationDict.TranslationSource.EXTRA) "附件" else "原生"}表条目，删除后下次重置翻译库也不会恢复，确定删除？",
+                fontSize = 13.sp
+            )
+        }
     }
 
     showDedup?.let { dups ->
@@ -495,10 +497,13 @@ fun TranslationEditorScreen(
     // 保存时全库查重结果：双向查重
     showLibDups?.let { groups ->
         val dupCount = groups.byValue.size + groups.byKey.size
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showLibDups = null },
-            title = { Text("全库查重：$dupCount 组重复", fontSize = 16.sp) },
-            text = {
+            title = "全库查重：$dupCount 组重复",
+            actions = {
+                DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f)) { showLibDups = null }
+            }
+        ) {
                 Column {
                     LazyColumn(Modifier.height(340.dp)) {
                         if (groups.byValue.isNotEmpty()) {
@@ -570,39 +575,58 @@ fun TranslationEditorScreen(
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showLibDups = null }) { Text("关闭") } }
-        )
+        }
     }
 
     if (showResetConfirm) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showResetConfirm = false },
-            title = { Text("重置翻译库") },
-            text = { Text("确定要恢复为默认翻译库吗？当前外部自定义条目将被清空。", fontSize = 13.sp) },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        saving = true
-                        scope.launch(Dispatchers.IO) {
-                            engine.getTranslationDict().resetToDefault(context)
-                            withContext(Dispatchers.Main) {
-                                entries = engine.getTranslationDict().getAllEntriesWithSource()
-                                saving = false
-                                showResetConfirm = false
-                                dedupResult = "已恢复默认翻译库"
-                            }
+            title = "重置翻译库",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showResetConfirm = false }
+                DialogActionButton("确定", RustedError) {
+                    saving = true
+                    scope.launch(Dispatchers.IO) {
+                        engine.getTranslationDict().resetToDefault(context)
+                        withContext(Dispatchers.Main) {
+                            entries = engine.getTranslationDict().getAllEntriesWithSource()
+                            saving = false
+                            showResetConfirm = false
+                            dedupResult = "已恢复默认翻译库"
                         }
                     }
-                ) { Text("确定", color = RustedError) }
-            },
-            dismissButton = { TextButton(onClick = { showResetConfirm = false }) { Text("取消") } }
-        )
+                }
+            }
+        ) {
+            Text("确定要恢复为默认翻译库吗？当前外部自定义条目将被清空。", fontSize = 13.sp)
+        }
     }
 
     if (showAddKey) {
         var addDuplicate by remember { mutableStateOf<String?>(null) }
-        AlertDialog(onDismissRequest = { showAddKey = false }, title = { Text("添加翻译") }, text = {
+        AppDialog(
+            onDismissRequest = { showAddKey = false },
+            title = "添加翻译",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showAddKey = false }
+                DialogActionButton("添加") {
+                    val key = newEnKey.trim()
+                    val value = newZhValue.trim()
+                    if (key.isEmpty() || value.isEmpty()) {
+                        addDuplicate = "英文键和中文值不能为空"
+                        return@DialogActionButton
+                    }
+                    when {
+                        entries.any { it.key == key } -> addDuplicate = "该英文键已存在，请修改"
+                        entries.any { it.value == value } -> addDuplicate = "该中文值已存在，请修改"
+                        else -> {
+                            entries = entries + TranslationDict.TranslationEntry(TranslationDict.TranslationSource.USER, key, value)
+                            showAddKey = false
+                        }
+                    }
+                }
+            }
+        ) {
             Column {
                 OutlinedTextField(value = newEnKey, onValueChange = { newEnKey = it; addDuplicate = null }, label = { Text("英文键") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Spacer(Modifier.height(8.dp))
@@ -612,22 +636,7 @@ fun TranslationEditorScreen(
                     Text(addDuplicate!!, fontSize = 11.sp, color = RustedError)
                 }
             }
-        }, confirmButton = { TextButton(onClick = {
-            val key = newEnKey.trim()
-            val value = newZhValue.trim()
-            if (key.isEmpty() || value.isEmpty()) {
-                addDuplicate = "英文键和中文值不能为空"
-                return@TextButton
-            }
-            when {
-                entries.any { it.key == key } -> addDuplicate = "该英文键已存在，请修改"
-                entries.any { it.value == value } -> addDuplicate = "该中文值已存在，请修改"
-                else -> {
-                    entries = entries + TranslationDict.TranslationEntry(TranslationDict.TranslationSource.USER, key, value)
-                    showAddKey = false
-                }
-            }
-        }) { Text("添加") } }, dismissButton = { TextButton(onClick = { showAddKey = false }) { Text("取消") } })
+        }
     }
 }
 

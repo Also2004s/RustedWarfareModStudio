@@ -3198,7 +3198,13 @@ fun EditorScreen(
                 atFiles = results.take(30)
             }
         }
-        AlertDialog(onDismissRequest = { activePopup = "" }, title = { Text("@ 文件引用") }, text = {
+        AppDialog(
+            onDismissRequest = { activePopup = "" },
+            title = "@ 文件引用",
+            actions = {
+                DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f)) { activePopup = "" }
+            }
+        ) {
             Column(Modifier.heightIn(max = 400.dp)) {
                 OutlinedTextField(atSearch, { atSearch = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), placeholder = { Text("搜索项目文件...") }, textStyle = androidx.compose.ui.text.TextStyle(fontSize = 13.sp), leadingIcon = { Icon(Icons.Default.Search, null, Modifier.size(18.dp)) })
                 Spacer(Modifier.height(6.dp))
@@ -3230,7 +3236,7 @@ fun EditorScreen(
                     }
                 } }
             }
-        }, confirmButton = { TextButton(onClick = { activePopup = "" }) { Text("关闭") } })
+        }
     }
 
     // 补全格式管理
@@ -3247,7 +3253,13 @@ fun EditorScreen(
                 }.filter { it.first.isNotEmpty() }
             } else emptyList()
         }
-        AlertDialog(onDismissRequest = { activePopup = "" }, title = { Text("补全格式管理") }, text = {
+        AppDialog(
+            onDismissRequest = { activePopup = "" },
+            title = "补全格式管理",
+            actions = {
+                DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f)) { activePopup = "" }
+            }
+        ) {
             Column(Modifier.heightIn(max = 400.dp)) {
                 Text("管理已有分类的补全格式模板", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                 Spacer(Modifier.height(6.dp))
@@ -3278,51 +3290,53 @@ fun EditorScreen(
                     }
                 }
             }
-        }, confirmButton = { TextButton(onClick = { activePopup = "" }) { Text("关闭") } })
+        }
     }
 
     // 节跳转对话框
     if (showSectionJumpDialog) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showSectionJumpDialog = false },
-            title = { Text("跳转到节") },
-            text = {
-                if (allSections.isEmpty()) {
-                    Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
-                        Text("未检测到节", fontSize = 13.sp, color = RustedOnBackground.copy(alpha = 0.4f))
-                    }
-                } else {
-                    LazyColumn(Modifier.heightIn(max = 400.dp)) {
-                        items(allSections, key = { it.first + it.second }) { (name, line) ->
-                            Row(
-                                Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
-                                    editorRef?.let { editor ->
-                                    val targetLine = line.coerceIn(0, (editor.text.lineCount - 1).coerceAtLeast(0))
-                                    editor.jumpToLine(targetLine)
-                                }
-                                    showSectionJumpDialog = false
-                                }.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("[$name]", fontSize = 13.sp, color = RustedPrimary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
-                                Text("行 ${line + 1}", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.4f))
+            title = "跳转到节",
+            actions = {
+                DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f)) { showSectionJumpDialog = false }
+            }
+        ) {
+            if (allSections.isEmpty()) {
+                Box(Modifier.fillMaxWidth().padding(12.dp), contentAlignment = Alignment.Center) {
+                    Text("未检测到节", fontSize = 13.sp, color = RustedOnBackground.copy(alpha = 0.4f))
+                }
+            } else {
+                LazyColumn(Modifier.heightIn(max = 400.dp)) {
+                    items(allSections, key = { it.first + it.second }) { (name, line) ->
+                        Row(
+                            Modifier.fillMaxWidth().clip(RoundedCornerShape(8.dp)).clickable {
+                                editorRef?.let { editor ->
+                                val targetLine = line.coerceIn(0, (editor.text.lineCount - 1).coerceAtLeast(0))
+                                editor.jumpToLine(targetLine)
                             }
+                                showSectionJumpDialog = false
+                            }.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("[$name]", fontSize = 13.sp, color = RustedPrimary, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                            Text("行 ${line + 1}", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.4f))
                         }
                     }
                 }
-            },
-            confirmButton = { TextButton(onClick = { showSectionJumpDialog = false }) { Text("关闭") } }
-        )
+            }
+        }
     }
 
     // 返回确认对话框
     if (showBackConfirm) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showBackConfirm = false },
-            title = { Text("是否保存修改？") },
-            text = { Text("文件已修改但未保存") },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "是否保存修改？",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showBackConfirm = false }
+                DialogActionButton("不保存", RustedError) { showBackConfirm = false; onBack(true, false) }
+                DialogActionButton("保存") {
                     scope.launch {
                         // 保存成功才退出；失败保持对话框打开，让用户重试或取消
                         if (saveSync("BackConfirm")) {
@@ -3330,16 +3344,11 @@ fun EditorScreen(
                             onBack(false, true)
                         }
                     }
-                }) { Text("保存") }
-            },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { showBackConfirm = false; onBack(true, false) }) { Text("不保存", color = RustedError) }
-                    Spacer(Modifier.width(8.dp))
-                    TextButton(onClick = { showBackConfirm = false }) { Text("取消") }
                 }
             }
-        )
+        ) {
+            Text("文件已修改但未保存")
+        }
     }
 }
 

@@ -574,26 +574,23 @@ fun HighlightRulesScreen() {
     }
 
     if (showResetConfirm) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showResetConfirm = false },
-            title = { Text("重置为内置规则？") },
-            text = {
-                Text(
-                    "将按内置语法重新复刻一份默认规则，覆盖当前全部自定义规则；" +
-                        "内置语法本身不受影响，重置后外观与原来一致。"
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
+            title = "重置为内置规则？",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showResetConfirm = false }
+                DialogActionButton("重置", RustedSecondary) {
                     HighlightRuleManager.resetToBuiltin()
                     rulesRevision = HighlightRuleManager.revision
                     showResetConfirm = false
-                }) { Text("重置", color = RustedSecondary) }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResetConfirm = false }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Text(
+                "将按内置语法重新复刻一份默认规则，覆盖当前全部自定义规则；" +
+                    "内置语法本身不受影响，重置后外观与原来一致。"
+            )
+        }
     }
 
     // 新建高亮类型：建完立刻持久化（类型属于「自定义高亮」的配色数据，和规则文件分开存）
@@ -770,10 +767,32 @@ private fun HighlightRuleEditDialog(
     val categoryLabel = HighlightRuleManager.categoryLabel(target.categoryId)
     val listLabel = target.listName.ifEmpty { "自定义" }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (existing == null) "新增规则 · $categoryLabel/$listLabel" else "编辑规则 · $categoryLabel/$listLabel") },
-        text = {
+        title = if (existing == null) "新增规则 · $categoryLabel/$listLabel" else "编辑规则 · $categoryLabel/$listLabel",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+            val valid = pattern.trim().isNotEmpty()
+            DialogActionButton(
+                text = if (existing == null) "添加" else "保存",
+                color = if (valid) RustedPrimary else RustedOnBackground.copy(alpha = 0.4f)
+            ) {
+                if (!valid) return@DialogActionButton
+                val type = if (isRegex) HighlightRuleManager.RuleType.REGEX else HighlightRuleManager.RuleType.KEYWORD
+                if (target.index >= 0) {
+                    val listIndex = HighlightRuleManager.allCategories().indexOfFirst {
+                        it.categoryId == target.categoryId && it.listName == target.listName
+                    }
+                    if (listIndex >= 0) {
+                        HighlightRuleManager.updateRuleAt(listIndex, target.index, pattern, type)
+                    }
+                } else {
+                    HighlightRuleManager.addRule(target.categoryId, pattern, type, target.listName)
+                }
+                onSaved()
+            }
+        }
+    ) {
             Column {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FilterChip(
@@ -820,31 +839,7 @@ private fun HighlightRuleEditDialog(
                     color = RustedOnBackground.copy(alpha = 0.5f)
                 )
             }
-        },
-        confirmButton = {
-            val valid = pattern.trim().isNotEmpty()
-            TextButton(
-                onClick = {
-                    if (!valid) return@TextButton
-                    val type = if (isRegex) HighlightRuleManager.RuleType.REGEX else HighlightRuleManager.RuleType.KEYWORD
-                    if (target.index >= 0) {
-                        val listIndex = HighlightRuleManager.allCategories().indexOfFirst {
-                            it.categoryId == target.categoryId && it.listName == target.listName
-                        }
-                        if (listIndex >= 0) {
-                            HighlightRuleManager.updateRuleAt(listIndex, target.index, pattern, type)
-                        }
-                    } else {
-                        HighlightRuleManager.addRule(target.categoryId, pattern, type, target.listName)
-                    }
-                    onSaved()
-                }
-            ) { Text(if (existing == null) "添加" else "保存", color = if (valid) RustedPrimary else RustedOnBackground.copy(alpha = 0.4f)) }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
-        }
-    )
+    }
 }
 
 /** 平板模式下左侧的类别目录：点一个类别滚到它的规则位置 */

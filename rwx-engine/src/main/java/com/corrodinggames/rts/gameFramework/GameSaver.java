@@ -510,9 +510,16 @@ public class GameSaver {
                                 CustomUnitConfig.loadAndValidateCustomUnits(gameInputStream);
                                 CustomUnitConfigParser.applyPendingNetworkUnits();
                             } catch (ConfigValidationException e) {
-                                GameEngine.log("Replay load: Missing unit:" + e.getMessage() + " d:" + e.messageDetail);
-                                gameEngine.alert(e.getMessage() + "，这可能导致回放不同步（已恢复默认单位与模组）");
-                                CustomUnitConfigParser.enableAllCustomUnits(true);
+                                if (io.github.rwx.host.RwxEngineHost.isReplayModOverrideActive()) {
+                                    // 指定模组回放：允许单位配置与录制时不同，保留本次选择的模组继续播放。
+                                    String notice = e.getMessage();
+                                    io.github.rwx.host.RwxEngineHost.recordReplayOverrideNotice(notice);
+                                    GameEngine.log("Replay override: unit config differs, keeping selected mods: " + notice + " d:" + e.messageDetail);
+                                } else {
+                                    GameEngine.log("Replay load: Missing unit:" + e.getMessage() + " d:" + e.messageDetail);
+                                    gameEngine.alert(e.getMessage() + "，这可能导致回放不同步（已恢复默认单位与模组）");
+                                    CustomUnitConfigParser.enableAllCustomUnits(true);
+                                }
                             }
                         }
                         gameInputStream.endBlock("customUnitsBlock");

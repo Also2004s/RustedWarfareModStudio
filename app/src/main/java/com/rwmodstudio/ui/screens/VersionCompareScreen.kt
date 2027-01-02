@@ -31,6 +31,8 @@ import com.rwmodstudio.core.RwmodPaths
 import com.rwmodstudio.core.SettingsManager
 import com.rwmodstudio.core.VersionComparator
 import com.rwmodstudio.core.computeLineDiff
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import com.rwmodstudio.util.atomicWriteText
 import kotlinx.coroutines.Dispatchers
@@ -474,10 +476,24 @@ private fun FolderTreePickerDialog(
     var selectedSource by remember { mutableStateOf<File?>(null) }
     var selectedTarget by remember { mutableStateOf<File?>(null) }
 
-    AlertDialog(
+    val canConfirm = selectedSource != null && selectedTarget != null
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text("选择源文件夹和目标文件夹", maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp) },
-        text = {
+        title = "选择源文件夹和目标文件夹",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+            DialogActionButton(
+                text = "确定",
+                color = if (canConfirm) RustedPrimary else RustedOnBackground.copy(alpha = 0.3f)
+            ) {
+                val source = selectedSource
+                val target = selectedTarget
+                if (source != null && target != null) {
+                    onConfirm(source.absolutePath, target.absolutePath)
+                }
+            }
+        }
+    ) {
             Column(Modifier.fillMaxWidth().heightIn(max = 520.dp)) {
                 // 顶部显示当前已选项
                 Row(Modifier.fillMaxWidth().padding(bottom = 8.dp)) {
@@ -524,21 +540,7 @@ private fun FolderTreePickerDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = {
-                    val source = selectedSource
-                    val target = selectedTarget
-                    if (source != null && target != null) {
-                        onConfirm(source.absolutePath, target.absolutePath)
-                    }
-                },
-                enabled = selectedSource != null && selectedTarget != null
-            ) { Text("确定") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } }
-    )
+    }
 }
 
 @Composable
@@ -612,10 +614,13 @@ private fun DirectoryTreeNode(
 
 @Composable
 private fun FileDiffDetailDialog(diff: VersionComparator.FileDiffResult, onDismiss: () -> Unit) {
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(diff.filePath, maxLines = 1, overflow = TextOverflow.Ellipsis, fontSize = 14.sp) },
-        text = {
+        title = diff.filePath,
+        actions = {
+            DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+        }
+    ) {
             if (diff.error != null) {
                 Text("错误：${diff.error}", fontSize = 12.sp, color = RustedError)
             } else if (diff.ops.isEmpty()) {
@@ -700,9 +705,7 @@ private fun FileDiffDetailDialog(diff: VersionComparator.FileDiffResult, onDismi
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("关闭") } }
-    )
+    }
 }
 
 /**
@@ -730,16 +733,32 @@ private fun AiReportDialog(
         }
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Default.AutoAwesome, null, Modifier.size(18.dp), tint = RustedPrimary)
-                Spacer(Modifier.width(8.dp))
-                Text(title, fontSize = 14.sp, fontWeight = FontWeight.Medium)
+        title = title,
+        actions = {
+            if (report != null) {
+                DialogActionButton("复制", RustedOnBackground.copy(alpha = 0.8f)) {
+                    clipboard.setText(AnnotatedString(report))
+                    saveMsg = "已复制到剪贴板"
+                }
+                DialogActionButton("保存", RustedOnBackground.copy(alpha = 0.8f)) {
+                    scope.launch(Dispatchers.IO) {
+                        runCatching {
+                            val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
+                            val file = File(RwmodPaths.aiReportsDir, "update_report_$ts.md")
+                            file.atomicWriteText(report)
+                            file
+                        }.fold(
+                            onSuccess = { withContext(Dispatchers.Main) { saveMsg = "已保存：${it.name}" } },
+                            onFailure = { withContext(Dispatchers.Main) { saveMsg = "保存失败：${it.message}" } }
+                        )
+                    }
+                }
             }
-        },
-        text = {
+            DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+        }
+    ) {
             Column(Modifier.fillMaxWidth()) {
                 when {
                     error != null -> Text(
@@ -808,32 +827,5 @@ private fun AiReportDialog(
                     Text(it, fontSize = 11.sp, color = RustedPrimary.copy(alpha = 0.85f))
                 }
             }
-        },
-        confirmButton = {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (report != null) {
-                    TextButton(onClick = {
-                        clipboard.setText(AnnotatedString(report))
-                        saveMsg = "已复制到剪贴板"
-                    }) { Text("复制", fontSize = 12.sp) }
-                    Spacer(Modifier.width(2.dp))
-                    TextButton(onClick = {
-                        scope.launch(Dispatchers.IO) {
-                            runCatching {
-                                val ts = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.getDefault()).format(Date())
-                                val file = File(RwmodPaths.aiReportsDir, "update_report_$ts.md")
-                                file.atomicWriteText(report)
-                                file
-                            }.fold(
-                                onSuccess = { withContext(Dispatchers.Main) { saveMsg = "已保存：${it.name}" } },
-                                onFailure = { withContext(Dispatchers.Main) { saveMsg = "保存失败：${it.message}" } }
-                            )
-                        }
-                    }) { Text("保存", fontSize = 12.sp) }
-                    Spacer(Modifier.width(2.dp))
-                }
-                TextButton(onClick = onDismiss) { Text("关闭", fontSize = 12.sp) }
-            }
-        }
-    )
+    }
 }

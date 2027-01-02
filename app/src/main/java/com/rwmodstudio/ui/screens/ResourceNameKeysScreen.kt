@@ -24,6 +24,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.translation.ResourceNameKeys
 import com.rwmodstudio.core.translation.TranslationEngine
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -174,10 +176,13 @@ fun ResourceNameKeysScreen() {
             candidates.filter { it !in knownNorm && (search.isBlank() || it.contains(search, ignoreCase = true)) }
         }
 
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showPicker = false },
-            title = { Text("从翻译库选择资源名属性") },
-            text = {
+            title = "从翻译库选择资源名属性",
+            actions = {
+                DialogActionButton("关闭", RustedOnBackground.copy(alpha = 0.7f)) { showPicker = false }
+            }
+        ) {
                 Column(Modifier.height(400.dp)) {
                     OutlinedTextField(
                         value = search,
@@ -219,10 +224,6 @@ fun ResourceNameKeysScreen() {
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showPicker = false }) { Text("关闭") }
-            }
-        )
+        }
     }
 }

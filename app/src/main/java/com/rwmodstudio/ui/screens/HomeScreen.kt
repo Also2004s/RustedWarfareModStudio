@@ -22,6 +22,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items as gridItems
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
@@ -57,6 +58,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -70,6 +72,8 @@ import com.rwmodstudio.core.media.isAudioFileName
 import com.rwmodstudio.core.translation.ProjectRegistry
 import com.rwmodstudio.core.translation.SearchTranslationCache
 import com.rwmodstudio.core.translation.TranslationEngine
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import com.rwmodstudio.util.IniImageReader
 import com.rwmodstudio.util.NoMediaHelper
@@ -213,6 +217,7 @@ fun HomeScreen(
     }
 
     var showDel by remember { mutableStateOf<File?>(null) }
+    var contextMenuFile by remember { mutableStateOf<File?>(null) }
     var showExt by remember { mutableStateOf<File?>(null) }
     var showPack by remember { mutableStateOf<File?>(null) }
     var packN by remember { mutableStateOf("") }
@@ -220,66 +225,79 @@ fun HomeScreen(
     var registered by remember(defaultPath) { mutableStateOf(emptySet<String>()) }
     LaunchedEffect(defaultPath) { registered = ProjectRegistry.getRegisteredProjects() }
 
-    Column(Modifier.fillMaxSize().background(RustedBackground).padding(horizontal = 16.dp)) {
-        if (!dir.exists()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.FolderOff, null, Modifier.size(56.dp), tint = RustedError.copy(alpha = 0.5f))
-                    Spacer(Modifier.height(12.dp))
-                    Text("目录不存在", fontSize = 16.sp, color = RustedError)
-                    Text(dir.absolutePath, fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.3f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+    Column(Modifier.fillMaxSize().background(RustedBackground)) {
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 16.dp)) {
+            if (!dir.exists()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.FolderOff, null, Modifier.size(54.dp), tint = RustedError.copy(alpha = 0.5f))
+                        Spacer(Modifier.height(12.dp))
+                        Text("目录不存在", fontSize = 14.sp, color = RustedError)
+                        Text(dir.absolutePath, fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.3f), maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    }
                 }
-            }
-        } else if (mods.isEmpty() && modsLoading) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = RustedPrimary)
-                    Spacer(Modifier.height(12.dp))
-                    Text("加载中...", fontSize = 16.sp, color = RustedOnBackground.copy(alpha = 0.4f))
+            } else if (mods.isEmpty() && modsLoading) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(
+                            color = RustedPrimary,
+                            modifier = Modifier.size(26.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(Modifier.height(12.dp))
+                        Text("加载中", fontSize = 14.sp, color = RustedOnBackground.copy(alpha = 0.56f))
+                    }
                 }
-            }
-        } else if (mods.isEmpty()) {
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    Icon(Icons.Default.FolderOpen, null, Modifier.size(56.dp), tint = RustedPrimary.copy(alpha = 0.25f))
-                    Spacer(Modifier.height(12.dp))
-                    Text("空目录", fontSize = 16.sp, color = RustedOnBackground.copy(alpha = 0.4f))
-                    Text("将模组文件放入 ${dir.name}", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.3f))
+            } else if (mods.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(ThinLineIcons.Folder, null, Modifier.size(54.dp), tint = RustedOnBackground.copy(alpha = 0.30f))
+                        Spacer(Modifier.height(12.dp))
+                        Text("空目录", fontSize = 14.sp, color = RustedOnBackground.copy(alpha = 0.56f))
+                    }
                 }
-            }
-        } else {
-            // 横屏宽屏（平板模式）下按可用宽度自动分列：手机竖屏 390dp → 1 列（与原来的单列列表等价），
-            // 平板横屏 1280dp → 2 列，超宽屏 → 3 列。避免卡片被拉成横贯全屏的一条。
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 480.dp),
-                modifier = Modifier.weight(1f),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                gridItems(mods, key = { it.absolutePath }) { file ->
-                    val isPinned = file.absolutePath in pinned
-                    ModListCard(
-                        file = file,
-                        isPinned = isPinned,
-                        onClick = {
-                            if (file.isDirectory) onOpenFolder(file.name, file.absolutePath)
-                            else if (file.extension.lowercase() in INI_EXTENSIONS) onOpenFile(file.name, file.absolutePath)
-                            else if (isAudioFileName(file.name)) onOpenFile(file.name, file.absolutePath)
-                            else if (file.extension.lowercase() == "rwmod") showExt = file
-                        },
-                        onLongClick = { showDel = file },
-                        onPinToggle = {
-                            SettingsManager.togglePinnedHomeItem(file.absolutePath)
-                            pinned = SettingsManager.pinnedHomeItems
-                        },
-                        onPack = if (file.isDirectory) {{
-                            val title = readModInfoTitle(file) ?: file.name
-                            showPack = file
-                            packN = sanitizeFileName(title) + ".rwmod"
-                        }} else null,
-                        onDedup = if (file.isDirectory && file.name in registered) {{ onDedupFolder(file.name, file.absolutePath) }} else null,
-                        onShare = if (file.extension.lowercase() == "rwmod") {{ shareRwmod(context, file) }} else null
-                    )
+            } else {
+                // 横屏宽屏（平板模式）下按可用宽度自动分列：手机竖屏 390dp → 1 列（与原来的单列列表等价），
+                // 平板横屏 1280dp → 2 列，超宽屏 → 3 列。避免卡片被拉成横贯全屏的一条。
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(minSize = 480.dp),
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    verticalArrangement = Arrangement.Top
+                ) {
+                    gridItemsIndexed(mods, key = { _, file -> file.absolutePath }) { index, file ->
+                        val isPinned = file.absolutePath in pinned
+                        val isCurrentMenu = contextMenuFile?.absolutePath == file.absolutePath
+                        ModListCard(
+                            file = file,
+                            isPinned = isPinned,
+                            showTopDivider = index > 0,
+                            menuExpanded = isCurrentMenu,
+                            onMenuDismiss = { if (isCurrentMenu) contextMenuFile = null },
+                            onClick = {
+                                if (file.isDirectory) onOpenFolder(file.name, file.absolutePath)
+                                else if (file.extension.lowercase() in INI_EXTENSIONS) onOpenFile(file.name, file.absolutePath)
+                                else if (isAudioFileName(file.name)) onOpenFile(file.name, file.absolutePath)
+                                else if (file.extension.lowercase() == "rwmod") showExt = file
+                            },
+                            onLongClick = { contextMenuFile = file },
+                            onPinToggle = {
+                                SettingsManager.togglePinnedHomeItem(file.absolutePath)
+                                pinned = SettingsManager.pinnedHomeItems
+                            },
+                            onPack = if (file.isDirectory) {{
+                                val title = readModInfoTitle(file) ?: file.name
+                                showPack = file
+                                packN = sanitizeFileName(title) + ".rwmod"
+                            }} else null,
+                            onDedup = if (file.isDirectory && file.name in registered) {{ onDedupFolder(file.name, file.absolutePath) }} else null,
+                            onShare = if (file.extension.lowercase() == "rwmod") {{ shareRwmod(context, file) }} else null,
+                            onDeleteRequest = {
+                                contextMenuFile = null
+                                showDel = file
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -296,155 +314,188 @@ fun HomeScreen(
         // 只有「文件夹」与「.rwmod 包」进回收站；其余零散文件（ini/txt/图片…）直接删除——
         // 回收站列表只列 .rwmod 与文件夹，其它类型进去就成了看不见又占空间的条目。
         val toTrash = f.isDirectory || f.extension.equals("rwmod", ignoreCase = true)
-        AlertDialog(onDismissRequest = { showDel = null }, title = { Text("确认删除") },
-            text = {
-                Text(
-                    if (toTrash) "确定删除「${f.name}」？\n删除后可在侧边栏「回收站」中找回。"
-                    else "确定删除「${f.name}」？\n该类型不进回收站，删除后无法找回。"
-                )
-            },
-            confirmButton = { TextButton(onClick = {
-                // 大文件夹的移动/删除可能较慢，放到 IO 线程执行，避免卡住界面。
-                val target = f
-                showDel = null
-                scope.launch(Dispatchers.IO) {
-                    val ok = try {
-                        when {
-                            toTrash -> RecycleBin.moveToTrash(target)
-                            target.isDirectory -> target.deleteRecursively()
-                            else -> target.delete()
-                        }
-                    } catch (e: Exception) {
-                        false
-                    }
-                    withContext(Dispatchers.Main) {
-                        android.widget.Toast.makeText(
-                            context,
+        AppDialog(
+            onDismissRequest = { showDel = null },
+            title = "确认删除",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showDel = null }
+                DialogActionButton("删除", RustedError) {
+                    // 大文件夹的移动/删除可能较慢，放到 IO 线程执行，避免卡住界面。
+                    val target = f
+                    showDel = null
+                    scope.launch(Dispatchers.IO) {
+                        val ok = try {
                             when {
-                                !ok -> "删除失败"
-                                toTrash -> "已移入回收站"
-                                else -> "已删除"
-                            },
-                            android.widget.Toast.LENGTH_SHORT
-                        ).show()
-                        refresh++
+                                toTrash -> RecycleBin.moveToTrash(target)
+                                target.isDirectory -> target.deleteRecursively()
+                                else -> target.delete()
+                            }
+                        } catch (e: Exception) {
+                            false
+                        }
+                        withContext(Dispatchers.Main) {
+                            android.widget.Toast.makeText(
+                                context,
+                                when {
+                                    !ok -> "删除失败"
+                                    toTrash -> "已移入回收站"
+                                    else -> "已删除"
+                                },
+                                android.widget.Toast.LENGTH_SHORT
+                            ).show()
+                            refresh++
+                        }
                     }
                 }
-            }) { Text("删除", color = RustedError) } },
-            dismissButton = { TextButton(onClick = { showDel = null }) { Text("取消") } })
+            }
+        ) {
+            Text(
+                if (toTrash) "确定删除「${f.name}」？\n删除后可在侧边栏「回收站」中找回。"
+                else "确定删除「${f.name}」？\n该类型不进回收站，删除后无法找回。"
+            )
+        }
     }
     showExt?.let { f ->
-        AlertDialog(onDismissRequest = { showExt = null }, title = { Text("解压 .rwmod") },
-            text = { Column { Text("解压「${f.name}」到 ${f.nameWithoutExtension}/？"); if (extracting) { Spacer(Modifier.height(6.dp)); LinearProgressIndicator() } } },
-            confirmButton = { TextButton(onClick = {
-                extracting = true
-                scope.launch(Dispatchers.IO) {
-                    var success = true
-                    var errorMsg: String? = null
-                    try {
-                        val t = File(f.parentFile, f.nameWithoutExtension)
-                        t.mkdirs()
-                        val targetRoot = t.absolutePath
-                        val maxExtractBytes = 500L * 1024 * 1024   // 解压总量上限，防 zip 炸弹
-                        val maxEntries = 10000                      // 条目数上限（大型模组可能数千文件，2000 会误伤合法包）
-                        var totalBytes = 0L
-                        var entryCount = 0
-                        java.util.zip.ZipInputStream(f.inputStream()).use { z ->
-                            var e = z.nextEntry
-                            while (e != null) {
-                                entryCount++
-                                if (entryCount > maxEntries) throw IllegalStateException("压缩包条目过多")
-                                val name = e.name.replace('\\', '/')
-                                // zip-slip 防护：entry 路径规范化后必须落在目标目录内，拒绝 .. 逃逸/绝对路径
-                                val normalized = File(t, name).canonicalPath
-                                if (normalized != targetRoot && !normalized.startsWith(targetRoot + File.separator)) {
-                                    throw IllegalStateException("非法路径: $name")
-                                }
-                                val o = File(normalized)
-                                if (e.isDirectory) o.mkdirs()
-                                else {
-                                    o.parentFile?.mkdirs()
-                                    o.outputStream().use { os ->
-                                        val buf = ByteArray(64 * 1024)
-                                        while (true) {
-                                            val n = z.read(buf)
-                                            if (n < 0) break
-                                            totalBytes += n
-                                            if (totalBytes > maxExtractBytes) throw IllegalStateException("解压内容过大")
-                                            os.write(buf, 0, n)
+        AppDialog(
+            onDismissRequest = { showExt = null },
+            title = "解压 .rwmod",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showExt = null }
+                DialogActionButton("解压", color = if (extracting) RustedOnBackground.copy(alpha = 0.3f) else RustedPrimary) {
+                    if (extracting) return@DialogActionButton
+                    extracting = true
+                    scope.launch(Dispatchers.IO) {
+                        var success = true
+                        var errorMsg: String? = null
+                        try {
+                            val t = File(f.parentFile, f.nameWithoutExtension)
+                            t.mkdirs()
+                            val targetRoot = t.absolutePath
+                            val maxExtractBytes = 500L * 1024 * 1024   // 解压总量上限，防 zip 炸弹
+                            val maxEntries = 10000                      // 条目数上限（大型模组可能数千文件，2000 会误伤合法包）
+                            var totalBytes = 0L
+                            var entryCount = 0
+                            java.util.zip.ZipInputStream(f.inputStream()).use { z ->
+                                var e = z.nextEntry
+                                while (e != null) {
+                                    entryCount++
+                                    if (entryCount > maxEntries) throw IllegalStateException("压缩包条目过多")
+                                    val name = e.name.replace('\\', '/')
+                                    // zip-slip 防护：entry 路径规范化后必须落在目标目录内，拒绝 .. 逃逸/绝对路径
+                                    val normalized = File(t, name).canonicalPath
+                                    if (normalized != targetRoot && !normalized.startsWith(targetRoot + File.separator)) {
+                                        throw IllegalStateException("非法路径: $name")
+                                    }
+                                    val o = File(normalized)
+                                    if (e.isDirectory) o.mkdirs()
+                                    else {
+                                        o.parentFile?.mkdirs()
+                                        o.outputStream().use { os ->
+                                            val buf = ByteArray(64 * 1024)
+                                            while (true) {
+                                                val n = z.read(buf)
+                                                if (n < 0) break
+                                                totalBytes += n
+                                                if (totalBytes > maxExtractBytes) throw IllegalStateException("解压内容过大")
+                                                os.write(buf, 0, n)
+                                            }
                                         }
                                     }
+                                    z.closeEntry()
+                                    e = z.nextEntry
                                 }
-                                z.closeEntry()
-                                e = z.nextEntry
+                            }
+                            // 屏蔽系统相册扫描解压出的项目图片
+                            NoMediaHelper.excludeFromMediaStore(context, t)
+                        } catch (e: Exception) {
+                            success = false
+                            errorMsg = e.message
+                            // 解压失败时清理半成品目录，避免残留脏数据
+                            try { File(f.parentFile, f.nameWithoutExtension).deleteRecursively() } catch (_: Exception) {}
+                        }
+                        withContext(Dispatchers.Main) {
+                            extracting = false
+                            showExt = null
+                            refresh++
+                            if (!success) {
+                                android.widget.Toast.makeText(context, "解压失败${errorMsg?.let { ": $it" } ?: ""}", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                android.widget.Toast.makeText(context, "解压完成", android.widget.Toast.LENGTH_SHORT).show()
                             }
                         }
-                        // 屏蔽系统相册扫描解压出的项目图片
-                        NoMediaHelper.excludeFromMediaStore(context, t)
-                    } catch (e: Exception) {
-                        success = false
-                        errorMsg = e.message
-                        // 解压失败时清理半成品目录，避免残留脏数据
-                        try { File(f.parentFile, f.nameWithoutExtension).deleteRecursively() } catch (_: Exception) {}
-                    }
-                    withContext(Dispatchers.Main) {
-                        extracting = false
-                        showExt = null
-                        refresh++
-                        if (!success) {
-                            android.widget.Toast.makeText(context, "解压失败${errorMsg?.let { ": $it" } ?: ""}", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            android.widget.Toast.makeText(context, "解压完成", android.widget.Toast.LENGTH_SHORT).show()
-                        }
                     }
                 }
-            }, enabled = !extracting) { Text("解压") } },
-            dismissButton = { TextButton(onClick = { showExt = null }) { Text("取消") } })
+            }
+        ) {
+            Column {
+                Text("解压「${f.name}」到 ${f.nameWithoutExtension}/？")
+                if (extracting) {
+                    Spacer(Modifier.height(6.dp))
+                    LinearProgressIndicator(color = RustedPrimary)
+                }
+            }
+        }
     }
     showPack?.let { d ->
-        AlertDialog(onDismissRequest = { showPack = null }, title = { Text("打包为 .rwmod") },
-            text = { Column { Text("文件夹: ${d.name}"); Spacer(Modifier.height(6.dp)); OutlinedTextField(value = packN, onValueChange = { packN = it }, singleLine = true, modifier = Modifier.fillMaxWidth(), label = { Text("文件名") }) } },
-            confirmButton = { TextButton(onClick = {
-                scope.launch(Dispatchers.IO) {
-                    var success = true
-                    var errorMsg: String? = null
-                    try {
-                        ZipOutputStream(FileOutputStream(File(d.parentFile, packN))).use { z ->
-                            d.walkTopDown()
-                                .filter { x ->
-                                    x != d &&
-                                    !x.name.startsWith(".") &&
-                                    x.extension.lowercase() != "rwmod" &&
-                                    !(x.isDirectory && x.listFiles()?.isEmpty() == true)
-                                }
-                                .forEach { x ->
-                                    val en = x.relativeTo(d).path.replace("\\", "/")
-                                    if (x.isDirectory) {
-                                        z.putNextEntry(ZipEntry("$en/"))
-                                        z.closeEntry()
-                                    } else {
-                                        z.putNextEntry(ZipEntry(en))
-                                        x.inputStream().use { it.copyTo(z) }
-                                        z.closeEntry()
+        AppDialog(
+            onDismissRequest = { showPack = null },
+            title = "打包为 .rwmod",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showPack = null }
+                DialogActionButton("打包") {
+                    scope.launch(Dispatchers.IO) {
+                        var success = true
+                        var errorMsg: String? = null
+                        try {
+                            ZipOutputStream(FileOutputStream(File(d.parentFile, packN))).use { z ->
+                                d.walkTopDown()
+                                    .filter { x ->
+                                        x != d &&
+                                        !x.name.startsWith(".") &&
+                                        x.extension.lowercase() != "rwmod" &&
+                                        !(x.isDirectory && x.listFiles()?.isEmpty() == true)
                                     }
-                                }
+                                    .forEach { x ->
+                                        val en = x.relativeTo(d).path.replace("\\", "/")
+                                        if (x.isDirectory) {
+                                            z.putNextEntry(ZipEntry("$en/"))
+                                            z.closeEntry()
+                                        } else {
+                                            z.putNextEntry(ZipEntry(en))
+                                            x.inputStream().use { it.copyTo(z) }
+                                            z.closeEntry()
+                                        }
+                                    }
+                            }
+                        } catch (e: Exception) {
+                            success = false
+                            errorMsg = e.message
                         }
-                    } catch (e: Exception) {
-                        success = false
-                        errorMsg = e.message
-                    }
-                    withContext(Dispatchers.Main) {
-                        showPack = null
-                        refresh++
-                        if (!success) {
-                            android.widget.Toast.makeText(context, "打包失败${errorMsg?.let { ": $it" } ?: ""}", android.widget.Toast.LENGTH_SHORT).show()
-                        } else {
-                            android.widget.Toast.makeText(context, "打包完成", android.widget.Toast.LENGTH_SHORT).show()
+                        withContext(Dispatchers.Main) {
+                            showPack = null
+                            refresh++
+                            if (!success) {
+                                android.widget.Toast.makeText(context, "打包失败${errorMsg?.let { ": $it" } ?: ""}", android.widget.Toast.LENGTH_SHORT).show()
+                            } else {
+                                android.widget.Toast.makeText(context, "打包完成", android.widget.Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
                 }
-            }) { Text("打包") } },
-            dismissButton = { TextButton(onClick = { showPack = null }) { Text("取消") } })
+            }
+        ) {
+            Column {
+                Text("文件夹: ${d.name}", fontSize = 13.sp, color = RustedOnBackground.copy(alpha = 0.7f))
+                Spacer(Modifier.height(8.dp))
+                OutlinedTextField(
+                    value = packN,
+                    onValueChange = { packN = it },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                    label = { Text("文件名") }
+                )
+            }
+        }
     }
 }
 
@@ -1537,7 +1588,7 @@ private fun highlightMatch(text: String, queries: List<String>, caseSensitive: B
     }
 }
 
-/** 首页底部一体化分区操作栏：长圆角工具条 + 三段等宽分区（图标+文字内联）+ 段间细分割线 */
+/** 首页底部操作栏：扁平、无阴影无边框，仅顶部一条细分隔线 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun HomeDock(
@@ -1545,76 +1596,49 @@ private fun HomeDock(
     onShowSearch: (() -> Unit)?,
     onShowRecent: (() -> Unit)?
 ) {
-    val shape = RoundedCornerShape(24.dp)
     Row(
         Modifier
             .fillMaxWidth()
-            .padding(vertical = 8.dp)
-            .shadow(6.dp, shape, spotColor = Color.Black.copy(alpha = 0.25f), ambientColor = Color.Black.copy(alpha = 0.25f))
-            .background(RustedSurface, shape)
-            .border(1.dp, RustedOnBackground.copy(alpha = 0.10f), shape)
-            .padding(4.dp),
+            .height(62.dp)
+            .background(RustedBackground)
+            .drawBehind {
+                drawLine(
+                    color = RustedOnBackground.copy(alpha = 0.10f),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, 0f),
+                    strokeWidth = 1.dp.toPx()
+                )
+            },
         verticalAlignment = Alignment.CenterVertically
     ) {
-        HomeDockItem(Icons.Default.CompareArrows, "差异对比") { onVersionCompare?.invoke() }
-        DockDivider()
-        HomeDockItem(Icons.Default.Search, "搜索") { onShowSearch?.invoke() }
-        DockDivider()
-        HomeDockItem(Icons.Default.History, "最近") { onShowRecent?.invoke() }
+        HomeDockItem(ThinLineIcons.Compare, "差异对比") { onVersionCompare?.invoke() }
+        HomeDockItem(ThinLineIcons.Magnifier, "搜索") { onShowSearch?.invoke() }
+        HomeDockItem(ThinLineIcons.History, "最近") { onShowRecent?.invoke() }
     }
 }
 
-/** 工具条内的单个分区项：图标+标签内联，按压时主色过渡 + 轻微缩放反馈 */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun RowScope.HomeDockItem(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
     val interaction = remember { MutableInteractionSource() }
     val pressed by interaction.collectIsPressedAsState()
-    val itemShape = RoundedCornerShape(18.dp)
-
-    val bgColor by animateColorAsState(
-        targetValue = if (pressed) RustedPrimary.copy(alpha = 0.10f) else Color.Transparent,
-        animationSpec = tween(120), label = "dockBg"
-    )
-    val iconColor by animateColorAsState(
-        targetValue = if (pressed) RustedPrimary else RustedOnBackground.copy(alpha = 0.55f),
-        animationSpec = tween(120), label = "dockIcon"
-    )
-    val labelColor by animateColorAsState(
-        targetValue = if (pressed) RustedPrimary.copy(alpha = 0.92f) else RustedOnBackground.copy(alpha = 0.72f),
-        animationSpec = tween(120), label = "dockLabel"
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.94f else 1f,
-        animationSpec = tween(120), label = "dockScale"
+    val color by animateColorAsState(
+        targetValue = if (pressed) RustedPrimary else RustedOnBackground.copy(alpha = 0.60f),
+        animationSpec = tween(120), label = "dockColor"
     )
 
-    Row(
+    Column(
         Modifier
             .weight(1f)
-            .clip(itemShape)
-            .background(bgColor)
-            .clickable(interactionSource = interaction, indication = null, onClick = onClick)
-            .graphicsLayer { scaleX = scale; scaleY = scale }
-            .padding(horizontal = 8.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.Center,
-        verticalAlignment = Alignment.CenterVertically
+            .fillMaxHeight()
+            .clickable(interactionSource = interaction, indication = null, onClick = onClick),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
     ) {
-        Icon(icon, null, Modifier.size(18.dp), tint = iconColor)
-        Spacer(Modifier.width(6.dp))
-        Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium, color = labelColor)
+        Icon(icon, null, Modifier.size(20.dp), tint = color)
+        Spacer(Modifier.height(4.dp))
+        Text(label, fontSize = 11.sp, color = color)
     }
-}
-
-/** 分区之间的竖向细分割线 */
-@Composable
-private fun DockDivider() {
-    Box(
-        Modifier
-            .height(18.dp)
-            .width(1.dp)
-            .background(RustedOnBackground.copy(alpha = 0.10f))
-    )
 }
 
 @OptIn(ExperimentalFoundationApi::class)
@@ -1622,28 +1646,39 @@ private fun DockDivider() {
 private fun ModListCard(
     file: File,
     isPinned: Boolean,
+    showTopDivider: Boolean,
+    menuExpanded: Boolean,
+    onMenuDismiss: () -> Unit,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
     onPinToggle: () -> Unit,
     onPack: (() -> Unit)?,
     onDedup: (() -> Unit)?,
-    onShare: (() -> Unit)?
+    onShare: (() -> Unit)?,
+    onDeleteRequest: () -> Unit
 ) {
     val isDir = file.isDirectory
     val isRw = file.extension.lowercase() == "rwmod"
     val isIni = file.extension.lowercase() in INI_EXTENSIONS
-    val ico = when { isDir -> Icons.Default.Folder; isRw -> Icons.Default.Archive; isIni -> ThinLineIcons.DocumentCode; else -> Icons.Default.InsertDriveFile }
-    val clr = when { isDir -> RustedAccent; isRw -> RustedSecondary; isIni -> RustedPrimary; else -> RustedOnBackground.copy(alpha = 0.35f) }
+    val ico = when {
+        isDir -> ThinLineIcons.Folder
+        isRw -> ThinLineIcons.Package
+        isIni -> ThinLineIcons.DocumentCode
+        else -> ThinLineIcons.File
+    }
+    val clr = when {
+        isDir -> RustedOnBackground.copy(alpha = 0.72f)
+        isRw -> RustedSecondary.copy(alpha = 0.85f)
+        isIni -> RustedPrimary.copy(alpha = 0.85f)
+        else -> RustedOnBackground.copy(alpha = 0.55f)
+    }
+    val nameSp = 15.5.sp
+    val descSp = 11.5.sp
+    val thumbSize = 52.dp
+    val iconSize = 36.dp
+    val actionBtn = 34.dp
+    val actionIcon = 18.dp
 
-    // 首页固定「大」档位：统一 MT 管理器风格（无边框扁平），大图标 + 文件名 + 描述 + 类型行
-    val padV = 6.dp
-    val iconBox = 56.dp
-    val icon = 40.dp
-    val nameSp = 16.sp
-    val descSp = 11.sp
-    val typeSp = 11.sp
-    val actionBtn = 36.dp
-    val actionIcon = 20.dp
     // 目录预览图与描述（首页显示）
     var dirImage by remember(file.absolutePath) { mutableStateOf<androidx.compose.ui.graphics.ImageBitmap?>(null) }
     var description by remember(file.absolutePath) { mutableStateOf<String?>(null) }
@@ -1663,6 +1698,12 @@ private fun ModListCard(
             description = withContext(Dispatchers.IO) { readModInfoDescription(file) }
         }
     }
+    val secondaryText = if (isDir) description else when {
+        isRw -> "模组包 · ${fmt(file.length())}"
+        isIni -> "INI 文件 · ${fmt(file.length())}"
+        else -> "${file.extension.uppercase()} · ${fmt(file.length())}"
+    }
+
     val offsetX = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
     val swipeThreshold = 80.dp
@@ -1696,7 +1737,7 @@ private fun ModListCard(
             contentAlignment = Alignment.CenterEnd
         ) {
             Icon(
-                imageVector = if (isPinned) Icons.Default.Bookmark else Icons.Outlined.BookmarkBorder,
+                imageVector = ThinLineIcons.Bookmark,
                 contentDescription = if (isPinned) "取消置顶" else "置顶",
                 modifier = Modifier
                     .padding(end = 24.dp)
@@ -1704,95 +1745,142 @@ private fun ModListCard(
                 tint = if (isPinned) RustedError else RustedSecondary
             )
         }
-        // 统一 MT 管理器风格：无边框、无背景色块、无圆角（仅选中时淡色高亮）
+        // 统一 MT 管理器风格：无边框、无背景色块、无圆角
         Box(
             Modifier
                 .fillMaxWidth()
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .combinedClickable(onClick = onClick, onLongClick = onLongClick)
         ) {
-            // 统一 MT 管理器风格两行布局（大/中/小仅尺寸不同）
+            if (showTopDivider) {
+                Box(
+                    Modifier
+                        .align(Alignment.TopStart)
+                        .padding(start = 76.dp, end = 4.dp)
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(RustedOnBackground.copy(alpha = 0.065f))
+                )
+            }
             Row(
-                Modifier.padding(horizontal = 10.dp, vertical = padV),
+                Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 82.dp)
+                    .padding(horizontal = 4.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Box(
-                    Modifier.size(iconBox),
+                    Modifier.size(thumbSize),
                     contentAlignment = Alignment.Center
                 ) {
                     if (dirImage != null) {
                         Image(
                             dirImage!!,
                             null,
-                            Modifier.fillMaxSize().padding(2.dp).clip(RoundedCornerShape(4.dp))
+                            Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)),
+                            contentScale = ContentScale.Crop
                         )
                     } else {
-                        Icon(ico, null, Modifier.size(icon), tint = clr.copy(alpha = 0.85f))
+                        Icon(ico, null, Modifier.size(iconSize), tint = clr)
                     }
                 }
-                Spacer(Modifier.width(8.dp))
-                if (isPinned) {
-                    Icon(
-                        imageVector = Icons.Outlined.BookmarkBorder,
-                        contentDescription = "已置顶",
-                        modifier = Modifier.size(14.dp),
-                        tint = RustedSecondary
-                    )
-                    Spacer(Modifier.width(6.dp))
-                }
+                Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(
-                        file.name,
-                        fontSize = nameSp,
-                        fontWeight = FontWeight.Medium,
-                        color = RustedOnBackground,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    description?.let {
-                        Spacer(Modifier.height(2.dp))
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
                         Text(
-                            text = it,
+                            file.name,
+                            modifier = Modifier.weight(1f, fill = false),
+                            fontSize = nameSp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RustedOnBackground,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (isPinned) {
+                            Spacer(Modifier.width(5.dp))
+                            Icon(
+                                imageVector = ThinLineIcons.Bookmark,
+                                contentDescription = "已置顶",
+                                modifier = Modifier.size(12.dp),
+                                tint = RustedSecondary
+                            )
+                        }
+                    }
+                    if (!secondaryText.isNullOrBlank()) {
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            text = secondaryText,
                             fontSize = descSp,
-                            color = RustedOnBackground.copy(alpha = 0.55f),
+                            color = RustedOnBackground.copy(alpha = 0.52f),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    Spacer(Modifier.height(1.dp))
-                    Text(
-                        text = when {
-                            // 首页只显示类型，不显示预览图尺寸（尺寸信息只在文件浏览器里看）
-                            isDir -> "文件夹"
-                            isRw -> "模组包"
-                            isIni -> "INI 文件"
-                            else -> file.extension.uppercase()
-                        },
-                        fontSize = typeSp,
-                        color = clr.copy(alpha = 0.55f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
                 }
-                if (onPack != null || onDedup != null || onShare != null) {
+                if (onDedup != null) {
                     Spacer(Modifier.width(4.dp))
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        onShare?.let {
-                            IconButton(onClick = it, modifier = Modifier.size(actionBtn)) {
-                                Icon(Icons.Default.Share, null, Modifier.size(actionIcon), tint = RustedPrimary)
-                            }
-                        }
-                        onDedup?.let {
-                            IconButton(onClick = it, modifier = Modifier.size(actionBtn)) {
-                                Icon(ThinLineIcons.Magnifier, "查重", Modifier.size(actionIcon), tint = RustedPrimary)
-                            }
-                        }
-                        onPack?.let {
-                            IconButton(onClick = it, modifier = Modifier.size(actionBtn)) {
-                                Icon(Icons.Default.Compress, null, Modifier.size(actionIcon), tint = RustedSecondary)
-                            }
-                        }
+                    IconButton(onClick = onDedup, modifier = Modifier.size(actionBtn)) {
+                        Icon(
+                            ThinLineIcons.Magnifier,
+                            "查重",
+                            Modifier.size(actionIcon),
+                            tint = RustedOnBackground.copy(alpha = 0.52f)
+                        )
                     }
+                }
+            }
+
+            // 长按菜单锚点：次要操作收进菜单，不再常驻每一行
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 38.dp, end = 2.dp)
+                    .size(1.dp)
+            ) {
+                DropdownMenu(
+                    expanded = menuExpanded,
+                    onDismissRequest = onMenuDismiss,
+                    modifier = Modifier.width(206.dp)
+                ) {
+                    DropdownMenuItem(
+                        text = { Text(if (isPinned) "取消置顶" else "置顶", fontSize = 14.sp, color = RustedOnBackground) },
+                        leadingIcon = { Icon(ThinLineIcons.Bookmark, null, Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.72f)) },
+                        onClick = {
+                            onMenuDismiss()
+                            onPinToggle()
+                        }
+                    )
+                    onPack?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("打包", fontSize = 14.sp, color = RustedOnBackground) },
+                            leadingIcon = { Icon(ThinLineIcons.Pack, null, Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.72f)) },
+                            onClick = {
+                                onMenuDismiss()
+                                action()
+                            }
+                        )
+                    }
+                    onShare?.let { action ->
+                        DropdownMenuItem(
+                            text = { Text("分享", fontSize = 14.sp, color = RustedOnBackground) },
+                            leadingIcon = { Icon(ThinLineIcons.Share, null, Modifier.size(18.dp), tint = RustedOnBackground.copy(alpha = 0.72f)) },
+                            onClick = {
+                                onMenuDismiss()
+                                action()
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text("删除", fontSize = 14.sp, color = RustedError) },
+                        leadingIcon = { Icon(ThinLineIcons.Trash, null, Modifier.size(18.dp), tint = RustedError) },
+                        onClick = {
+                            onMenuDismiss()
+                            onDeleteRequest()
+                        }
+                    )
                 }
             }
         }

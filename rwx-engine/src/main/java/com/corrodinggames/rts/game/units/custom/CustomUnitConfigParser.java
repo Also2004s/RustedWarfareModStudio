@@ -58,6 +58,25 @@ public class CustomUnitConfigParser {
     /* JADX INFO: renamed from: d */
     public static int unitsRegeneratedCount;
 
+    /** 宿主快速重载的依赖指纹：每个活跃单位一份完整依赖快照 + 模组模板文件快照。 */
+    public static final class HostQuickReloadState {
+        private final Map<String, Map<String, Long>> configDependencies = new HashMap<>();
+        private final Map<String, Long> templateFiles = new HashMap<>();
+
+        public void clear() {
+            configDependencies.clear();
+            templateFiles.clear();
+        }
+    }
+
+    /** 宿主重载计数：重载成功数 / 总数，以及失败时已解析数量。 */
+    public static final class HostReloadStats {
+        public int reloadedFiles;
+        public int attemptedFiles;
+        public int totalFiles;
+        public boolean success;
+    }
+
     /* JADX INFO: renamed from: e */
     static ModInfo currentModInfo;
 
@@ -247,8 +266,15 @@ public class CustomUnitConfigParser {
      * 宿主单模组完整重载：只重读当前模组，保留基础单位配置不重读。
      * 解析失败时回滚到重载前的旧配置，并保持模组启用，避免场上单位切到 missing。
      */
-    public static boolean reloadHostAllModConfigs(ModInfo modInfo, String modPath) {
+    public static boolean reloadHostAllModConfigs(ModInfo modInfo, String modPath, File modDir, HostReloadStats stats) {
+        if (stats == null) stats = new HostReloadStats();
+        stats.reloadedFiles = 0;
+        stats.attemptedFiles = 0;
+        stats.totalFiles = 0;
+        stats.success = false;
         if (modInfo == null || modPath == null) return false;
+        File rootDir = modDir != null ? modDir : resolveHostModDir(modInfo);
+        stats.totalFiles = hostCountUnitConfigFiles(rootDir);
         ArrayList<CustomUnitConfig> oldModConfigs = new ArrayList<>();
         ArrayList<CustomUnitConfig> oldModActive = new ArrayList<>();
         synchronized (CustomUnitConfig.allConfigs) {
@@ -277,8 +303,12 @@ public class CustomUnitConfigParser {
         } catch (Throwable t) {
             modInfo.errors.add("重载失败：" + (t.getMessage() != null ? t.getMessage() : t.toString()));
         }
+        stats.attemptedFiles = totalModUnitFilesLoaded;
+        if (stats.totalFiles < stats.attemptedFiles) stats.totalFiles = stats.attemptedFiles;
         boolean failed = !modInfo.errors.isEmpty() || modInfo.firstError != null || lastErrorMessage != null;
         if (failed) {
+            stats.reloadedFiles = 0;
+            stats.success = false;
             if (modInfo.firstError != null && !modInfo.errors.contains(modInfo.firstError)) {
                 modInfo.errors.add(0, modInfo.firstError);
             }
@@ -309,8 +339,12 @@ public class CustomUnitConfigParser {
             PlayerTeam.markTeamStatsDirtyFromMetadataChange();
             GameUI.notifySelectionChanged();
             lastErrorMessage = null;
+            stats.reloadedFiles = stats.attemptedFiles;
+            stats.success = true;
             return true;
         } catch (Throwable t) {
+            stats.reloadedFiles = 0;
+            stats.success = false;
             String msg = "重载失败：" + (t.getMessage() != null ? t.getMessage() : t.toString());
             modInfo.errors.add(msg);
             ArrayList<CustomUnitConfig> parsedNew = new ArrayList<>();
@@ -344,21 +378,39 @@ public class CustomUnitConfigParser {
     }
 
     /**
-     * 宿主单模组快速重载：只处理场上已有的当前模组单位，未改动文件直接跳过。
-     * 解析失败时沿用原版 reloadCustomUnitList 的旧配置回滚，并保持模组启用。
+     * 宿主单模组快速重载：只处理场上已有的当前模组单位。
+     * 每个单位的指纹覆盖主配置、解析时登记的全部依赖（copyFrom 目标、模板等）以及模组下的模板文件；
+     * 任一依赖变化才重读，全部未变才跳过。解析失败时沿用原版 reloadCustomUnitList 的旧配置回滚，
+     * 并保留重载前的旧指纹以便下次重试。
      */
-    public static boolean reloadHostActiveModConfigs(ModInfo modInfo, Map<String, Long> stamps) {
+    public static boolean reloadHostActiveModConfigs(ModInfo modInfo, File modDir, HostQuickReloadState state, HostReloadStats stats) {
+        if (stats == null) stats = new HostReloadStats();
+        stats.reloadedFiles = 0;
+        stats.attemptedFiles = 0;
+        stats.totalFiles = 0;
+        stats.success = false;
         if (modInfo == null) return false;
+        File rootDir = modDir != null ? modDir : resolveHostModDir(modInfo);
+        Map<String, Long> currentTemplates = hostTemplateStamps(rootDir);
+        boolean templatesChanged = state != null && !state.templateFiles.equals(currentTemplates);
+        List<CustomUnitConfig> activeConfigs = collectHostActiveConfigs(modInfo);
         FastArrayList fastArrayList = new FastArrayList();
-        for (Object o : BaseUnit.getGlobalUnitList()) {
-            UnitType unitTypeR = ((BaseUnit) o).getUnitType();
-            if (!(unitTypeR instanceof CustomUnitConfig)) continue;
-            CustomUnitConfig cfg = (CustomUnitConfig) unitTypeR;
-            if (cfg.modInfo != modInfo || fastArrayList.contains(cfg)) continue;
-            Long stamp = hostConfigStamp(cfg.configPath);
-            if (stamp != null && stamps != null && stamp.equals(stamps.get(cfg.configPath))) continue;
-            fastArrayList.add(cfg);
+        for (CustomUnitConfig cfg : activeConfigs) {
+            boolean changed;
+            if (state == null) {
+                changed = true;
+            } else {
+                Map<String, Long> currentDeps = hostConfigDependencies(cfg);
+                Map<String, Long> previousDeps = state.configDependencies.get(hostConfigKey(cfg));
+                changed = previousDeps == null || templatesChanged || !previousDeps.equals(currentDeps);
+            }
+            if (changed) fastArrayList.add(cfg);
         }
+        int totalFiles = hostCountUnitConfigFiles(rootDir);
+        if (totalFiles <= 0) totalFiles = activeConfigs.size();
+        if (totalFiles < fastArrayList.size()) totalFiles = fastArrayList.size();
+        stats.totalFiles = totalFiles;
+        stats.attemptedFiles = fastArrayList.size();
         int errorsBefore = modInfo.errors.size();
         int warningsBefore = modInfo.warnings.size();
         String oldFirstError = modInfo.firstError;
@@ -373,6 +425,12 @@ public class CustomUnitConfigParser {
             modInfo.firstError = null;
             modInfo.firstWarning = null;
             lastErrorMessage = null;
+            stats.reloadedFiles = 0;
+            stats.success = true;
+            if (state != null) {
+                state.templateFiles.clear();
+                state.templateFiles.putAll(currentTemplates);
+            }
             return true;
         }
         boolean applied = reloadCustomUnitList(fastArrayList);
@@ -393,36 +451,127 @@ public class CustomUnitConfigParser {
         modInfo.warnings.addAll(newWarnings);
         boolean failed = !newErrors.isEmpty();
         if (failed) {
+            stats.reloadedFiles = 0;
+            stats.success = false;
             modInfo.firstError = oldFirstError;
             modInfo.firstWarning = oldFirstWarning;
             lastErrorMessage = newErrors.get(0);
-        } else {
-            modInfo.firstError = null;
-            modInfo.firstWarning = newWarnings.isEmpty() ? null : newWarnings.get(0);
-            lastErrorMessage = null;
+            return false;
         }
-        if (!failed && stamps != null) {
-            for (Object o : fastArrayList) {
-                CustomUnitConfig cfg = (CustomUnitConfig) o;
-                Long stamp = hostConfigStamp(cfg.configPath);
-                if (stamp != null) stamps.put(cfg.configPath, stamp);
-                else stamps.remove(cfg.configPath);
+        modInfo.firstError = null;
+        modInfo.firstWarning = newWarnings.isEmpty() ? null : newWarnings.get(0);
+        lastErrorMessage = null;
+        stats.reloadedFiles = fastArrayList.size();
+        stats.success = true;
+        if (state != null) {
+            state.configDependencies.clear();
+            for (CustomUnitConfig cfg : collectHostActiveConfigs(modInfo)) {
+                state.configDependencies.put(hostConfigKey(cfg), hostConfigDependencies(cfg));
             }
+            state.templateFiles.clear();
+            state.templateFiles.putAll(currentTemplates);
         }
-        return !failed;
+        return true;
     }
 
-    private static Long hostConfigStamp(String configPath) {
-        if (configPath == null) return null;
-        String path = configPath;
+    private static List<CustomUnitConfig> collectHostActiveConfigs(ModInfo modInfo) {
+        ArrayList<CustomUnitConfig> configs = new ArrayList<>();
+        for (Object o : BaseUnit.getGlobalUnitList()) {
+            UnitType unitTypeR = ((BaseUnit) o).getUnitType();
+            if (!(unitTypeR instanceof CustomUnitConfig)) continue;
+            CustomUnitConfig cfg = (CustomUnitConfig) unitTypeR;
+            if (cfg.modInfo == modInfo && !configs.contains(cfg)) configs.add(cfg);
+        }
+        return configs;
+    }
+
+    private static String hostConfigKey(CustomUnitConfig cfg) {
+        if (cfg == null) return "";
+        if (cfg.configPath != null && !cfg.configPath.isEmpty()) return cfg.configPath;
+        if (cfg.sourceFilePath != null && !cfg.sourceFilePath.isEmpty()) return cfg.sourceFilePath;
+        return "#" + System.identityHashCode(cfg);
+    }
+
+    private static Map<String, Long> hostConfigDependencies(CustomUnitConfig cfg) {
+        LinkedHashMap<String, Long> deps = new LinkedHashMap<>();
+        String key = hostConfigKey(cfg);
+        deps.put(key, hostDependencyStamp(key));
+        if (cfg.sourceFilePath != null && !cfg.sourceFilePath.isEmpty() && !deps.containsKey(cfg.sourceFilePath)) {
+            deps.put(cfg.sourceFilePath, hostDependencyStamp(cfg.sourceFilePath));
+        }
+        for (Object o : cfg.fileWatchers) {
+            FileWatcher watcher = (FileWatcher) o;
+            if (watcher == null || watcher.path == null || watcher.path.isEmpty()) continue;
+            if (!deps.containsKey(watcher.path)) {
+                deps.put(watcher.path, hostDependencyStamp(watcher.path));
+            }
+        }
+        return deps;
+    }
+
+    private static String hostNormalizePath(String rawPath) {
+        if (rawPath == null) return null;
+        String path = rawPath;
         String tag = "/[INTERNAL-PATH]/";
         if (path.startsWith(tag)) path = path.substring(tag.length());
+        return path;
+    }
+
+    private static File resolveHostModDir(ModInfo info) {
+        if (info == null || info.sourceFolder == null || info.sourceFolder.isEmpty()) return null;
+        String path = hostNormalizePath(info.sourceFolder);
+        if (path == null || path.isEmpty()) return null;
+        return new File(path);
+    }
+
+    private static final long HOST_MISSING_FILE_STAMP = -1L;
+
+    private static long hostDependencyStamp(String rawPath) {
+        String path = hostNormalizePath(rawPath);
+        if (path == null || path.isEmpty()) return HOST_MISSING_FILE_STAMP;
         try {
             File file = new File(path);
-            if (!file.isFile()) return null;
-            return (file.lastModified() << 20) ^ file.length();
+            if (!file.isFile()) return HOST_MISSING_FILE_STAMP;
+            long lastModified = file.lastModified();
+            long length = file.length();
+            if (lastModified <= 0L && length <= 0L) return HOST_MISSING_FILE_STAMP;
+            return (lastModified << 20) ^ length;
         } catch (Throwable ignored) {
-            return null;
+            return HOST_MISSING_FILE_STAMP;
+        }
+    }
+
+    private static Map<String, Long> hostTemplateStamps(File rootDir) {
+        HashMap<String, Long> stamps = new HashMap<>();
+        hostScanFiles(rootDir, 0, stamps, null);
+        return stamps;
+    }
+
+    private static int hostCountUnitConfigFiles(File rootDir) {
+        int[] counter = new int[1];
+        hostScanFiles(rootDir, 0, null, counter);
+        return counter[0];
+    }
+
+    private static void hostScanFiles(File dir, int depth, Map<String, Long> templateStamps, int[] unitIniCount) {
+        if (dir == null || depth > 16 || !dir.isDirectory()) return;
+        File[] files = dir.listFiles();
+        if (files == null) return;
+        for (File file : files) {
+            if (file == null) continue;
+            String name = file.getName();
+            if (file.isDirectory()) {
+                if ("__MACOSX".equals(name)) continue;
+                hostScanFiles(file, depth + 1, templateStamps, unitIniCount);
+                continue;
+            }
+            String lower = name.toLowerCase(Locale.ENGLISH);
+            if (templateStamps != null && lower.endsWith(".template")) {
+                String path = file.getAbsolutePath();
+                templateStamps.put(path, hostDependencyStamp(path));
+            } else if (unitIniCount != null && lower.endsWith(".ini") && !"desktop.ini".equals(lower)) {
+                unitIniCount[0]++;
+            }
         }
     }
 

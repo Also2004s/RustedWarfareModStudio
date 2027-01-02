@@ -48,6 +48,8 @@ import com.rwmodstudio.feature.completion.value.ValueCompletionAggregator.ValueC
 import com.rwmodstudio.feature.completion.value.ValueDataLoader
 import com.rwmodstudio.feature.completion.value.classifyCallableCategory
 import com.rwmodstudio.feature.completion.value.translateValueName
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -475,10 +477,17 @@ fun CompletionTypeScreen(
     // 编辑对话框：选择属性分类（13 类；值语法类非属性归类，不在覆盖范围）
     editing?.let { entry ->
         var category by remember(entry.name) { mutableStateOf(entry.category) }
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { editing = null },
-            title = { Text(entry.name, fontSize = 16.sp) },
-            text = {
+            title = entry.name,
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { editing = null }
+                DialogActionButton("应用") {
+                    pendingEdit = entry.name to category
+                    editing = null
+                }
+            }
+        ) {
                 Column {
                     Text("英文: ${entry.nameEn}", fontSize = 11.sp, color = RustedOnBackground.copy(alpha = 0.5f))
                     Spacer(Modifier.height(4.dp))
@@ -496,19 +505,7 @@ fun CompletionTypeScreen(
                         )
                     }
                 }
-            },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        pendingEdit = entry.name to category
-                        editing = null
-                    }) { Text("应用", color = RustedPrimary) }
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editing = null }) { Text("取消") }
-            }
-        )
+        }
     }
 
     // 应用手动覆盖：更新内存 map 与条目展示

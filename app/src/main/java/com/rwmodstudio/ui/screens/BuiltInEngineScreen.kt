@@ -13,9 +13,15 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -60,6 +66,8 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.IntOffset
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -77,10 +85,15 @@ import com.rwmodstudio.feature.engine.EngineMessageLocation
 import com.rwmodstudio.feature.engine.EngineMessageLocator
 import com.rwmodstudio.feature.engine.RwxDemoMapLocator
 import com.rwmodstudio.feature.engine.RwxModLoadResult
+import com.rwmodstudio.feature.engine.RwxReplayLocalMod
 import com.rwmodstudio.feature.engine.RwxReplayLocator
+import com.rwmodstudio.feature.engine.RwxReplayMetadata
+import com.rwmodstudio.feature.engine.RwxReplayMetadataReader
+import com.rwmodstudio.feature.engine.RwxReplayModLocator
 import com.rwmodstudio.feature.engine.RwxSaveLocator
 import com.rwmodstudio.feature.engine.RwxSingleModValidator
 import com.rwmodstudio.feature.engine.RwxUnitFields
+import com.rwmodstudio.feature.engine.matchReplayUnits
 import io.github.rwx.host.RwxEngineHost
 import com.rwmodstudio.ui.components.AppDialog
 import com.rwmodstudio.ui.components.DialogActionButton
@@ -322,14 +335,40 @@ fun BuiltInEngineScreen(
     var replaySeeking by remember { mutableStateOf(false) }
     var replayDebugInfo by remember { mutableStateOf<RwxSessionController.ReplayUnitDebugInfo?>(null) }
     var replayTeamKey by remember { mutableStateOf<Int?>(null) }
+    var replayMetadataByPath by remember { mutableStateOf<Map<String, RwxReplayMetadata>>(emptyMap()) }
+    var replayLocalMods by remember { mutableStateOf<List<RwxReplayLocalMod>>(emptyList()) }
+    var replayActiveModFiles by remember { mutableStateOf<List<File>>(emptyList()) }
+    var replayActiveModTitles by remember { mutableStateOf<List<String>>(emptyList()) }
+    var replayPreparing by remember { mutableStateOf(false) }
+    var reduceReplayDebugInfo by rememberSaveable { mutableStateOf(false) }
+
+    LaunchedEffect(reduceReplayDebugInfo) {
+        controller.setReduceReplayDebugInfo(reduceReplayDebugInfo)
+    }
 
     LaunchedEffect(replayReloadTick) {
         replayScanning = true
         withContext(Dispatchers.IO) {
             replayDirs = RwxReplayLocator.searchDirs()
             replayFiles = RwxReplayLocator.scan()
+            replayLocalMods = RwxReplayModLocator.scan(
+                defaultPath = SettingsManager.defaultModPath(),
+                currentProjectRoot = projectRoot,
+            )
         }
         replayScanning = false
+    }
+
+    // 回放列表元信息：按文件读取游戏版本与内嵌单位所属模组，后台顺序读并逐条刷新列表行。
+    LaunchedEffect(replayFiles) {
+        for (entry in replayFiles) {
+            val path = entry.file.absolutePath
+            val cached = RwxReplayMetadataReader.cached(entry.file)
+            val metadata = cached ?: withContext(Dispatchers.IO) { RwxReplayMetadataReader.read(entry.file) }
+            if (replayMetadataByPath[path] != metadata) {
+                replayMetadataByPath = replayMetadataByPath + (path to metadata)
+            }
+        }
     }
 
     LaunchedEffect(demoStarted, replayStarted) {
@@ -421,13 +460,21 @@ fun BuiltInEngineScreen(
             }
         }
     }
-    val startSingleDemoAction: () -> Unit = {
+    // 指定模组回放结束后，下一次进入普通演示/回放前恢复当前编辑器模组，避免把回放指定模组带到普通模式。
+    val restoreBaseModAfterReplayOverride: suspend () -> Unit = {
+        if (RwxEngineHost.isReplayModsMode() || RwxEngineHost.isReplayModOverrideActive() || replayActiveModFiles.isNotEmpty()) {
+            val restored = withContext(Dispatchers.IO) {
+                RwxEngineHost.setReplayModOverride(false)
+                RwxSingleModValidator.loadSingleMod(context, filePath, projectRoot)
+            }
+            result = restored
+            replayActiveModFiles = emptyList()
+            replayActiveModTitles = emptyList()
+        }
+    }
+    val startSingleDemoNow: () -> Unit = {
         com.rwmodstudio.CrashReporter.setStage("BuiltInEngine startSingleDemoAction")
         windowedDemo = false
-        if (replayStarted) {
-            controller.stopReplay(); controller.detach()
-            replayStarted = false; replayPath = null; replayLoading = false; replayErrorText = null; replayEnded = false
-        }
         if (hasSuspendedSession && controller.isAttached) {
             demoStarted = true
         } else {
@@ -436,18 +483,42 @@ fun BuiltInEngineScreen(
             hasSuspendedSession = false
         }
     }
-    val startFullDemoAction: () -> Unit = {
-        windowedDemo = false
+    val startSingleDemoAction: () -> Unit = {
         if (replayStarted) {
             controller.stopReplay(); controller.detach()
             replayStarted = false; replayPath = null; replayLoading = false; replayErrorText = null; replayEnded = false
         }
+        if (RwxEngineHost.isReplayModsMode() || replayActiveModFiles.isNotEmpty()) {
+            scope.launch {
+                restoreBaseModAfterReplayOverride()
+                startSingleDemoNow()
+            }
+        } else {
+            startSingleDemoNow()
+        }
+    }
+    val startFullDemoNow: () -> Unit = {
+        windowedDemo = false
         if (hasSuspendedSession && controller.isAttached) {
             demoStarted = true
         } else {
             fullDemo = true; waterDemo = false; controller.detach(); demoPaused = false; demoStarted = true
             demoUnitName = null
             hasSuspendedSession = false
+        }
+    }
+    val startFullDemoAction: () -> Unit = {
+        if (replayStarted) {
+            controller.stopReplay(); controller.detach()
+            replayStarted = false; replayPath = null; replayLoading = false; replayErrorText = null; replayEnded = false
+        }
+        if (RwxEngineHost.isReplayModsMode() || replayActiveModFiles.isNotEmpty()) {
+            scope.launch {
+                restoreBaseModAfterReplayOverride()
+                startFullDemoNow()
+            }
+        } else {
+            startFullDemoNow()
         }
     }
     val latestPersistence = remember { mutableStateOf<EnginePersistenceSnapshot?>(null) }
@@ -569,7 +640,7 @@ fun BuiltInEngineScreen(
         }
     }
 
-    LaunchedEffect(replayStarted, replayPath) {
+    LaunchedEffect(replayStarted, replayPath, reduceReplayDebugInfo) {
         replayTeamKey = null
         if (!replayStarted || replayPath == null) {
             replayLoading = false
@@ -597,7 +668,11 @@ fun BuiltInEngineScreen(
                 replayDebugInfo = null
                 break
             }
-            replayDebugInfo = runCatching { controller.replayUnitDebugInfo() }.getOrNull()
+            if (reduceReplayDebugInfo) {
+                replayDebugInfo = null
+            } else {
+                replayDebugInfo = runCatching { controller.replayUnitDebugInfo() }.getOrNull()
+            }
             delay(200)
         }
     }
@@ -902,16 +977,78 @@ fun BuiltInEngineScreen(
                     replayDirs = replayDirs,
                     replayScanning = replayScanning,
                     replayImporting = replayImporting,
+                    replayMetadataByPath = replayMetadataByPath,
+                    replayLocalMods = replayLocalMods,
+                    replayPreparing = replayPreparing,
+                    replaySourceText = if (replayStarted) {
+                        val meta = replayPath?.let { replayMetadataByPath[it] }
+                        if (replayActiveModFiles.isNotEmpty()) {
+                            "加载：${replayActiveModTitles.joinToString("、")} · 指定"
+                        } else {
+                            when {
+                                meta == null -> "模组：读取中"
+                                meta.readingFailed -> "模组信息不可用"
+                                meta.modTitles.isEmpty() -> "模组：无"
+                                else -> "模组：${meta.modTitles.joinToString("、")}"
+                            }
+                        }
+                    } else null,
                     onRefreshReplays = { replayReloadTick++ },
                     onImportReplay = { replayImportLauncher.launch(arrayOf("*/*")) },
-                    onStartReplay = { file ->
-                        controller.stopReplay(); controller.detach()
-                        windowedDemo = false
-                        demoStarted = false; fullDemo = false; waterDemo = false; demoStatus = null
-                        hasSuspendedSession = false; demoUnitName = null
-                        replayPath = file.absolutePath
-                        replayLoading = true; replayErrorText = null; replayEnded = false; replaySeeking = false
-                        replayStarted = true
+                    onStartReplay = { file, selectedMods ->
+                        if (!replayPreparing) {
+                            scope.launch {
+                                replayPreparing = true
+                                controller.stopReplay(); controller.detach()
+                                windowedDemo = false
+                                demoStarted = false; fullDemo = false; waterDemo = false; demoStatus = null
+                                hasSuspendedSession = false; demoUnitName = null
+                                replayStarted = false
+                                replayPath = null
+                                replayLoading = false; replayErrorText = null; replayEnded = false; replaySeeking = false
+                                try {
+                                    if (selectedMods.isNotEmpty()) {
+                                        val prep = withContext(Dispatchers.IO) {
+                                            RwxSingleModValidator.loadReplayMods(context, selectedMods)
+                                        }
+                                        val titles = withContext(Dispatchers.IO) {
+                                            selectedMods.map { RwxReplayModLocator.readModTitle(it) }
+                                        }
+                                        replayActiveModFiles = selectedMods
+                                        replayActiveModTitles = titles
+                                        val meta = RwxReplayMetadataReader.read(file)
+                                        replayMetadataByPath = replayMetadataByPath + (file.absolutePath to meta)
+                                        if (!meta.readingFailed) {
+                                            val match = matchReplayUnits(meta, prep.activeConfigs)
+                                            if (!match.allMatched) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "指定模组与回放记录存在差异：匹配 ${match.matched}，缺失 ${match.missing}，配置不同 ${match.changed}",
+                                                    Toast.LENGTH_LONG
+                                                ).show()
+                                            }
+                                        }
+                                    } else {
+                                        replayActiveModFiles = emptyList()
+                                        replayActiveModTitles = emptyList()
+                                        restoreBaseModAfterReplayOverride()
+                                    }
+                                    replayPath = file.absolutePath
+                                    replayLoading = true; replayErrorText = null; replayEnded = false; replaySeeking = false
+                                    replayStarted = true
+                                } catch (t: Throwable) {
+                                    Toast.makeText(
+                                        context,
+                                        "加载回放模组失败：${t.message ?: t.javaClass.simpleName}",
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                    replayActiveModFiles = emptyList()
+                                    replayActiveModTitles = emptyList()
+                                } finally {
+                                    replayPreparing = false
+                                }
+                            }
+                        }
                     },
                     onRewindReplay = { controller.restartReplay() },
                     onStopReplay = {
@@ -1108,16 +1245,41 @@ fun BuiltInEngineScreen(
                                 bottomTab == 1 -> MessageList(loaded.errors, isError = true, modDir = loaded.modDir, onJumpToEditor = onJumpToEditor)
                                 bottomTab == 2 -> MessageList(loaded.warnings, isError = false, modDir = loaded.modDir, onJumpToEditor = onJumpToEditor)
                                 else -> if (replayStarted) {
-                                    if (replayDebugInfo != null) {
-                                        ReplayDebugInfoContent(
-                                            info = replayDebugInfo!!,
-                                            selectedTeamKey = replayTeamKey,
-                                            onSelectTeam = { replayTeamKey = it },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                            Text("—", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.35f))
+                                    Column(Modifier.fillMaxSize()) {
+                                        Row(
+                                            Modifier.fillMaxWidth().padding(start = 10.dp, end = 6.dp, top = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Spacer(Modifier.weight(1f))
+                                            Text(
+                                                "减少调试信息",
+                                                fontSize = 10.sp,
+                                                color = if (reduceReplayDebugInfo) EngineHighlight
+                                                else RustedOnBackground.copy(alpha = 0.55f),
+                                                fontWeight = if (reduceReplayDebugInfo) FontWeight.SemiBold else FontWeight.Normal,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(5.dp))
+                                                    .clickable { reduceReplayDebugInfo = !reduceReplayDebugInfo }
+                                                    .padding(horizontal = 5.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                        Box(Modifier.fillMaxWidth().weight(1f)) {
+                                            if (replayDebugInfo != null) {
+                                                ReplayDebugInfoContent(
+                                                    info = replayDebugInfo!!,
+                                                    selectedTeamKey = replayTeamKey,
+                                                    onSelectTeam = { replayTeamKey = it },
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                            } else {
+                                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                    Text(
+                                                        if (reduceReplayDebugInfo) "已暂停记录" else "—",
+                                                        fontSize = 12.sp,
+                                                        color = RustedOnBackground.copy(alpha = 0.35f)
+                                                    )
+                                                }
+                                            }
                                         }
                                     }
                                 } else {
@@ -1926,9 +2088,13 @@ private fun DemoPanel(
     replayDirs: List<File>,
     replayScanning: Boolean,
     replayImporting: Boolean,
+    replayMetadataByPath: Map<String, RwxReplayMetadata> = emptyMap(),
+    replayLocalMods: List<RwxReplayLocalMod> = emptyList(),
+    replayPreparing: Boolean = false,
+    replaySourceText: String? = null,
     onRefreshReplays: () -> Unit,
     onImportReplay: () -> Unit,
-    onStartReplay: (File) -> Unit,
+    onStartReplay: (File, List<File>) -> Unit,
     onRewindReplay: () -> Unit,
     onStopReplay: () -> Unit,
     onReplayError: (String) -> Unit,
@@ -1969,6 +2135,7 @@ private fun DemoPanel(
             replayErrorText = replayErrorText,
             replayEnded = replayEnded,
             replaySeeking = replaySeeking,
+            sourceText = replaySourceText,
             onRewindReplay = onRewindReplay,
             onStopReplay = onStopReplay,
             onReplayError = onReplayError,
@@ -2138,6 +2305,9 @@ private fun DemoPanel(
                 replayDirs = replayDirs,
                 replayScanning = replayScanning,
                 replayImporting = replayImporting,
+                replayMetadataByPath = replayMetadataByPath,
+                replayLocalMods = replayLocalMods,
+                replayPreparing = replayPreparing,
                 onRefresh = onRefreshReplays,
                 onImport = onImportReplay,
                 onStartReplay = onStartReplay,
@@ -2607,6 +2777,7 @@ private fun ReplayActiveView(
     replayErrorText: String?,
     replayEnded: Boolean,
     replaySeeking: Boolean,
+    sourceText: String? = null,
     onRewindReplay: () -> Unit,
     onStopReplay: () -> Unit,
     onReplayError: (String) -> Unit,
@@ -2625,14 +2796,24 @@ private fun ReplayActiveView(
                 .padding(horizontal = 8.dp, vertical = 2.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                "回放：$replayName",
-                fontSize = 11.sp,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
-            )
+            Column(Modifier.weight(1f)) {
+                Text(
+                    "回放：$replayName",
+                    fontSize = 11.sp,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (!sourceText.isNullOrBlank()) {
+                    Text(
+                        sourceText,
+                        fontSize = 9.sp,
+                        color = Color.White.copy(alpha = 0.72f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
             TextButton(
                 onClick = onRewindReplay,
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
@@ -2800,6 +2981,8 @@ private fun ReplayDebugPerfSection(perf: RwxSessionController.ReplayPerfMetrics)
     val cells = listOf(
         "帧率" to "${perf.fps} FPS · 30秒均 ${String.format(Locale.US, "%.1f", perf.fps30Avg)}",
         "卡顿" to "${perf.jankPerSec} 次/秒",
+        "调试轮询" to avgMax(perf.debugPollAvgMs, perf.debugPollMaxMs),
+        "调试记录" to avgMax(perf.debugRecordAvgMs, perf.debugRecordMaxMs),
         "帧间隔" to avgMax(perf.frameIntervalAvgMs, perf.frameIntervalMaxMs),
         "帧耗时" to avgMax(perf.frameTotalAvgMs, perf.frameTotalMaxMs),
         "逻辑合计" to avgMax(perf.logicAvgMs, perf.logicMaxMs),
@@ -3403,12 +3586,16 @@ private fun ReplaySection(
     replayDirs: List<File>,
     replayScanning: Boolean,
     replayImporting: Boolean,
+    replayMetadataByPath: Map<String, RwxReplayMetadata>,
+    replayLocalMods: List<RwxReplayLocalMod>,
+    replayPreparing: Boolean,
     onRefresh: () -> Unit,
     onImport: () -> Unit,
-    onStartReplay: (File) -> Unit,
+    onStartReplay: (File, List<File>) -> Unit,
     onDeleteReplay: (File) -> Unit,
 ) {
     var pendingDelete by remember { mutableStateOf<RwxReplayLocator.ReplayEntry?>(null) }
+    var pendingModReplay by remember { mutableStateOf<RwxReplayLocator.ReplayEntry?>(null) }
     Column(Modifier.fillMaxWidth()) {
         SectionHeader(
             title = "回放",
@@ -3462,11 +3649,12 @@ private fun ReplaySection(
         } else {
             Spacer(Modifier.height(6.dp))
             replayFiles.forEach { entry ->
+                val metadata = replayMetadataByPath[entry.file.absolutePath]
                 Surface(
                     color = RustedBackground.copy(alpha = 0.55f),
                     shape = RoundedCornerShape(10.dp),
                     border = BorderStroke(1.dp, RustedOnBackground.copy(alpha = 0.06f)),
-                    onClick = { onStartReplay(entry.file) },
+                    onClick = { if (!replayPreparing) onStartReplay(entry.file, emptyList()) },
                     modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)
                 ) {
                     Row(
@@ -3489,14 +3677,54 @@ private fun ReplaySection(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            Text(
-                                "${formatReplaySize(entry.sizeBytes)} · ${formatReplayTime(entry.lastModified)}",
-                                fontSize = 9.sp,
-                                color = RustedOnBackground.copy(alpha = 0.55f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    "${formatReplaySize(entry.sizeBytes)} · ${formatReplayTime(entry.lastModified)}",
+                                    fontSize = 9.sp,
+                                    color = RustedOnBackground.copy(alpha = 0.55f),
+                                    maxLines = 1,
+                                )
+                                Text(
+                                    " · ",
+                                    fontSize = 9.sp,
+                                    color = RustedOnBackground.copy(alpha = 0.55f),
+                                    maxLines = 1,
+                                )
+                                when {
+                                    metadata == null -> Text(
+                                        "模组读取中",
+                                        fontSize = 9.sp,
+                                        color = RustedOnBackground.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                    )
+                                    metadata.readingFailed -> Text(
+                                        "模组信息不可用",
+                                        fontSize = 9.sp,
+                                        color = RustedOnBackground.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                    )
+                                    metadata.modTitles.isEmpty() -> Text(
+                                        "无模组",
+                                        fontSize = 9.sp,
+                                        color = RustedOnBackground.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                    )
+                                    else -> ReplayModMarqueeText(
+                                        text = metadata.modTitles.joinToString("、"),
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                            }
                         }
+                        Text(
+                            "模组",
+                            fontSize = 9.sp,
+                            color = RustedOnBackground.copy(alpha = if (replayPreparing) 0.3f else 0.72f),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !replayPreparing) { pendingModReplay = entry }
+                                .padding(horizontal = 5.dp, vertical = 4.dp)
+                        )
                         Text(
                             "删除",
                             fontSize = 9.sp,
@@ -3504,43 +3732,273 @@ private fun ReplaySection(
                             modifier = Modifier
                                 .clip(RoundedCornerShape(6.dp))
                                 .clickable { pendingDelete = entry }
-                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                                .padding(horizontal = 5.dp, vertical = 4.dp)
                         )
                     }
                 }
             }
         }
         pendingDelete?.let { entry ->
-            AlertDialog(
+            AppDialog(
                 onDismissRequest = { pendingDelete = null },
-                containerColor = RustedSurface,
-                titleContentColor = RustedOnBackground,
-                textContentColor = RustedOnBackground.copy(alpha = 0.8f),
-                title = { Text("删除该回放？", fontSize = 15.sp, fontWeight = FontWeight.Bold) },
-                text = {
-                    Text(
-                        "将从磁盘删除：${entry.file.name}",
-                        fontSize = 12.sp,
-                        maxLines = 3,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                },
-                confirmButton = {
-                    TextButton(onClick = {
+                title = "删除该回放？",
+                actions = {
+                    DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.8f)) { pendingDelete = null }
+                    DialogActionButton("删除", RustedError) {
                         val file = entry.file
                         pendingDelete = null
                         onDeleteReplay(file)
-                    }) {
-                        Text("删除", fontSize = 12.sp, color = RustedError)
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { pendingDelete = null }) {
-                        Text("取消", fontSize = 12.sp, color = RustedOnBackground.copy(alpha = 0.8f))
-                    }
+                }
+            ) {
+                Text(
+                    "将从磁盘删除：${entry.file.name}",
+                    fontSize = 12.sp,
+                    maxLines = 3,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+        pendingModReplay?.let { entry ->
+            ReplayModPickerDialog(
+                entry = entry,
+                metadata = replayMetadataByPath[entry.file.absolutePath],
+                localMods = replayLocalMods,
+                preparing = replayPreparing,
+                onDismiss = { pendingModReplay = null },
+                onConfirm = { selectedMods ->
+                    pendingModReplay = null
+                    onStartReplay(entry.file, selectedMods)
                 }
             )
         }
+    }
+}
+
+@Composable
+private fun ReplayModMarqueeText(text: String, modifier: Modifier = Modifier) {
+    val density = LocalDensity.current
+    var containerWidth by remember { mutableIntStateOf(0) }
+    var contentWidth by remember { mutableIntStateOf(0) }
+    val gapPx = with(density) { 20.dp.roundToPx() }
+    val scrolling = containerWidth > 0 && contentWidth > containerWidth
+    val distance = contentWidth + gapPx
+    val durationMs = with(density) {
+        ((distance.coerceAtLeast(1) / this.density) / 28f * 1000f).toInt().coerceAtLeast(1200)
+    }
+    val transition = rememberInfiniteTransition(label = "replayModMarquee")
+    val offset by transition.animateFloat(
+        initialValue = 0f,
+        targetValue = if (scrolling) -distance.toFloat() else 0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = durationMs, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart,
+        ),
+        label = "replayModMarqueeOffset",
+    )
+    Box(modifier.clipToBounds().onSizeChanged { containerWidth = it.width }) {
+        Row(
+            modifier = Modifier.offset {
+                IntOffset(if (scrolling) kotlin.math.round(offset).toInt() else 0, 0)
+            }
+        ) {
+            Text(
+                text,
+                fontSize = 9.sp,
+                color = RustedOnBackground.copy(alpha = 0.55f),
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.onSizeChanged { contentWidth = it.width }
+            )
+            if (scrolling) {
+                Spacer(Modifier.width(20.dp))
+                Text(
+                    text,
+                    fontSize = 9.sp,
+                    color = RustedOnBackground.copy(alpha = 0.55f),
+                    maxLines = 1,
+                    softWrap = false,
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayModPickerDialog(
+    entry: RwxReplayLocator.ReplayEntry,
+    metadata: RwxReplayMetadata?,
+    localMods: List<RwxReplayLocalMod>,
+    preparing: Boolean,
+    onDismiss: () -> Unit,
+    onConfirm: (List<File>) -> Unit,
+) {
+    var useSpecifiedMods by remember(entry.file.absolutePath) { mutableStateOf(false) }
+    var selectedPaths by remember(entry.file.absolutePath) { mutableStateOf<List<String>>(emptyList()) }
+    fun pathOf(mod: RwxReplayLocalMod): String = mod.dir.absolutePath
+
+    fun toggle(mod: RwxReplayLocalMod) {
+        val path = pathOf(mod)
+        selectedPaths = if (selectedPaths.contains(path)) selectedPaths - path else selectedPaths + path
+    }
+    fun move(path: String, delta: Int) {
+        val index = selectedPaths.indexOf(path)
+        if (index < 0) return
+        val next = index + delta
+        if (next !in selectedPaths.indices) return
+        val mutable = selectedPaths.toMutableList()
+        val item = mutable.removeAt(index)
+        mutable.add(next, item)
+        selectedPaths = mutable
+    }
+
+    val selectedMods = selectedPaths.mapNotNull { path -> localMods.firstOrNull { pathOf(it) == path } }
+    val canConfirm = !preparing && (!useSpecifiedMods || selectedPaths.isNotEmpty())
+    val recordedModsText = when {
+        metadata == null -> "读取中"
+        metadata.readingFailed -> "模组信息不可用"
+        metadata.modTitles.isEmpty() -> "无模组"
+        else -> metadata.modTitles.joinToString("、")
+    }
+    val gameVersionText = when {
+        metadata == null -> "读取中"
+        metadata.readingFailed || metadata.gameVersion.isBlank() -> "不可用"
+        else -> metadata.gameVersion
+    }
+
+    AppDialog(
+        onDismissRequest = { if (!preparing) onDismiss() },
+        title = "指定模组播放",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.8f)) { if (!preparing) onDismiss() }
+            DialogActionButton(
+                text = if (useSpecifiedMods && selectedPaths.isEmpty()) "请选择模组" else if (preparing) "加载中…" else "开始回放",
+                color = if (canConfirm) EngineHighlight else EngineHighlight.copy(alpha = 0.3f),
+            ) {
+                if (canConfirm) {
+                    onConfirm(if (useSpecifiedMods) selectedMods.map { it.dir.absoluteFile } else emptyList())
+                }
+            }
+        }
+    ) {
+        Column(
+            Modifier.fillMaxWidth().verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                entry.file.name,
+                fontSize = 12.sp,
+                color = RustedOnBackground,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Spacer(Modifier.height(4.dp))
+            ReplayPickerInfoRow("游戏版本", gameVersionText)
+            ReplayPickerInfoRow("记录模组", recordedModsText)
+            Spacer(Modifier.height(6.dp))
+            Text(
+                "本次加载",
+                fontSize = 10.sp,
+                color = RustedOnBackground.copy(alpha = 0.55f),
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    "回放原配置",
+                    fontSize = 12.sp,
+                    color = if (!useSpecifiedMods) EngineHighlight else RustedOnBackground.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = !preparing) { useSpecifiedMods = false }
+                        .padding(vertical = 4.dp)
+                )
+                Text(
+                    "指定模组",
+                    fontSize = 12.sp,
+                    color = if (useSpecifiedMods) EngineHighlight else RustedOnBackground.copy(alpha = 0.55f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(4.dp))
+                        .clickable(enabled = !preparing) { useSpecifiedMods = true }
+                        .padding(vertical = 4.dp)
+                )
+            }
+            if (useSpecifiedMods) {
+                if (localMods.isEmpty()) {
+                    Text(
+                        "未找到本机模组",
+                        fontSize = 11.sp,
+                        color = RustedOnBackground.copy(alpha = 0.55f),
+                        modifier = Modifier.padding(vertical = 6.dp),
+                    )
+                } else {
+                    localMods.forEach { mod ->
+                        val path = pathOf(mod)
+                        val selectedIndex = selectedPaths.indexOf(path)
+                        val selected = selectedIndex >= 0
+                        Row(
+                            Modifier.fillMaxWidth()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable(enabled = !preparing) { toggle(mod) }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                mod.title,
+                                fontSize = 12.sp,
+                                color = if (selected) EngineHighlight else RustedOnBackground,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (selected) {
+                                Text(
+                                    "↑",
+                                    fontSize = 11.sp,
+                                    color = RustedOnBackground.copy(alpha = if (selectedIndex > 0) 0.75f else 0.25f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable(enabled = selectedIndex > 0 && !preparing) { move(path, -1) }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                                Text(
+                                    "↓",
+                                    fontSize = 11.sp,
+                                    color = RustedOnBackground.copy(alpha = if (selectedIndex < selectedPaths.lastIndex) 0.75f else 0.25f),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(4.dp))
+                                        .clickable(enabled = selectedIndex < selectedPaths.lastIndex && !preparing) { move(path, 1) }
+                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                                Text(
+                                    "${selectedIndex + 1}",
+                                    fontSize = 11.sp,
+                                    color = EngineHighlight,
+                                    modifier = Modifier.padding(start = 2.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ReplayPickerInfoRow(label: String, value: String) {
+    Row(verticalAlignment = Alignment.Top) {
+        Text(
+            label,
+            fontSize = 11.sp,
+            color = RustedOnBackground.copy(alpha = 0.55f),
+            modifier = Modifier.width(58.dp),
+        )
+        Text(
+            value,
+            fontSize = 11.sp,
+            color = RustedOnBackground,
+            modifier = Modifier.weight(1f),
+        )
     }
 }
 

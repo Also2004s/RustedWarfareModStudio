@@ -40,10 +40,16 @@ public class ModManager {
     /** 宿主当前加载的唯一模组；单模组模式下由原版 applyMods 流程直接使用。 */
     private ModInfo hostLoadedModInfo;
 
+    /** 回放专用多模组模式：模组列表固定为本次选择的模组，不扫描设备上的其它模组。 */
+    public static boolean hostReplayModMode = false;
+    private ArrayList<ModInfo> hostReplayMods = new ArrayList<>();
+
     /** 把宿主已加载的单模组登记进原版模组列表，让原版编辑器/构建器/重载动作能识别到模组。 */
     public void registerHostLoadedMod(ModInfo info) {
         if (info == null) return;
         hostSingleModMode = true;
+        hostReplayModMode = false;
+        hostReplayMods.clear();
         hostLoadedModInfo = info;
         if (info.shortName == null || info.shortName.isEmpty()) info.shortName = info.dirName;
         info.found = true;
@@ -54,6 +60,24 @@ public class ModManager {
             ArrayList<ModInfo> only = new ArrayList<>();
             only.add(info);
             this.mods = only;
+        }
+    }
+
+    /** 回放专用：登记本次指定加载的多个模组，按传入顺序作为加载优先级。 */
+    public void registerHostLoadedMods(List<ModInfo> infos) {
+        if (infos == null || infos.isEmpty()) return;
+        hostSingleModMode = false;
+        hostReplayModMode = true;
+        hostLoadedModInfo = null;
+        hostReplayMods = new ArrayList<>(infos);
+        for (ModInfo info : hostReplayMods) {
+            if (info == null) continue;
+            if (info.shortName == null || info.shortName.isEmpty()) info.shortName = info.dirName;
+            info.found = true;
+        }
+        this.modInfo = hostReplayMods.get(0);
+        synchronized (this.listLock) {
+            this.mods = new ArrayList<>(hostReplayMods);
         }
     }
 
@@ -464,6 +488,14 @@ public class ModManager {
     /* JADX INFO: renamed from: k */
     public ArrayList<ModInfo> loadAllMods() {
         try {
+            if (hostReplayModMode && !hostReplayMods.isEmpty()) {
+                synchronized (this.listLock) {
+                    for (ModInfo info : hostReplayMods) info.found = true;
+                    this.mods = new ArrayList<>(hostReplayMods);
+                    this.modInfo = hostReplayMods.get(0);
+                }
+                return this.mods;
+            }
             if (hostSingleModMode && hostLoadedModInfo != null) {
                 // 单模组宿主：不扫描设备上的其它模组目录，也不移除宿主模组；
                 // 后续完全沿用原版 applyMods → loadAllCustomUnitsAndMods / reloadAllActiveCustomUnits 流程。
@@ -555,9 +587,13 @@ public class ModManager {
     public void applyMods(boolean z, boolean z2) {
         GameEngine.getInstance();
         FileLoaderFactory.closeAll();
+        if (hostReplayModMode) {
+            // 回放专用指定模组：保持本次选择的模组列表，不触发设备模组扫描或换模。
+            return;
+        }
         if (hostSingleModMode && hostLoadedModInfo != null) {
-            // 单模组宿主走针对性重载：完整重载事务式回滚旧配置，
-            // 快速重载只处理当前模组场上单位并跳过未改文件，两者都上报统一结果。
+            // 单模组宿主走针对性重载：完整重载事务式回滚旧配置并清空指纹，
+            // 快速重载按完整依赖指纹（主配置 + copyFrom + 模板）只处理场上活跃单位，两者都上报统一结果。
             io.github.rwx.host.RwxEngineHost.reloadHostSingleMod(z2);
             return;
         }

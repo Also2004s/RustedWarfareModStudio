@@ -18,6 +18,7 @@ val localProperties = Properties().apply {
 android {
     namespace = "com.rwmodstudio"
     compileSdk = 36
+    ndkVersion = "27.0.12077973"
 
     defaultConfig {
         // 包名：应用的唯一标识，修改后相当于变成一个新应用，已安装用户会丢失数据
@@ -25,9 +26,9 @@ android {
         minSdk = 21
         targetSdk = 34
         // 版本号：每次发布新版本必须 +1，且只能增加不能减少
-        versionCode = 136
+        versionCode = 139
         // 版本名称：对外展示给用户看的版本号
-        versionName = "1.16.2.61"
+        versionName = "1.16.2.64"
 
         // 默认 AI API Key：从 local.properties 注入（不提交源码，防公开仓库泄露密钥）
         // 未配置时为空串，用户需在开发者模式自行填写
@@ -35,6 +36,10 @@ android {
         buildConfigField("String", "DEFAULT_AI_API_KEY", "\"$defaultAiApiKey\"")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk {
+            // 原生崩溃捕获库只保留真机与模拟器常用 ABI
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        }
         vectorDrawables {
             useSupportLibrary = true
         }
@@ -76,6 +81,12 @@ android {
     buildFeatures {
         compose = true
         buildConfig = true
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
     testOptions {
         unitTests {

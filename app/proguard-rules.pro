@@ -1,5 +1,7 @@
 -dontwarn javax.annotation.**
 -keep class com.rwmodstudio.core.** { *; }
+# 原生崩溃捕获 JNI 入口：方法名与 C 层符号一一对应，不能被混淆/删除
+-keep class com.rwmodstudio.NativeCrashCapture { *; }
 -keep class kotlinx.serialization.** { *; }
 
 # Core library desugaring

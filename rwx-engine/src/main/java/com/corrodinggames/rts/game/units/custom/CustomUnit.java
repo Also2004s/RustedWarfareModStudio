@@ -282,6 +282,8 @@ public class CustomUnit extends MovableUnit implements TransportUnitInterface, U
     }
 
     private static boolean isReplayTraceActive() {
+        // 行动追踪跟随回放性能采集总开关：停止采集（减少调试信息/跳转/退出回放）时不再记录。
+        if (!ReplayPerfTrace.isActive()) return false;
         GameEngine ge = GameEngine.getInstance();
         return ge != null && ge.replayEngine != null && ge.replayEngine.isReplaying();
     }

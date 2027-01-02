@@ -41,7 +41,9 @@ import com.rwmodstudio.feature.completion.sectionEnToZh
 import com.rwmodstudio.feature.completion.startsWithEnglishLetter
 import com.rwmodstudio.util.atomicWriteText
 
+import com.rwmodstudio.ui.components.AppDialog
 import com.rwmodstudio.ui.components.CustomCompletionEditorDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 
 private const val TAG = "CustomCompletionsScreen"
@@ -260,12 +262,12 @@ fun CustomCompletionsScreen() {
             TextButton(onClick = { showResetNativeConfirm = true }, contentPadding=PaddingValues(horizontal=4.dp,vertical=0.dp)) { Text("重置内置", fontSize=11.sp, color=RustedError) }
 
             if (showResetNativeConfirm) {
-                AlertDialog(
+                AppDialog(
                     onDismissRequest = { showResetNativeConfirm = false },
-                    title = { Text("确认重置内置补全表") },
-                    text = { Text("将重新生成原生补全表，并从内置数据重置附件补全表，是否继续？") },
-                    confirmButton = {
-                        TextButton(onClick = {
+                    title = "确认重置内置补全表",
+                    actions = {
+                        DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showResetNativeConfirm = false }
+                        DialogActionButton("确认", RustedError) {
                             showResetNativeConfirm = false
                             scope.launch {
                                 isLoading = true
@@ -277,12 +279,11 @@ fun CustomCompletionsScreen() {
                                 isLoading = false
                                 android.widget.Toast.makeText(ctx, "内置补全表已重置", android.widget.Toast.LENGTH_SHORT).show()
                             }
-                        }) { Text("确认", color = RustedError) }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showResetNativeConfirm = false }) { Text("取消") }
+                        }
                     }
-                )
+                ) {
+                    Text("将重新生成原生补全表，并从内置数据重置附件补全表，是否继续？")
+                }
             }
         }
 

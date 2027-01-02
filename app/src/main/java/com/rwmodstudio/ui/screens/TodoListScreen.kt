@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.widget.Toast
 import com.rwmodstudio.core.TodoManager
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -290,10 +292,19 @@ private fun TodoEditorDialog(
         noteExpanded = isNoteFocused
     }
 
-    AlertDialog(
+    AppDialog(
         onDismissRequest = onDismiss,
-        title = { Text(if (item == null) "添加待办" else "编辑待办", fontSize = 16.sp) },
-        text = {
+        title = if (item == null) "添加待办" else "编辑待办",
+        actions = {
+            DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f), onClick = onDismiss)
+            DialogActionButton(
+                text = "保存",
+                color = if (title.isNotBlank()) RustedPrimary else RustedOnBackground.copy(alpha = 0.3f)
+            ) {
+                if (title.isNotBlank()) onSave(title.trim(), note.trim(), priority)
+            }
+        }
+    ) {
             Column(Modifier.verticalScroll(rememberScrollState())) {
                 OutlinedTextField(
                     value = title,
@@ -344,14 +355,5 @@ private fun TodoEditorDialog(
                     }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(
-                onClick = { if (title.isNotBlank()) onSave(title.trim(), note.trim(), priority) },
-                enabled = title.isNotBlank()
-            ) { Text("保存") }
-        },
-        dismissButton = { TextButton(onClick = onDismiss) { Text("取消") } },
-        containerColor = RustedSurface
-    )
+    }
 }

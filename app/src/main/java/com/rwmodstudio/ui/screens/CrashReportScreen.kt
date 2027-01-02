@@ -36,6 +36,7 @@ import com.rwmodstudio.ui.theme.RustedPrimary
 fun CrashReportScreen(
     report: String,
     onCopy: () -> Unit,
+    onShare: () -> Unit,
     onClose: () -> Unit,
 ) {
     BackHandler(onBack = onClose)
@@ -67,6 +68,9 @@ fun CrashReportScreen(
                 color = RustedOnBackground,
                 modifier = Modifier.weight(1f),
             )
+            TextButton(onClick = onShare) {
+                Text("分享", fontSize = 13.sp, color = RustedPrimary)
+            }
             TextButton(onClick = onCopy) {
                 Text("复制", fontSize = 13.sp, color = RustedPrimary)
             }

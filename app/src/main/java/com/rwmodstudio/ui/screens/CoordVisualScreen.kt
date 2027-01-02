@@ -28,6 +28,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.rwmodstudio.core.ThemeState
 import com.rwmodstudio.feature.coord.*
+import com.rwmodstudio.ui.components.AppDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.theme.RustedOnBackground
 import com.rwmodstudio.ui.theme.RustedPrimary
 import com.rwmodstudio.ui.theme.RustedSurface
@@ -294,10 +296,21 @@ fun CoordVisualScreen(
             // 展开编辑对话框
             if (showExpandedEditor) {
                 var expandedText by remember(showExpandedEditor) { mutableStateOf(codeInput.text) }
-                AlertDialog(
+                AppDialog(
                     onDismissRequest = { showExpandedEditor = false },
-                    title = { Text("编辑坐标代码", fontSize = 14.sp) },
-                    text = {
+                    title = "编辑坐标代码",
+                    actions = {
+                        DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showExpandedEditor = false }
+                        DialogActionButton("应用") {
+                            if (expandedText.isBlank()) {
+                                Toast.makeText(context, "代码不能为空", Toast.LENGTH_SHORT).show()
+                            } else {
+                                applyCode(expandedText)
+                                showExpandedEditor = false
+                            }
+                        }
+                    }
+                ) {
                         OutlinedTextField(
                             value = expandedText,
                             onValueChange = { expandedText = it },
@@ -309,27 +322,7 @@ fun CoordVisualScreen(
                             minLines = 6,
                             maxLines = 15
                         )
-                    },
-                    confirmButton = {
-                        TextButton(
-                            onClick = {
-                                if (expandedText.isBlank()) {
-                                    Toast.makeText(context, "代码不能为空", Toast.LENGTH_SHORT).show()
-                                } else {
-                                    applyCode(expandedText)
-                                    showExpandedEditor = false
-                                }
-                            }
-                        ) {
-                            Text("应用", fontSize = 13.sp)
-                        }
-                    },
-                    dismissButton = {
-                        TextButton(onClick = { showExpandedEditor = false }) {
-                            Text("取消", fontSize = 13.sp)
-                        }
-                    }
-                )
+                }
             }
 
             // 块插入栏
@@ -522,10 +515,34 @@ fun CoordVisualScreen(
         var dialogMax by remember { mutableStateOf(editingResource?.max?.toInt()?.toString() ?: "100") }
         var dialogValue by remember { mutableStateOf(editingResource?.value?.toInt()?.toString() ?: "0") }
 
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showResourceDialog = false },
-            title = { Text(if (editingResource == null) "添加资源块" else "编辑资源块") },
-            text = {
+            title = if (editingResource == null) "添加资源块" else "编辑资源块",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showResourceDialog = false }
+                DialogActionButton("确定") {
+                    val name = dialogName.trim()
+                    val min = dialogMin.toDoubleOrNull() ?: 0.0
+                    val max = dialogMax.toDoubleOrNull() ?: 100.0
+                    val value = dialogValue.toDoubleOrNull() ?: min
+                    if (name.isNotBlank() && name !in listOf("self", "存活时间", "时间") && name.matches(Regex("""[\u4e00-\u9fa5_a-zA-Z][\u4e00-\u9fa5_a-zA-Z0-9.]*"""))) {
+                        val safeMin = kotlin.math.min(min, max)
+                        val safeMax = kotlin.math.max(min, max)
+                        val safeValue = value.coerceIn(safeMin, safeMax)
+                        if (editingResource != null) {
+                            resources = resources.map {
+                                if (it.name == editingResource?.name) CoordResource(name, safeMin, safeMax, safeValue) else it
+                            }
+                        } else {
+                            resources = resources + CoordResource(name, safeMin, safeMax, safeValue)
+                        }
+                        showResourceDialog = false
+                    } else {
+                        Toast.makeText(context, "名称不合法或与保留字冲突", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
                         value = dialogName,
@@ -559,40 +576,7 @@ fun CoordVisualScreen(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal)
                     )
                 }
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val name = dialogName.trim()
-                        val min = dialogMin.toDoubleOrNull() ?: 0.0
-                        val max = dialogMax.toDoubleOrNull() ?: 100.0
-                        val value = dialogValue.toDoubleOrNull() ?: min
-                        if (name.isNotBlank() && name !in listOf("self", "存活时间", "时间") && name.matches(Regex("""[\u4e00-\u9fa5_a-zA-Z][\u4e00-\u9fa5_a-zA-Z0-9.]*"""))) {
-                            val safeMin = kotlin.math.min(min, max)
-                            val safeMax = kotlin.math.max(min, max)
-                            val safeValue = value.coerceIn(safeMin, safeMax)
-                            if (editingResource != null) {
-                                resources = resources.map {
-                                    if (it.name == editingResource?.name) CoordResource(name, safeMin, safeMax, safeValue) else it
-                                }
-                            } else {
-                                resources = resources + CoordResource(name, safeMin, safeMax, safeValue)
-                            }
-                            showResourceDialog = false
-                        } else {
-                            Toast.makeText(context, "名称不合法或与保留字冲突", Toast.LENGTH_SHORT).show()
-                        }
-                    }
-                ) {
-                    Text("确定")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showResourceDialog = false }) {
-                    Text("取消")
-                }
-            }
-        )
+        }
     }
 
     // 首次进入自动应用一次默认代码

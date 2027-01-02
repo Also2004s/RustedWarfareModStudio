@@ -83,6 +83,7 @@ public class RwxSessionController {
     private var replayPath: String? = null
     private var replayDebugForced: Boolean = false
     private var replayPerfActive: Boolean = false
+    @Volatile private var reduceReplayDebugInfo: Boolean = false
     private var pendingReplaySeekTick: Int = -1
     private var pendingReplaySeekRestoreSpeed: Float = 1f
     private var lastReplayTick: Int = 0
@@ -1393,7 +1394,7 @@ public class RwxSessionController {
         if (replaying) {
             engine.isDebugTempMode = true
             replayDebugForced = true
-            if (seeking) {
+            if (seeking || reduceReplayDebugInfo) {
                 if (replayPerfActive) {
                     runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.setReplayPerfActive(false) }
                     replayPerfActive = false
@@ -1411,6 +1412,20 @@ public class RwxSessionController {
             }
         } else if (replayPerfActive) {
             runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.setReplayPerfActive(false) }
+            replayPerfActive = false
+        }
+    }
+
+    /** 回放：减少调试信息时停止性能采样与行动追踪，恢复后下一帧重新开启。 */
+    public fun setReduceReplayDebugInfo(enabled: Boolean) {
+        if (reduceReplayDebugInfo == enabled) return
+        reduceReplayDebugInfo = enabled
+        if (enabled) {
+            if (replayPerfActive) {
+                runCatching { com.corrodinggames.rts.game.units.RwxEditorSandboxBridge.setReplayPerfActive(false) }
+                replayPerfActive = false
+            }
+        } else {
             replayPerfActive = false
         }
     }

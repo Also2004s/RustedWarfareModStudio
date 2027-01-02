@@ -87,10 +87,13 @@ import com.rwmodstudio.core.translation.TranslationDedupChecker
 import com.rwmodstudio.core.translation.TranslationEngine
 import com.rwmodstudio.core.translation.SearchTranslationCache
 import com.rwmodstudio.feature.completion.value.CALLABLE_CATEGORIES
+import com.rwmodstudio.ui.components.AppDialog
 import com.rwmodstudio.ui.components.DedupResultDialog
+import com.rwmodstudio.ui.components.DialogActionButton
 import com.rwmodstudio.ui.components.UpdateDialogHost
 import com.rwmodstudio.ui.components.UpdateDialogState
 import com.rwmodstudio.ui.components.UpdateStateManager
+import com.rwmodstudio.ui.icons.ThinLineIcons
 import com.rwmodstudio.ui.theme.*
 import com.rwmodstudio.util.NoMediaHelper
 import com.rwmodstudio.util.atomicWriteText
@@ -999,7 +1002,7 @@ fun MainApp() {
                             }
                             else -> currentScreen = popScreen(Screen.HOME)
                         }
-                    }) { Icon(if (currentScreen == Screen.HOME || currentScreen == Screen.EDITOR) Icons.Default.Menu else Icons.Default.KeyboardArrowLeft, null, tint = contentColor) }
+                    }) { Icon(if (currentScreen == Screen.HOME) ThinLineIcons.Menu else if (currentScreen == Screen.EDITOR) Icons.Default.Menu else Icons.Default.KeyboardArrowLeft, null, tint = contentColor) }
                     if (currentScreen == Screen.EDITOR) {
                         // 编辑器页：去掉居中标题，钉子 | 近期 | 搜索 | 保存 置于右端
                         Spacer(Modifier.weight(1f))
@@ -1065,7 +1068,7 @@ fun MainApp() {
                             onClick = { homeRefreshTick++ },
                             modifier = Modifier.size(36.dp)
                         ) {
-                            Icon(Icons.Default.Refresh, "刷新模组列表", Modifier.size(20.dp), tint = contentColor)
+                            Icon(ThinLineIcons.Refresh, "刷新模组列表", Modifier.size(20.dp), tint = contentColor)
                         }
                     }
                     if (currentScreen == Screen.PROJECT_MANAGER) {
@@ -2093,68 +2096,60 @@ fun MainApp() {
 
     // 外部打开文件确认对话框：当前编辑器有未保存修改时，先确认再打开
     pendingExternalOpen?.let { (name, path) ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { pendingExternalOpen = null },
-            title = { Text("是否保存修改？") },
-            text = { Text("打开外部文件前，当前文件可能有未保存的修改") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        pendingExternalOpen = null
-                        saveAndOpenPending = name to path
-                        editorSaveTrigger++
-                    }) { Text("保存并打开", color = RustedPrimary) }
-                    TextButton(onClick = {
-                        pendingExternalOpen = null
-                        openExternalFile(name, path)
-                    }) { Text("不保存", color = RustedError) }
+            title = "是否保存修改？",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { pendingExternalOpen = null }
+                DialogActionButton("不保存", RustedError) {
+                    pendingExternalOpen = null
+                    openExternalFile(name, path)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingExternalOpen = null }) { Text("取消") }
+                DialogActionButton("保存并打开", RustedPrimary) {
+                    pendingExternalOpen = null
+                    saveAndOpenPending = name to path
+                    editorSaveTrigger++
+                }
             }
-        )
+        ) {
+            Text("打开外部文件前，当前文件可能有未保存的修改")
+        }
     }
 
     // 编辑器返回确认对话框
     if (showEditorBackDialog) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { showEditorBackDialog = false },
-            title = { Text("是否保存修改？") },
-            text = { Text("当前文件可能有未保存的修改") },
-            confirmButton = {
-                Row {
-                    TextButton(onClick = {
-                        showEditorBackDialog = false
-                        saveAndExit = true
-                    }) { Text("保存", color = RustedPrimary) }
-                    TextButton(onClick = {
-                        showEditorBackDialog = false
-                        currentScreen = popScreen(Screen.BROWSER)
-                        selectedFile = null
-                    }) { Text("不保存", color = RustedError) }
+            title = "是否保存修改？",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { showEditorBackDialog = false }
+                DialogActionButton("不保存", RustedError) {
+                    showEditorBackDialog = false
+                    currentScreen = popScreen(Screen.BROWSER)
+                    selectedFile = null
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showEditorBackDialog = false }) { Text("取消") }
+                DialogActionButton("保存", RustedPrimary) {
+                    showEditorBackDialog = false
+                    saveAndExit = true
+                }
             }
-        )
+        ) {
+            Text("当前文件可能有未保存的修改")
+        }
     }
 
     // 查重检查对话框
     if (dedupChecking) {
-        AlertDialog(
+        AppDialog(
             onDismissRequest = {},
-            title = { Text("查重中...") },
-            text = {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = RustedPrimary)
-                    Spacer(Modifier.height(8.dp))
-                    Text("正在检查项目是否与翻译库重复...", fontSize = 13.sp)
-                }
-            },
-            confirmButton = {}
-        )
+            title = "查重中..."
+        ) {
+            Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                CircularProgressIndicator(color = RustedPrimary)
+                Spacer(Modifier.height(8.dp))
+                Text("正在检查项目是否与翻译库重复...", fontSize = 13.sp)
+            }
+        }
     }
 
     // 查重结果对话框
@@ -2495,31 +2490,28 @@ private fun RecentFilesScreen(
     }
 
     pendingRevertPath?.let { path ->
-        AlertDialog(
+        AppDialog(
             onDismissRequest = { pendingRevertPath = null },
-            title = { Text("确认回退？") },
-            text = { Text("将把文件恢复到最早保存前的内容，并清空该文件的修改记录。若文件正在编辑器中打开，将自动关闭该文件（未保存修改将被放弃）。此操作不可撤销。") },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        pendingRevertPath = null
-                        scope.launch(Dispatchers.IO) {
-                            val ok = SaveHistoryManager.revertFile(context, path)
-                            withContext(Dispatchers.Main) {
-                                if (ok) {
-                                    onSelectedHistoryPathChange(null)
-                                } else {
-                                    Toast.makeText(context, "回退失败", Toast.LENGTH_SHORT).show()
-                                }
+            title = "确认回退？",
+            actions = {
+                DialogActionButton("取消", RustedOnBackground.copy(alpha = 0.7f)) { pendingRevertPath = null }
+                DialogActionButton("确认回退", RustedError) {
+                    pendingRevertPath = null
+                    scope.launch(Dispatchers.IO) {
+                        val ok = SaveHistoryManager.revertFile(context, path)
+                        withContext(Dispatchers.Main) {
+                            if (ok) {
+                                onSelectedHistoryPathChange(null)
+                            } else {
+                                Toast.makeText(context, "回退失败", Toast.LENGTH_SHORT).show()
                             }
                         }
                     }
-                ) { Text("确认回退", color = RustedError) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRevertPath = null }) { Text("取消") }
+                }
             }
-        )
+        ) {
+            Text("将把文件恢复到最早保存前的内容，并清空该文件的修改记录。若文件正在编辑器中打开，将自动关闭该文件（未保存修改将被放弃）。此操作不可撤销。")
+        }
     }
 }
 
